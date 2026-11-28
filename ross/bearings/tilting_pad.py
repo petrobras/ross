@@ -1,14 +1,12 @@
 """Tilting-pad journal bearing solved by the fluid-film TEHD engine.
 
 :class:`TiltingPad` models tilting-pad journal bearings on the solver in
-:mod:`ross.bearings.fluid_film`. The constructor keeps the historical
-parameter surface where meaningful and warns on the parameters the new
-solver retires; results differ from previous ROSS versions (different
-turbulence model, cavitation treatment and energy equation). The rewrite
-also brings the solver's additional capabilities to this class: pivot
-flexibility (Hertzian contact or user stiffness), leading-edge-groove and
-spray-bar lubrication, pad and pivot deformation, and the load-matched
-equilibrium.
+:mod:`ross.bearings.fluid_film`, using the canonical
+:class:`ross.bearings.fluid_film_bearing.FluidFilmBearing` parameter
+vocabulary. The solver's tilting-pad capabilities are available here:
+pivot flexibility (Hertzian contact or user stiffness),
+leading-edge-groove and spray-bar lubrication, pad and pivot deformation,
+and the load-matched equilibrium.
 """
 
 import warnings
@@ -25,39 +23,22 @@ __all__ = [
     "tilting_pad_full_thermal_example",
 ]
 
-# Solver-iteration knobs of the previous implementation with no counterpart
-# in the new solver (its convergence tolerances are fixed, calibrated
-# values).
-_RETIRED_SOLVER_KNOBS = (
-    "solver_options",
-    "initial_pads_angles",
-    "inlet_temperature_tolerance",
-    "max_inlet_iterations",
-    "max_jtemp_iter",
-    "jtemp_error",
-    "max_relax_change",
-    "h_sump",
-)
-
 
 class TiltingPad(FluidFilmBearing):
     """Tilting-pad journal bearing.
 
-    Each pad pivots freely; for every entry of ``frequency`` the fluid-film
+    Each pad pivots freely; for every entry of ``speed`` the fluid-film
     engine solves the pad tilt and journal equilibrium together with the
     film pressure/temperature (and, when selected, pad and pivot
     deformation), then condenses the pad degrees of freedom into the
     synchronous stiffness and damping coefficients.
 
-    This class replaces the previous ROSS implementation. Results differ
-    from previous versions (different turbulence model, cavitation
-    treatment and energy equation), and the solver's tilting-pad
-    capabilities are now available here: ``pivot_type`` selects the pivot
-    flexibility model (with ``deform_type`` including pivot deformation),
-    ``bearing_type`` selects conventional, leading-edge-groove
-    (``"inlet_groove_tilting_pad"``) or spray-bar
-    (``"spray_bar_tilting_pad"``) lubrication, and ``equilibrium_type``
-    selects the load-matched or held-eccentricity equilibrium.
+    ``pivot_type`` selects the pivot flexibility model (with
+    ``deform_type`` including pivot deformation), ``bearing_type`` selects
+    conventional, leading-edge-groove (``"inlet_groove_tilting_pad"``) or
+    spray-bar (``"spray_bar_tilting_pad"``) lubrication, and
+    ``equilibrium_type`` selects the load-matched or held-eccentricity
+    equilibrium.
 
     Parameters
     ----------
@@ -65,7 +46,7 @@ class TiltingPad(FluidFilmBearing):
         Node in which the bearing will be located.
     journal_diameter : float, pint.Quantity
         Journal diameter, m.
-    pre_load : array_like
+    preload : array_like
         Per-pad preload factor.
     pad_thickness : float, pint.Quantity
         Radial pad thickness, m.
@@ -84,21 +65,21 @@ class TiltingPad(FluidFilmBearing):
         Radial (bearing-set) clearance, m.
     pivot_angle : array_like, pint.Quantity
         Per-pad pivot angular position, rad.
-    frequency : array_like, pint.Quantity
-        Operating frequencies, rad/s.
-    nx : int, optional
-        Circumferential film elements per pad (rounded up to even).
+    speed : array_like, pint.Quantity
+        Rotor speeds, rad/s.
+    total_ex_film : int, optional
+        Circumferential film elements per pad (must be even).
         Default is 30.
-    nz : int, optional
-        Axial film elements (rounded up to even). Default is 30.
-    nr_pad : int, optional
-        Radial pad elements (rounded up to even). Default is 16.
+    total_ez_film : int, optional
+        Axial film elements (must be even). Default is 30.
+    total_ey_pad : int, optional
+        Radial pad elements (must be even). Default is 16.
     xj, yj : float, optional
         Journal position as fractions of the radial clearance; overrides
         ``eccentricity`` / ``attitude_angle`` when given.
     equilibrium_type : str, optional
-        ``"match_eccentricity"`` (default, historical behavior: the
-        journal is held at the given position) or ``"match_load"`` (the
+        ``"match_eccentricity"`` (default: the journal is held at the
+        given position and the load is not used) or ``"match_load"`` (the
         position is solved for the applied load).
     eccentricity : float, optional
         Eccentricity ratio of the (initial or held) journal position.
@@ -106,41 +87,49 @@ class TiltingPad(FluidFilmBearing):
     attitude_angle : float, pint.Quantity, optional
         Attitude angle of the (initial or held) journal position, rad,
         measured from the +x axis. Default is 3*pi/2 (bottom).
-    load : list of float, optional
-        Applied static load ``[fx, fy]``, N.
+    fxs_load : float, pint.Quantity, optional
+        Applied static load in x, N. Default is 0.
+    fys_load : float, pint.Quantity, optional
+        Applied static load in y, N (negative = downward). Default is 0.
     thermal_type : str or None, optional
         ``"full"`` (default), ``"adiabatic"`` or ``None`` (isoviscous).
-    hot_oil_carry_over : float, optional
-        Hot-oil carryover factor of the groove mixing model.
-        Default is 0.8.
-    k_pad : float, optional
+    pad_conductivity : float, optional
         Pad thermal conductivity, W/(m*K). Default is 116.
-    h_edge : float, optional
+    edges_convection : float, optional
         Pad edge convection coefficient, W/(m**2*K). Default is 1500.
-    relax_t : float, optional
+    relax_temperature : float, optional
         Temperature under-relaxation factor. Default is 0.5.
     journal_temperature : float, pint.Quantity, optional
-        Initial journal temperature estimate. Pint quantities are
-        converted; a plain number below 200 is interpreted as degC (the
-        historical convention) with a warning. Default is the supply
+        Initial journal temperature estimate, K. Default is the supply
         temperature.
     oil_flow_v : float, pint.Quantity, optional
         Supplied oil flow, m**3/s. When omitted, an ample flooded supply
         is assumed (with a warning).
-    solver_options, initial_pads_angles, inlet_temperature_tolerance, \
-max_inlet_iterations, max_jtemp_iter, jtemp_error, max_relax_change, \
-h_sump :
-        Deprecated and ignored: the solver owns its iteration strategy and
-        convergence tolerances.
     **kwargs : dict
         Further parameters of
         :class:`ross.bearings.fluid_film_bearing.FluidFilmBearing`
         (``bearing_type``, ``pivot_type``, ``deform_type``,
-        ``pivot_stiffness``, ``house_diameter``, ``pivot_diameter``, ...).
+        ``pivot_stiffness``, ``house_diameter``, ``pivot_diameter``,
+        ``hot_oil_lambda``, ``cavitation_model`` (``"reynolds"`` or
+        ``"mass_conserving"``), ...).
 
     Returns
     -------
     A TiltingPad object.
+
+    Notes
+    -----
+    Defaults. This class keeps its own defaults, which differ from those of
+    :class:`ross.bearings.fluid_film_bearing.FluidFilmBearing`:
+    ``equilibrium_type="match_eccentricity"`` (there ``"match_load"``),
+    ``pad_conductivity=116`` (there 50), ``edges_convection=1500`` (there
+    73.59), ``relax_temperature=0.5`` (there 1) and the mesh
+    ``total_ex_film=30``, ``total_ez_film=30``, ``total_ey_pad=16`` (there
+    40, 20, 20). With the default ``"match_eccentricity"`` the journal is
+    held at ``eccentricity`` / ``attitude_angle`` and ``fxs_load``,
+    ``fys_load`` are not used; a warning is issued when a load is given.
+    Pass ``equilibrium_type="match_load"`` to solve the journal position
+    for the load.
 
     Examples
     --------
@@ -155,7 +144,7 @@ h_sump :
         self,
         n,
         journal_diameter=None,
-        pre_load=None,
+        preload=None,
         pad_thickness=None,
         pad_arc=None,
         offset=None,
@@ -164,36 +153,25 @@ h_sump :
         oil_supply_temperature=None,
         radial_clearance=None,
         pivot_angle=None,
-        frequency=None,
-        nx=30,
-        nz=30,
-        nr_pad=16,
+        speed=None,
+        total_ex_film=30,
+        total_ez_film=30,
+        total_ey_pad=16,
         xj=None,
         yj=None,
         equilibrium_type="match_eccentricity",
         eccentricity=0.3,
         attitude_angle=np.pi * 3 / 2,
-        load=None,
+        fxs_load=0,
+        fys_load=0,
         thermal_type="full",
-        hot_oil_carry_over=0.8,
-        k_pad=116.0,
-        h_edge=1500.0,
-        relax_t=0.5,
+        pad_conductivity=116.0,
+        edges_convection=1500.0,
+        relax_temperature=0.5,
         journal_temperature=None,
         oil_flow_v=None,
         **kwargs,
     ):
-        retired = [
-            name for name in _RETIRED_SOLVER_KNOBS if kwargs.pop(name, None) is not None
-        ]
-        if retired:
-            warnings.warn(
-                f"{', '.join(retired)} deprecated and ignored: the solver "
-                "owns its iteration strategy and convergence tolerances.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
         bearing_type = kwargs.setdefault("bearing_type", "conventional_tilting_pad")
         if bearing_type not in TILTING_PAD_TYPES:
             raise ValueError(
@@ -201,18 +179,6 @@ h_sump :
                 f"for a tilting-pad bearing, not {bearing_type!r}; use "
                 "FixedGeometryBearing for the fixed types"
             )
-
-        if journal_temperature is not None:
-            journal_temperature = float(journal_temperature)
-            if journal_temperature < 200.0:
-                warnings.warn(
-                    f"journal_temperature={journal_temperature} interpreted "
-                    "as degC (historical convention); pass a pint quantity "
-                    "or kelvin to silence this warning.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-                journal_temperature += 273.15
 
         if oil_flow_v is None:
             warnings.warn(
@@ -231,22 +197,16 @@ h_sump :
                 float(eccentricity) * np.sin(float(attitude_angle)),
             )
 
-        fxs_load, fys_load = (0.0, 0.0) if load is None else load
-
-        def even(value):
-            value = int(value)
-            return value if value % 2 == 0 else value + 1
-
         super().__init__(
             n,
-            frequency=frequency,
+            speed=speed,
             journal_diameter=journal_diameter,
             radial_clearance=radial_clearance,
             pad_thickness=pad_thickness,
             pivot_angle=pivot_angle,
             pad_arc=pad_arc,
             pad_axial_length=pad_axial_length,
-            preload=pre_load,
+            preload=preload,
             offset=offset,
             lubricant=lubricant,
             oil_supply_temperature=oil_supply_temperature,
@@ -256,14 +216,13 @@ h_sump :
             equilibrium_type=equilibrium_type,
             thermal_type=thermal_type,
             initial_position=initial_position,
-            hot_oil_lambda=hot_oil_carry_over,
-            pad_conductivity=k_pad,
-            edges_convection=h_edge,
-            relax_temperature=relax_t,
+            pad_conductivity=pad_conductivity,
+            edges_convection=edges_convection,
+            relax_temperature=relax_temperature,
             journal_temperature=journal_temperature,
-            total_ex_film=even(nx),
-            total_ez_film=even(nz),
-            total_ey_pad=even(nr_pad),
+            total_ex_film=total_ex_film,
+            total_ez_film=total_ez_film,
+            total_ey_pad=total_ey_pad,
             **kwargs,
         )
 
@@ -288,7 +247,7 @@ def tilting_pad_adiabatic_example():
     """
     return TiltingPad(
         n=1,
-        frequency=Q_([3000], "RPM"),
+        speed=Q_([3000], "RPM"),
         equilibrium_type="match_load",
         thermal_type="adiabatic",
         journal_diameter=101.6e-3,
@@ -297,15 +256,16 @@ def tilting_pad_adiabatic_example():
         pivot_angle=Q_([18, 90, 162, 234, 306], "deg"),
         pad_arc=Q_([60] * 5, "deg"),
         pad_axial_length=[50.8e-3] * 5,
-        pre_load=[0.5] * 5,
+        preload=[0.5] * 5,
         offset=[0.5] * 5,
         lubricant="ISOVG32",
         oil_supply_temperature=Q_(40, "degC"),
         oil_flow_v=Q_(10, "l/min"),
-        load=[8.8405e02, -2.6704e03],
-        nx=20,
-        nz=10,
-        nr_pad=10,
+        fxs_load=8.8405e02,
+        fys_load=-2.6704e03,
+        total_ex_film=20,
+        total_ez_film=10,
+        total_ey_pad=10,
         total_ey_film=10,
     )
 
@@ -324,7 +284,7 @@ def tilting_pad_full_thermal_example():
     """
     return TiltingPad(
         n=1,
-        frequency=Q_([3000], "RPM"),
+        speed=Q_([3000], "RPM"),
         equilibrium_type="match_load",
         thermal_type="full",
         journal_diameter=101.6e-3,
@@ -333,17 +293,18 @@ def tilting_pad_full_thermal_example():
         pivot_angle=Q_([18, 90, 162, 234, 306], "deg"),
         pad_arc=Q_([60] * 5, "deg"),
         pad_axial_length=[50.8e-3] * 5,
-        pre_load=[0.5] * 5,
+        preload=[0.5] * 5,
         offset=[0.5] * 5,
         lubricant="ISOVG32",
         oil_supply_temperature=Q_(40, "degC"),
         oil_flow_v=Q_(10, "l/min"),
-        load=[8.8405e02, -2.6704e03],
-        k_pad=45.0,
-        h_edge=2000.0,
+        fxs_load=8.8405e02,
+        fys_load=-2.6704e03,
+        pad_conductivity=45.0,
+        edges_convection=2000.0,
         journal_temperature=Q_(25, "degC"),
-        nx=20,
-        nz=10,
-        nr_pad=10,
+        total_ex_film=20,
+        total_ez_film=10,
+        total_ey_pad=10,
         total_ey_film=10,
     )

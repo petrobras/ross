@@ -12,6 +12,7 @@ from warnings import warn
 from numba import njit
 
 from ross.units import Q_
+from ross.utils import check_dict_keys
 
 from .gear_element import GearElementTVMS
 from .utils import involute, mod, interpolate2d, compute_contact_ratio
@@ -41,34 +42,35 @@ class Mesh:
 
         - enable : bool
             If True, a square-shaped time-varying mesh stiffness is used.
-            Default is False.
         - amplitude_ratio : float
             Ratio of the stiffness amplitude based on the mean value of the
             mesh stiffness.
 
+        All keys are required.
         Default is `{"enable": False, "amplitude_ratio": 0}`.
     backlash : dict, optional
         Dictionary to enable and configure the backlash model between the
         coupled gears. Keys are:
 
         - enable : bool
-            If True, the backlash model is used. Default is False.
+            If True, the backlash model is used.
         - initial_value : float
-            Initial backlash of the gear pair (m). Default is 0.0.
+            Initial backlash of the gear pair (m).
         - error_amp : float
-            Error amplitude used in the backlash force model. Default is 0.0.
+            Error amplitude used in the backlash force model.
         - smooth_operator : bool
             If True, a smooth (hyperbolic tangent) approximation is used for
-            the backlash force. Default is False.
+            the backlash force.
         - sigma : float
             Parameter related to the regularization of the smooth approach.
-            Default is 1e4.
 
+        All keys are required.
         Default is `{"enable": False, "initial_value": 0.0, "error_amp": 0.0,
         "smooth_operator": False, "sigma": 1e4}`.
     damping_ratio : float, optional
-        Damping ratio used to compute the mesh damping when the backlash
-        model is enabled. Default is 0.07.
+        Damping ratio ζ of the gear mesh (dimensionless), giving the mesh damping
+        coefficient :math:`c_m = 2 \\zeta \\sqrt{k_m M_{eq}}`. Default is 0.0,
+        no mesh damping.
     orientation_angle : float, pint.Quantity, optional
         The angle between the line of gear centers and x-axis. Default is 0.0 rad.
 
@@ -89,8 +91,18 @@ class Mesh:
         The contact ratio of the gear pair.
     stiffness : float
         The (constant or mean) mesh stiffness of the gear pair (N/m).
+    M_eq : float
+        Equivalent mass of the gear pair on the line of action (kg), from the
+        gears' polar moments of inertia and base radii only. The damping ratio
+        therefore refers to the torsional mesh mode.
     backlash : Backlash or None
         The backlash model of the gear pair, if enabled. None otherwise.
+
+    References
+    ----------
+    The mesh model and its references (Kaplan et al., 2013; Yi et al., 2019;
+    Visnadi, 2022) are described in the MultiRotor tutorial, with the full
+    entries in ``docs/references.bib``.
 
     Examples
     --------
@@ -131,9 +143,20 @@ class Mesh:
             "smooth_operator": False,
             "sigma": 1e4,
         },
-        damping_ratio=0.07,
+        damping_ratio=0.0,
         orientation_angle=0,
     ):
+
+        check_dict_keys(
+            "square_varying_stiffness",
+            square_varying_stiffness,
+            ["enable", "amplitude_ratio"],
+        )
+        check_dict_keys(
+            "backlash",
+            backlash,
+            ["enable", "initial_value", "error_amp", "smooth_operator", "sigma"],
+        )
 
         if not math.isclose(driving_gear.module, driven_gear.module, rel_tol=0.05):
             warn(
@@ -156,13 +179,17 @@ class Mesh:
         self.pressure_angle = driving_gear.pr_angle
         self.helix_angle = driving_gear.helix_angle
 
-        self.square_stiffness_amplitude_ratio = square_varying_stiffness[
-            "amplitude_ratio"
-        ]
+        self.Ksq_ratio = square_varying_stiffness["amplitude_ratio"]
         self.orientation_angle = orientation_angle
         self.module = driving_gear.module
         self.damping_ratio = damping_ratio
         self.contact_ratio = self.compute_contact_ratio()
+
+        Ip1 = driving_gear.Ip
+        Ip2 = driven_gear.Ip
+        Rb1 = driving_gear.base_radius
+        Rb2 = driven_gear.base_radius
+        self.M_eq = (Ip1 * Ip2) / (Ip2 * (Rb1**2) + Ip1 * (Rb2**2))
 
         stiffness_type = "constant"
 
@@ -218,6 +245,7 @@ class Mesh:
                 orientation_angle=self.orientation_angle,
                 helix_angle=self.helix_angle,
                 damping_ratio=self.damping_ratio,
+                M_eq=self.M_eq,
                 module=self.module,
                 driving_gear=self.driving_gear,
                 driven_gear=self.driven_gear,
@@ -349,7 +377,7 @@ class Mesh:
         cr = contact_ratio
         phase = self.orientation_angle
         Kg = self.stiffness
-        Ka = Kg * self.square_stiffness_amplitude_ratio
+        Ka = Kg * self.Ksq_ratio
         n_teeth = self.driving_gear.n_teeth
 
         Kv_unit = []
@@ -587,8 +615,9 @@ class Backlash:
     """Backlash model for a gear pair.
 
     The implementation constitutes a core part of the work by Sousa (2026). It adapts the
-    model from Yi et al. (2019) and extends its mathematical foundation using the equations
-    established by Kubur et al. (2004) and Mo et al. (2025).
+    model from Yi et al. (2019), including the mesh damping coefficient
+    :math:`c_m = 2 \\zeta \\sqrt{k_m M_{eq}}`, and extends its mathematical foundation
+    using the equations established by Kubur et al. (2004) and Mo et al. (2025).
 
     Parameters
     ----------
@@ -600,6 +629,8 @@ class Backlash:
         Helix angle of the gear pair.
     damping_ratio : float
         Damping ratio of the gear pair.
+    M_eq : float
+        Equivalent mass of the gear pair projected onto the mesh action line.
     module : float
         Module of the gear pair.
     driving_gear : Gear
@@ -649,6 +680,7 @@ class Backlash:
         orientation_angle,
         helix_angle,
         damping_ratio,
+        M_eq,
         module,
         driving_gear,
         driven_gear,
@@ -671,6 +703,7 @@ class Backlash:
         self.orientation_angle = orientation_angle
         self.helix_angle = helix_angle
         self.damping_ratio = damping_ratio
+        self.M_eq = M_eq
         self.module = module
 
         self.n_teeth = driving_gear.n_teeth
@@ -684,12 +717,6 @@ class Backlash:
 
         self.driving_gear_dofs = list(driving_gear.dof_global_index.values())
         self.driven_gear_dofs = list(driven_gear.dof_global_index.values())
-
-        Ip1 = driving_gear.Ip
-        Ip2 = driven_gear.Ip
-        Rb1 = self.driving_gear_base_radius
-        Rb2 = self.driven_gear_base_radius
-        self.M_eq = (Ip1 * Ip2) / (Ip2 * (Rb1**2) + Ip1 * (Rb2**2))
 
         self.theta_range = theta_range
         self.contact_ratio_range = contact_ratio_range

@@ -9,7 +9,7 @@ from copy import deepcopy as copy
 from plotly import graph_objects as go
 from plotly.subplots import make_subplots
 
-from ross.units import Q_, check_units
+from ross.units import Q_, check_units, format_unit
 from ross.results import TimeResponseResults
 
 from .utils import compute_dfft
@@ -24,17 +24,18 @@ class BacklashResults(TimeResponseResults):
     a single DoF, an orbit response for a single node or display orbit response for all
     nodes.
     The plot type options are:
-        - 1d: plot time response for given probes.
-        - 2d: plot orbit of a selected node of a rotor system.
-        - 3d: plot orbits for each node on the rotor system in a 3D view.
-        - dfft: plot response in frequency domain for given probes.
-        - transmission_error: plot time and frequency response of the transmission error.
-        - backlash: plot time and frequency response of the backlash.
-        - mesh_force: plot time and frequency response of the dynamic mesh force.
-        - mesh_stiffness: plot time and frequency response of the mesh stiffness.
-        - center_distance: plot time and frequency response of the center distance.
-        - pressure_angle: plot time and frequency response of the pressure angle.
-        - contact_ratio: plot time and frequency response of the contact ratio.
+
+    - 1d: plot time response for given probes.
+    - 2d: plot orbit of a selected node of a rotor system.
+    - 3d: plot orbits for each node on the rotor system in a 3D view.
+    - dfft: plot response in frequency domain for given probes.
+    - transmission_error: plot time and frequency response of the transmission error.
+    - backlash: plot time and frequency response of the backlash.
+    - mesh_force: plot time and frequency response of the dynamic mesh force.
+    - mesh_stiffness: plot time and frequency response of the mesh stiffness.
+    - center_distance: plot time and frequency response of the center distance.
+    - pressure_angle: plot time and frequency response of the pressure angle.
+    - contact_ratio: plot time and frequency response of the contact ratio.
 
     Parameters
     ----------
@@ -46,6 +47,8 @@ class BacklashResults(TimeResponseResults):
         System response.
     xout : array
         Time evolution of the state vector.
+    speed : float or array_like, optional
+        Rotor speed used to calculate the response, in rad/s.
 
     Attributes
     ----------
@@ -62,49 +65,49 @@ class BacklashResults(TimeResponseResults):
         "transmission_error": {
             "name": "Dynamic Transmission Error",
             "measure": "Displacement",
-            "units": "m",
+            "unit": "m",
             "repr": "DTE",
         },
         "backlash": {
             "name": "Backlash",
             "measure": "Displacement",
-            "units": "m",
+            "unit": "m",
             "repr": "<i>b<sub>t</sub></i>",
         },
         "mesh_force": {
             "name": "Dynamic Mesh Force",
             "measure": "Force",
-            "units": "N",
+            "unit": "N",
             "repr": "<i>F<sub>m</sub></i>",
         },
         "mesh_stiffness": {
             "name": "Mesh Stiffness",
             "measure": "Stiffness",
-            "units": "N/m",
+            "unit": "N/m",
             "repr": "<i>k<sub>m</sub></i>",
         },
         "center_distance": {
             "name": "Center Distance",
             "measure": "Distance",
-            "units": "m",
+            "unit": "m",
             "repr": "<i>d</i>",
         },
         "pressure_angle": {
             "name": "Pressure Angle",
             "measure": "Angle",
-            "units": "rad",
+            "unit": "rad",
             "repr": "<i>α</i>",
         },
         "contact_ratio": {
             "name": "Contact Ratio",
             "measure": "Ratio",
-            "units": "--",
+            "unit": "dimensionless",
             "repr": "CR",
         },
     }
 
-    def __init__(self, rotor, t, yout, xout):
-        super().__init__(rotor, t, yout, xout)
+    def __init__(self, rotor, t, yout, xout, speed=None):
+        super().__init__(rotor, t, yout, xout, speed=speed)
 
         min_dt = np.diff(self.t).min()
 
@@ -134,17 +137,17 @@ class BacklashResults(TimeResponseResults):
             Name of the data.
         measure : str
             Measure of the data.
-        units : str
-            Units of the data.
+        unit : str
+            Unit of the data.
         repr_ : str
             Representation of the data.
         """
         name = self.PARAMS[key]["name"]
         repr_ = self.PARAMS[key]["repr"]
         measure = self.PARAMS[key]["measure"]
-        units = self.PARAMS[key]["units"]
+        unit = self.PARAMS[key]["unit"]
 
-        return name, repr_, measure, units
+        return name, repr_, measure, unit
 
     def _plot_time_domain(self, key, time_range=None, step=None, units=None, fig=None):
         """Plot the time domain data of the gear pair.
@@ -195,7 +198,7 @@ class BacklashResults(TimeResponseResults):
         fig.add_trace(go.Scattergl(x=t[::step], y=data[::step], name=repr_))
 
         fig.update_xaxes(title_text="Time (s)")
-        fig.update_yaxes(title_text=f"{measure} ({units})")
+        fig.update_yaxes(title_text=f"{measure} ({format_unit(units)})")
         fig.update_layout(title=f"{name} ({repr_})")
 
         return fig
@@ -253,7 +256,7 @@ class BacklashResults(TimeResponseResults):
         )
 
         fig.update_xaxes(title_text="Time (s)")
-        fig.update_yaxes(title_text=f"{measure} ({units})")
+        fig.update_yaxes(title_text=f"{measure} ({format_unit(units)})")
         fig.update_layout(title=f"Nominal {name} ({repr_}<sub>nom</sub>)")
 
         return fig
@@ -327,8 +330,8 @@ class BacklashResults(TimeResponseResults):
         if frequency_range is not None:
             fig.update_xaxes(range=[f_min, f_max])
 
-        fig.update_xaxes(title_text=f"Frequency ({frequency_units})")
-        fig.update_yaxes(title_text=f"Amplitude ({units})")
+        fig.update_xaxes(title_text=f"Frequency ({format_unit(frequency_units)})")
+        fig.update_yaxes(title_text=f"Amplitude ({format_unit(units)})")
         fig.update_layout(title=f"DFT Spectrum ({repr_})")
 
         return fig

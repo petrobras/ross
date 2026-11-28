@@ -113,6 +113,10 @@ Thumbs.db
 .ipynb_checkpoints/
 notebooks/
 
+# agent skill folder: rotors saved while running the recipes #
+##############################################################
+/ross/agent_skills/ross/*.toml
+
 # docs #
 ########
 /docs/examples/*_files
@@ -137,6 +141,14 @@ pip-selfcheck.json
 /tools/plots/*.html
 !/tools/plots/index.html
 /docs/references/generated/
-/.claude
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/ross-pr-create
+!/.claude/skills/ross-pr-review
 .mcp.json
 uv.lock
+# Local mirror of the claude.ai design-system project (canonical source lives there)
+docs/_design/*
+# ...except committed design notes
+!docs/_design/docsearch-application.md

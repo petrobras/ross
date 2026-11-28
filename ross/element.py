@@ -1,11 +1,11 @@
-from inspect import signature
+from inspect import signature, Parameter
 from abc import ABC, abstractmethod
 from collections import namedtuple
 
 import pandas as pd
 import re
 
-from ross.utils import load_data, dump_data
+from ross.utils import load_data, dump_data, cast_numpy_types
 
 
 class Element(ABC):
@@ -19,7 +19,7 @@ class Element(ABC):
         self.n = n
         self.tag = tag
 
-    def save(self, file):
+    def save(self, file, **more_args):
         """Save the element in a .toml or .json file.
 
         This function will save the element to a .toml or .json file.
@@ -31,6 +31,8 @@ class Element(ABC):
         file : str, pathlib.Path
             The name of the file the element will be saved in.
             The format is determined by the file extension (.toml or .json).
+        more_args : dict, optional
+            More arguments to be saved if needed.
 
         Examples
         --------
@@ -44,8 +46,19 @@ class Element(ABC):
         >>> disk.save(file)
         """
         # get __init__ arguments
-        args_list = list(signature(self.__init__).parameters)
+        params = signature(self.__init__).parameters
+        args_list = [
+            name
+            for name, p in params.items()
+            if p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+        ]
         args = {arg: getattr(self, arg) for arg in args_list}
+
+        if more_args:
+            args.update(more_args)
+
+        args = cast_numpy_types(args)
+
         try:
             data = load_data(file)
         except FileNotFoundError:
@@ -162,13 +175,16 @@ class Element(ABC):
         pass
 
     @abstractmethod
-    def C(self, frequency):
+    def C(self, frequency, speed=None):
         """Frequency dependent damping coefficients matrix.
 
         Parameters
         ----------
         frequency: float
-            The frequency in which the coefficients depend on.
+            The excitation (whirl) frequency in which the coefficients depend on.
+        speed: float, optional
+            The rotor speed. Default is the excitation frequency (synchronous
+            evaluation).
 
         Returns
         -------
@@ -187,13 +203,16 @@ class Element(ABC):
         pass
 
     @abstractmethod
-    def K(self, frequency):
+    def K(self, frequency, speed=None):
         """Frequency dependent stiffness coefficients matrix.
 
         Parameters
         ----------
         frequency: float
-            The frequency in which the coefficients depend on.
+            The excitation (whirl) frequency in which the coefficients depend on.
+        speed: float, optional
+            The rotor speed. Default is the excitation frequency (synchronous
+            evaluation).
 
         Returns
         -------
@@ -247,12 +266,14 @@ class Element(ABC):
         >>> disk = disk_example()
         >>> disk.summary() # doctest: +ELLIPSIS
         n                             0
-        n_l                           0
-        n_r                           0...
+        m                     32.589728
+        Id                     0.178089
+        Ip                     0.329564...
         """
-        attributes = self.__dict__
+        attributes = cast_numpy_types(self.__dict__)
         attributes["type"] = self.__class__.__name__
-        return pd.Series(attributes)
+
+        return pd.Series(attributes, dtype=object)
 
     @abstractmethod
     def dof_mapping(self):

@@ -1,7 +1,8 @@
+import inspect
 import warnings
 from collections.abc import Iterable
-from copy import copy, deepcopy
-from itertools import chain, cycle
+from copy import deepcopy as copy
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ from scipy.signal import chirp
 from scipy.sparse import linalg as las
 
 from ross.bearing_seal_element import (
+    MIN_RECOMMENDED_AXIS_POINTS,
     BallBearingElement,
     BearingElement,
     CylindricalBearing,
@@ -34,22 +36,28 @@ from ross.bearings.magnetic.amb_utils import (
     log_amb_data,
     apply_sensitivity_disturbance,
 )
+from ross.bearings.magnetic.amb_non_collocation import (
+    run_amb_non_collocation as _run_amb_non_collocation,
+)
+
 from ross.coupling_element import CouplingElement
+from ross.multi_rotor.gear_element import GearElement, GearElementTVMS
 from ross.disk_element import DiskElement
 from ross.faults import Crack, MisalignmentFlex, MisalignmentRigid, Rubbing
 from ross.materials import Material, steel
 from ross.model_reduction import ModelReduction
-from ross.plotly_theme import color_shades
+from ross.plotly_theme import axes_indicator_2d, color_shades
 from ross.point_mass import PointMass
+from ross.motors.motor_element import MotorElement
 from ross.probe import Probe
 from ross.results import (
     CampbellResults,
-    ConvergenceResults,
     CriticalSpeedResults,
     ForcedResponseResults,
     FrequencyResponseResults,
     Level1Results,
     ModalResults,
+    Orbit,
     SensitivityResults,
     StaticResults,
     SummaryResults,
@@ -62,6 +70,7 @@ from ross.seals.labyrinth_seal import LabyrinthSeal
 from ross.shaft_element import ShaftElement
 from ross.units import Q_, check_units
 from ross.utils import (
+    cast_numpy_types,
     convert_6dof_to_4dof,
     convert_6dof_to_torsional,
     intersection,
@@ -71,13 +80,12 @@ from ross.utils import (
 )
 
 from ross.harmonic_balance import HarmonicBalance
+from ross.mesh_convergence import _mesh_convergence
 
 __all__ = [
     "Rotor",
-    "CoAxialRotor",
     "rotor_example",
     "compressor_example",
-    "coaxrotor_example",
     "rotor_example_6dof",
     "rotor_example_with_damping",
 ]
@@ -137,7 +145,7 @@ def _shaft_envelope(spans, columns=300):
     target = (bounds[-1] - bounds[0]) / columns
 
     centers = []
-    for start, end in zip(bounds[:-1], bounds[1:]):
+    for start, end in zip(bounds[:-1], bounds[1:], strict=True):
         segment = end - start
         if segment < 8 * eps:
             continue
@@ -193,6 +201,26 @@ def _cylinder_shading(relative_radius):
     return shading
 
 
+FORWARD_WHIRL_RATIO = 0.25
+
+
+def _major_minor(version):
+    """Return the major and minor parts of a version string.
+
+    Development and patch releases share the file format of their
+    ``major.minor`` release, so only these two parts are compared when a
+    saved rotor is loaded.
+
+    Examples
+    --------
+    >>> _major_minor("3.0.0.dev0")
+    ('3', '0')
+    >>> _major_minor("unknown")
+    ('unknown',)
+    """
+    return tuple(str(version).split(".")[:2])
+
+
 class Rotor(object):
     r"""A rotor object.
 
@@ -209,6 +237,8 @@ class Rotor(object):
         List with the bearing elements
     point_mass_elements: list
         List with the point mass elements
+    motor_element: object
+        Motor element object
     modal_damping_ratio: list, optional
         List of modal damping ratio(s) for the first modes
     default_damping_ratio: float, optional
@@ -274,6 +304,7 @@ class Rotor(object):
         disk_elements=None,
         bearing_elements=None,
         point_mass_elements=None,
+        motor_element=None,
         min_w=None,
         max_w=None,
         rated_w=None,
@@ -283,8 +314,6 @@ class Rotor(object):
         beta=0.0,
         tag=None,
     ):
-        self.parameters = {"min_w": min_w, "max_w": max_w, "rated_w": rated_w}
-
         self.set_tag(tag)
 
         ####################################################
@@ -325,21 +354,27 @@ class Rotor(object):
             point_mass_elements = []
 
         elm_dict = {}
-        for elm in disk_elements + bearing_elements + point_mass_elements:
+        elements = disk_elements + bearing_elements + point_mass_elements
+        if motor_element is not None:
+            elements.append(motor_element)
+
+        for elm in elements:
             class_name = elm.__class__.__name__
             elm_dict[class_name] = elm_dict.get(class_name, 0) + 1
 
             elm.set_tag(elm_dict[class_name] - 1)
 
-            if isinstance(elm, BearingElement):
-                # add n_l and n_r to bearing elements
+            if isinstance(elm, (BearingElement, DiskElement)):
+                # keep n_l and n_r in sync with n
                 elm.n_l = elm.n
                 elm.n_r = elm.n
 
         self.shaft_elements = sorted(shaft_elements, key=lambda el: el.n)
         self.bearing_elements = sorted(bearing_elements, key=lambda el: el.n)
-        self.disk_elements = disk_elements
-        self.point_mass_elements = point_mass_elements
+        self.disk_elements = sorted(disk_elements, key=lambda el: el.n)
+        self.point_mass_elements = sorted(point_mass_elements, key=lambda el: el.n)
+        self.motor_element = motor_element
+
         self.elements = [
             el
             for el in flatten(
@@ -351,6 +386,9 @@ class Rotor(object):
                 ]
             )
         ]
+
+        if self.motor_element is not None:
+            self.elements.append(self.motor_element)
 
         # check if tags are unique
         tags_list = [el.tag for el in self.elements]
@@ -402,6 +440,11 @@ class Rotor(object):
             ]
         )
         df_point_mass = pd.DataFrame([el.summary() for el in self.point_mass_elements])
+        df_motor = (
+            pd.DataFrame([self.motor_element.summary()])
+            if self.motor_element is not None
+            else pd.DataFrame()
+        )
 
         nodes_pos_l = np.zeros(len(df_shaft.n_l))
         nodes_pos_r = np.zeros(len(df_shaft.n_l))
@@ -428,7 +471,8 @@ class Rotor(object):
         df_shaft["axial_cg_pos"] = axial_cg_pos
 
         df = pd.concat(
-            [df_shaft, df_disks, df_bearings, df_point_mass, df_seals], sort=True
+            [df_shaft, df_disks, df_bearings, df_point_mass, df_seals, df_motor],
+            sort=True,
         )
         df = df.sort_values(by="n_l")
         df = df.reset_index(drop=True).copy()
@@ -439,12 +483,14 @@ class Rotor(object):
         df_bearings["shaft_number"] = np.zeros(len(df_bearings))
         df_seals["shaft_number"] = np.zeros(len(df_seals))
         df_point_mass["shaft_number"] = np.zeros(len(df_point_mass))
+        df_motor["shaft_number"] = np.zeros(len(df_motor))
 
         self.df_disks = df_disks
         self.df_bearings = df_bearings
         self.df_shaft = df_shaft
         self.df_point_mass = df_point_mass
         self.df_seals = df_seals
+        self.df_motor = df_motor
 
         # check consistence for elements location
         if len(df_point_mass) > 0:
@@ -511,14 +557,19 @@ class Rotor(object):
         self.Ip = Ip_sh + Ip_dsk
 
         # number of dofs
+        external_nodes = [n for n in self.link_nodes if n not in self.nodes]
         half_ndof = self.number_dof / 2
+
+        external_dof_mapping = {
+            node: int(self.number_dof * len(self.nodes) + half_ndof * index)
+            for index, node in enumerate(external_nodes)
+        }
+
         self.ndof = int(
-            self.number_dof * len(self.nodes)
-            + half_ndof * len(self.point_mass_elements)
+            self.number_dof * len(self.nodes) + half_ndof * len(external_nodes)
         )
 
         # global indexes for dofs
-        n_last = self.shaft_elements[-1].n
         for elm in self.elements:
             dof_mapping = elm.dof_mapping()
             global_dof_mapping = {}
@@ -528,41 +579,34 @@ class Rotor(object):
                     int(v)
                 )
 
-            if elm.n <= n_last + 1:
-                for k, v in global_dof_mapping.items():
-                    global_dof_mapping[k] = int(self.number_dof * elm.n + v)
+            if elm.n in self.nodes:
+                elm_dof_start = int(self.number_dof * elm.n)
+            elif elm.n in external_nodes:
+                elm_dof_start = external_dof_mapping[elm.n]
             else:
-                for k, v in global_dof_mapping.items():
-                    global_dof_mapping[k] = int(
-                        half_ndof * n_last + half_ndof * elm.n + self.number_dof + v
-                    )
+                raise ValueError(
+                    f"{elm.__class__.__name__} node {elm.n} is neither a shaft node nor a "
+                    "connected external bearing-support node."
+                )
+
+            for k, v in global_dof_mapping.items():
+                global_dof_mapping[k] = elm_dof_start + v
 
             if hasattr(elm, "n_link") and elm.n_link is not None:
-                if elm.n_link <= n_last + 1:
-                    global_dof_mapping[f"x_{elm.n_link}"] = int(
-                        self.number_dof * elm.n_link
-                    )
-                    global_dof_mapping[f"y_{elm.n_link}"] = int(
-                        self.number_dof * elm.n_link + 1
-                    )
-                    global_dof_mapping[f"z_{elm.n_link}"] = int(
-                        self.number_dof * elm.n_link + 2
-                    )
+                if elm.n_link in self.nodes:
+                    link_dof_start = int(self.number_dof * elm.n_link)
+                    global_dof_mapping[f"x_{elm.n_link}"] = int(link_dof_start)
+                    global_dof_mapping[f"y_{elm.n_link}"] = int(link_dof_start + 1)
+                    global_dof_mapping[f"z_{elm.n_link}"] = int(link_dof_start + 2)
+                elif elm.n_link in external_nodes:
+                    link_dof_start = external_dof_mapping[elm.n_link]
+                    global_dof_mapping[f"x_{elm.n_link}"] = int(link_dof_start)
+                    global_dof_mapping[f"y_{elm.n_link}"] = int(link_dof_start + 1)
+                    global_dof_mapping[f"z_{elm.n_link}"] = int(link_dof_start + 2)
                 else:
-                    global_dof_mapping[f"x_{elm.n_link}"] = int(
-                        half_ndof * n_last + half_ndof * elm.n_link + self.number_dof
-                    )
-                    global_dof_mapping[f"y_{elm.n_link}"] = int(
-                        half_ndof * n_last
-                        + half_ndof * elm.n_link
-                        + self.number_dof
-                        + 1
-                    )
-                    global_dof_mapping[f"z_{elm.n_link}"] = int(
-                        half_ndof * n_last
-                        + half_ndof * elm.n_link
-                        + self.number_dof
-                        + 2
+                    raise ValueError(
+                        f"{elm.__class__.__name__} link node {elm.n_link} is neither a shaft "
+                        "node nor a connected external bearing-support node."
                     )
 
             elm.dof_global_index = global_dof_mapping
@@ -580,6 +624,15 @@ class Rotor(object):
             df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
             df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
             df.loc[df.tag == elm.tag, "y_pos"] = y_pos
+
+        # define positions for motor
+        if self.motor_element is not None:
+            elm = self.motor_element
+            i = self.nodes.index(elm.n)
+            z_pos = self.nodes_pos[i]
+            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
+            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
+            df.loc[df.tag == elm.tag, "y_pos"] = 0.0
 
         # define positions for bearings
         for elm in self.bearing_elements:
@@ -667,12 +720,20 @@ class Rotor(object):
 
         # define position for point mass elements
         dfb = df[df.type.isin(classes)]
-        for p in point_mass_elements:
-            z_pos = dfb[dfb.n_l == p.n]["nodes_pos_l"].values[0]
-            y_pos = dfb[dfb.n_l == p.n]["y_pos"].values[0]
-            df.loc[df.tag == p.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == p.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == p.tag, "y_pos"] = y_pos
+        for pm in point_mass_elements:
+            dfb_pm = dfb[dfb.n_l == pm.n]
+
+            if not dfb_pm.empty:
+                z_pos = dfb_pm["nodes_pos_l"].values[0]
+                y_pos = dfb_pm["y_pos"].values[0]
+            else:
+                i = self.nodes.index(pm.n)
+                z_pos = self.nodes_pos[i]
+                y_pos = self.nodes_o_d[i] / 2
+
+            df.loc[df.tag == pm.tag, "nodes_pos_l"] = z_pos
+            df.loc[df.tag == pm.tag, "nodes_pos_r"] = z_pos
+            df.loc[df.tag == pm.tag, "y_pos"] = y_pos
 
         self.df = df
 
@@ -699,43 +760,78 @@ class Rotor(object):
         # Then, use the vector to compute diametral aka transverse inertia of the entire rotor.
         self.It = v @ (self.M0 @ v.T)
 
-    def __add__(self, rotor2):
-        return Rotor.concatenate_rotors([self, rotor2])
+    def __add__(self, other):
+        if isinstance(other, type(self)):
+            cls = type(other)
+        elif isinstance(self, type(other)):
+            cls = type(self)
+        else:
+            return NotImplemented
+
+        return cls.concatenate(self, other)
 
     @classmethod
-    def concatenate_rotors(cls, rotor_list):
-        """Concatenate a list of rotors into a single rotor.
+    def concatenate(cls, *rotors, tag=None):
+        """Concatenate a sequence of rotors into a single rotor.
 
         The nodes of the concatenated rotor will be the maximum node of the last rotor
         in the list.
 
         Parameters
         ----------
-        rotor_list : list
-            List of Rotor objects to concatenate.
+        *rotors : Rotor
+            Sequence of rotors to be concatenated, in the order they
+            should be combined. A single list or tuple of rotors is also
+            accepted as one argument (e.g. `Rotor.concatenate([rotor1, rotor2])`).
+        tag : str, optional
+            Tag for the concatenated rotor. Default is None.
 
         Returns
         -------
         Rotor object.
         """
+        if len(rotors) == 1 and isinstance(rotors[0], (list, tuple)):
+            rotors = rotors[0]
+
+        if not rotors:
+            raise ValueError("At least one rotor must be provided.")
+
+        not_rotor = next((r for r in rotors if r.__class__.__name__ != "Rotor"), None)
+        if not_rotor is not None and cls is Rotor:
+            return not_rotor.concatenate(*rotors, tag=tag)
+
+        rotor_list = list(rotors)
         shaft_elements = []
         disk_elements = []
         bearing_elements = []
         point_mass_elements = []
+        motor_element = None
 
         node_offset = 0
 
-        for i, rotor in enumerate(rotor_list):
-            rotor = deepcopy(rotor)
+        last_node = sum(max(rotor.nodes) for rotor in rotor_list)
+        link_nodes = [rotor.link_nodes for rotor in rotor_list]
 
-            # Reindex elements
-            elements = rotor.elements
-            for el in elements:
-                el.n += node_offset
-                try:
-                    el.n_link += node_offset
-                except:
-                    pass
+        def update_link_nodes(rotor_index, n_link):
+            node_index = link_nodes[rotor_index].index(n_link)
+            offset = sum(len(link_nodes[i]) for i in range(rotor_index))
+            return last_node + node_index + offset + 1
+
+        for i, rotor in enumerate(rotor_list):
+            rotor = copy(rotor)
+
+            for el in rotor.elements:
+                if el.n in rotor.nodes:
+                    el.n += node_offset
+                elif el.n in rotor.link_nodes:
+                    el.n = update_link_nodes(i, el.n)
+
+                if getattr(el, "n_link", None) is not None:
+                    if el.n_link in rotor.nodes:
+                        el.n_link += node_offset
+                    elif el.n_link in rotor.link_nodes:
+                        el.n_link = update_link_nodes(i, el.n_link)
+
                 el.tag = f"{el.tag} (R{i})"
 
             shaft_elements.extend(rotor.shaft_elements)
@@ -743,15 +839,22 @@ class Rotor(object):
             bearing_elements.extend(rotor.bearing_elements)
             point_mass_elements.extend(rotor.point_mass_elements)
 
+            if rotor.motor_element is not None:
+                motor_element = rotor.motor_element
+
             # Update offset for the next rotor
-            node_offset = max(rotor.nodes)
+            node_offset += max(rotor.nodes)
+
+        parameters = rotor_list[0]._parameters()
+        parameters["tag"] = tag or "Concatenated Rotor"
 
         return cls(
             shaft_elements=shaft_elements,
             disk_elements=disk_elements,
             bearing_elements=bearing_elements,
             point_mass_elements=point_mass_elements,
-            tag="Concatenated Rotor",
+            motor_element=motor_element,
+            **parameters,
         )
 
     def set_tag(self, tag):
@@ -837,6 +940,34 @@ class Rotor(object):
                 else:
                     return brg.n
         return None
+
+    def _remove_housing_bearings(self, bearing_elements, point_mass_elements=None):
+        """Remove the housing bearings from rotor.
+
+        Parameters
+        ----------
+        bearing_elements : list
+            List of bearing elements.
+        point_mass_elements : list, optional
+            List of point mass elements.
+            Default is None.
+        """
+        new_bearings = []
+        for brg in bearing_elements:
+            if brg.n not in self.link_nodes:
+                brg = copy(brg)
+                brg.n_link = brg.n_link if brg.n_link in self.nodes else None
+                new_bearings.append(brg)
+
+        if point_mass_elements is not None:
+            new_point_masses = [
+                copy(p) for p in point_mass_elements if p.n not in self.link_nodes
+            ]
+
+            return new_bearings, new_point_masses
+
+        else:
+            return new_bearings
 
     def _build_base_matrices(
         self, modal_damping_ratio=None, default_damping_ratio=0.0, alpha=0.0, beta=0.0
@@ -973,21 +1104,81 @@ class Rotor(object):
         True if other is equal to the reference parameter.
         False if not.
         """
-        if self.elements == other.elements and self.parameters == other.parameters:
-            return True
-        else:
-            return False
+        return self.elements == other.elements and self._parameters(
+            {"tag"}
+        ) == other._parameters({"tag"})
+
+    def _parameters(self, skip=[]):
+        """Return keyword arguments to reconstruct this rotor.
+
+        Collects every ``__init__`` parameter except the element lists.
+
+        Parameters
+        ----------
+        skip : list, optional
+            List of parameter names to skip. Default is empty.
+
+        Returns
+        -------
+        dict
+            Mapping of parameter names to the current attribute values.
+        """
+        skip = set(skip).union(
+            {
+                "self",
+                "shaft_elements",
+                "disk_elements",
+                "bearing_elements",
+                "point_mass_elements",
+                "motor_element",
+            }
+        )
+
+        sig = inspect.signature(self.__class__.__init__)
+
+        return cast_numpy_types(
+            {
+                name: copy(getattr(self, name))
+                for name in sig.parameters
+                if name not in skip
+            }
+        )
+
+    def _new_rotor(
+        self,
+        shaft_elements,
+        disk_elements,
+        bearing_elements,
+        point_mass_elements,
+        node_scale=None,
+        **kwargs,
+    ):
+        """Rebuild a rotor while preserving its topology."""
+        parameters = self._parameters()
+        parameters.update(kwargs)
+
+        return self.__class__(
+            shaft_elements=shaft_elements,
+            disk_elements=disk_elements,
+            bearing_elements=bearing_elements,
+            point_mass_elements=point_mass_elements,
+            **parameters,
+        )
 
     def add_nodes(self, new_nodes_pos):
         """Add nodes to rotor.
 
         This method returns the modified rotor with additional nodes according to
-        the positions of the new nodes provided.
+        the positions of the new nodes provided. Disks, bearings, seals, point
+        masses and the motor keep their positions; their nodes, the housing
+        nodes (``n_link``) and the sensor nodes of magnetic bearings are
+        renumbered as :meth:`refine` renumbers them.
 
         Parameters
         ----------
         new_nodes_pos : list
-            List with the position of the new nodes.
+            List with the position of the new nodes, in m. Positions that are
+            already nodes, or that are off the shaft, are ignored.
 
         Returns
         -------
@@ -1006,97 +1197,341 @@ class Rotor(object):
         >>> round(shaft_elements[6].L, 2)
         0.14
         """
-        new_nodes_pos.sort()
+        first_node = min(elm.n for elm in self.shaft_elements)
+        n_intervals = max(elm.n for elm in self.shaft_elements) - first_node + 1
 
-        shaft_elements = deepcopy(self.shaft_elements)
-        disk_elements = deepcopy(self.disk_elements)
-        bearing_elements = deepcopy(self.bearing_elements)
-        point_mass_elements = deepcopy(self.point_mass_elements)
-
-        elements = [
-            *shaft_elements,
-            *disk_elements,
-            *bearing_elements,
-            *point_mass_elements,
-        ]
-
-        target_elements = []
-        new_elems_length = []
-
-        for new_pos in new_nodes_pos:
-            for elm in shaft_elements:
-                elm.tag = None
-
-                pos_l = self.nodes_pos[self.nodes.index(elm.n_l)]
-                pos_r = self.nodes_pos[self.nodes.index(elm.n_r)]
-
-                if new_pos > pos_l and new_pos < pos_r:
-                    target_elements.append(elm)
-                    new_elems_length.append(pos_r - new_pos)
-
-        prev_left_node = -1
-
-        for i in range(len(target_elements)):
-            elem = target_elements[i]
-
-            left_length = elem.L - new_elems_length[i]
-            id_interp = np.interp(left_length, [0, elem.L], [elem.idl, elem.idr])
-            od_interp = np.interp(left_length, [0, elem.L], [elem.odl, elem.odr])
-
-            left_elem = elem.copy(L=left_length, idr=id_interp, odr=od_interp)
-            right_elem = elem.copy(
-                L=new_elems_length[i], idl=id_interp, odl=od_interp, n=(elem.n + 1)
+        spans = {}
+        for elm in self.shaft_elements:
+            spans[elm.n - first_node] = (
+                self.nodes_pos[self.nodes.index(elm.n_l)],
+                self.nodes_pos[self.nodes.index(elm.n_r)],
             )
 
-            if left_elem.n != prev_left_node:
-                for elm in elements:
-                    if elm.n >= right_elem.n:
-                        elm.n += 1
-                        if elm in shaft_elements:
-                            elm._n = elm.n
-                            elm.n_l = elm.n
-                            elm.n_r = elm.n + 1
-                        if elm in point_mass_elements:
-                            for brg in bearing_elements:
-                                if elm.n - 1 == brg.n_link:
-                                    brg.n_link += 1
+        cuts = [[] for _ in range(n_intervals)]
+        for new_pos in sorted(set(new_nodes_pos)):
+            for i, (pos_l, pos_r) in spans.items():
+                if pos_l < new_pos < pos_r:
+                    cuts[i].append(new_pos)
 
-            for j in range(i + 1, len(target_elements)):
-                if target_elements[j] == target_elements[i]:
-                    target_elements[j] = right_elem
+        new_node = self._node_renumbering([len(c) for c in cuts])
+        any_cut = any(cuts)
 
-            idx_left = shaft_elements.index(elem)
-            shaft_elements[idx_left] = left_elem
+        shaft_elements = []
+        for elm in self.shaft_elements:
+            pos_r = spans[elm.n - first_node][1]
+            n = new_node(elm.n)
+            remainder = copy(elm)
+            remainder.n = n
+            if any_cut:
+                remainder.tag = None
 
-            idx_right = idx_left + len(
-                [k for k, elm in enumerate(shaft_elements) if elm.n == left_elem.n]
-            )
-            shaft_elements.insert(idx_right, right_elem)
+            for new_pos in cuts[elm.n - first_node]:
+                right_length = pos_r - new_pos
+                left_length = remainder.L - right_length
+                L = remainder.L
+                id_interp = np.interp(
+                    left_length, [0, L], [remainder.idl, remainder.idr]
+                )
+                od_interp = np.interp(
+                    left_length, [0, L], [remainder.odl, remainder.odr]
+                )
 
-            prev_left_node = left_elem.n
+                shaft_elements.append(
+                    remainder.copy(L=left_length, idr=id_interp, odr=od_interp, n=n)
+                )
+                n += 1
+                remainder = remainder.copy(
+                    L=right_length, idl=id_interp, odl=od_interp, n=n
+                )
+            shaft_elements.append(remainder)
 
-        return Rotor(
+        return self.__class__(
             shaft_elements,
-            disk_elements=disk_elements,
-            bearing_elements=bearing_elements,
-            point_mass_elements=point_mass_elements,
-            min_w=self.min_w,
-            max_w=self.max_w,
-            rated_w=self.rated_w,
-            tag=self.tag,
+            **self._renumbered_elements(new_node),
+            **self._parameters(),
+        )
+
+    def _node_renumbering(self, added_nodes):
+        """Return the node numbering of the rotor after its shaft is subdivided.
+
+        Parameters
+        ----------
+        added_nodes : array_like
+            Number of nodes inserted in each shaft interval, from the first
+            shaft node on.
+
+        Returns
+        -------
+        new_node : callable
+            Function that takes a node number of this rotor and returns the
+            number of the same node in the subdivided rotor. Nodes off the
+            shaft (e.g. bearing housings) are moved after the new shaft nodes.
+        """
+        first_node = min(elm.n for elm in self.shaft_elements)
+        last_node = first_node + len(added_nodes)
+        offset = np.concatenate(([0], np.cumsum(added_nodes))).astype(int)
+
+        def new_node(node):
+            if node <= last_node:
+                return int(node + offset[node - first_node])
+            return int(node + offset[-1])
+
+        return new_node
+
+    def _renumbered_elements(self, new_node):
+        """Copy the elements that are not shaft elements onto a new numbering.
+
+        Parameters
+        ----------
+        new_node : callable
+            Function that maps a node number of this rotor to the new one, as
+            returned by :meth:`_node_renumbering`.
+
+        Returns
+        -------
+        elements : dict
+            Copies of ``disk_elements``, ``bearing_elements``,
+            ``point_mass_elements`` and ``motor_element``, keyed by those
+            names, with ``n``, ``n_l``, ``n_r``, ``n_link`` and ``sensor_node``
+            renumbered.
+        """
+        disk_elements = copy(self.disk_elements)
+        bearing_elements = copy(self.bearing_elements)
+        point_mass_elements = copy(self.point_mass_elements)
+        motor_element = copy(self.motor_element)
+        motor = [] if motor_element is None else [motor_element]
+
+        for elm in [*disk_elements, *bearing_elements, *point_mass_elements, *motor]:
+            elm.n = new_node(elm.n)
+        for elm in [*disk_elements, *motor]:
+            elm.n_l = elm.n_r = elm.n
+        for elm in bearing_elements:
+            if elm.n_link is not None:
+                elm.n_link = new_node(elm.n_link)
+            if hasattr(elm, "sensor_node"):
+                elm.sensor_node = new_node(elm.sensor_node)
+
+        return {
+            "disk_elements": disk_elements,
+            "bearing_elements": bearing_elements,
+            "point_mass_elements": point_mass_elements,
+            "motor_element": motor_element,
+        }
+
+    def refine_mesh(self, max_ld=0.5, min_ld=0.1, parts=None):
+        """Subdivide the shaft elements by their length-to-diameter ratio.
+
+        Every shaft element whose length is more than ``max_ld`` times its
+        outer diameter is cut into equal parts, as few as keep each part at or
+        under that ratio. The nodes the rotor already has are all kept, so
+        disks, bearings, seals and point masses stay where they are (they are
+        renumbered as :meth:`add_nodes` renumbers them), and the mass, the
+        inertia and the geometry of the shaft line do not change.
+
+        The rule is the one of API RP 684 (Tutorial on the API Standard
+        Paragraphs Covering Rotor Dynamics and Balancing, section 1.5.2.1):
+        after dividing the rotor at every step of diameter, the length to
+        diameter ratio of any section should not exceed 1.0 -- 0.5 is
+        preferred -- nor be less than 0.1. A section shorter than ``min_ld``
+        diameters cannot be fixed by cutting; it is reported with a warning.
+
+        Elements sharing the same pair of nodes (a sleeve over a shaft) are
+        cut together, by the largest outer diameter among them. A span that
+        holds a coupling element is not cut.
+
+        Parameters
+        ----------
+        max_ld : float, optional
+            Largest length-to-diameter ratio left in the model. Default is 0.5.
+        min_ld : float, optional
+            Smallest length-to-diameter ratio that is not warned about.
+            Default is 0.1.
+        parts : int, optional
+            When given, every shaft element is cut into this many equal parts
+            instead, whatever its ratio (as ``nel_r`` does in
+            :meth:`from_section`), and ``max_ld`` is not used. Couplings are
+            still not cut.
+
+        Returns
+        -------
+        A rotor object. The original rotor is not modified.
+
+        Notes
+        -----
+        The diameter is the larger of ``odl`` and ``odr``, so a tapered element
+        is cut by its thicker end. As with :meth:`add_nodes`, the tags of the
+        shaft elements are not kept when any element is cut.
+
+        Examples
+        --------
+        >>> import ross as rs
+        >>> rotor = rs.rotor_example()
+        >>> refined = rotor.refine_mesh(max_ld=0.5)
+        >>> len(rotor.shaft_elements), len(refined.shaft_elements)
+        (6, 60)
+        >>> ratios = [elm.L / max(elm.odl, elm.odr) for elm in refined.shaft_elements]
+        >>> round(max(ratios), 9)
+        0.5
+        >>> [disk.n for disk in rotor.disk_elements], [disk.n for disk in refined.disk_elements]
+        ([2, 4], [20, 40])
+        >>> round(refined.m - rotor.m, 12)
+        0.0
+        >>> len(rotor.refine_mesh(parts=3).shaft_elements)
+        18
+        """
+        if parts is not None:
+            if (
+                isinstance(parts, bool)
+                or not isinstance(parts, (int, np.integer))
+                or parts < 1
+            ):
+                raise ValueError(
+                    "parts must be a whole number of 1 or more, got %r." % (parts,)
+                )
+            max_ld = np.inf
+        if not max_ld > 0:
+            raise ValueError("max_ld must be positive, got %r." % (max_ld,))
+        if min_ld < 0 or min_ld > max_ld:
+            raise ValueError(
+                "min_ld must be between 0 and max_ld (%r), got %r." % (max_ld, min_ld)
+            )
+
+        spans = {}
+        for elm in self.shaft_elements:
+            spans.setdefault(elm.n, []).append(elm)
+
+        new_nodes_pos = []
+        too_short = []
+        for n, elms in sorted(spans.items()):
+            if any(isinstance(elm, CouplingElement) for elm in elms):
+                continue
+            length = float(elms[0].L)
+            diameter = max(float(max(elm.odl, elm.odr)) for elm in elms)
+            if diameter <= 0:
+                continue
+            if length < min_ld * diameter:
+                too_short.append((n, length / diameter))
+            # The tolerance keeps an element of exactly max_ld diameters whole.
+            count = parts or int(np.ceil(length / (max_ld * diameter) - 1e-9))
+            if count < 2:
+                continue
+            start = self.nodes_pos[self.nodes.index(elms[0].n_l)]
+            new_nodes_pos.extend(start + k * length / count for k in range(1, count))
+
+        if too_short:
+            warnings.warn(
+                "Shaft elements shorter than %s diameters (API RP 684 section "
+                "1.5.2.1), which cutting cannot fix: %s."
+                % (
+                    min_ld,
+                    ", ".join("n=%d (L/D = %.3g)" % item for item in too_short),
+                )
+            )
+
+        return self.add_nodes(new_nodes_pos)
+
+    def refine(self, subdivisions):
+        """Split the shaft intervals of the rotor in equal shaft elements.
+
+        An interval is the length between two consecutive shaft nodes. Every
+        shaft element of an interval (more than one in layered shafts) is split
+        in the same number of equal elements, and the diameters of tapered
+        elements are interpolated along the length. Disks, bearings, seals and
+        point masses keep their positions, and the nodes off the shaft (e.g.
+        bearing housings) are renumbered after the new shaft nodes. Intervals
+        holding a coupling element are not split.
+
+        Parameters
+        ----------
+        subdivisions : int, array_like
+            Number of elements each interval is split into, either one value for
+            every interval or a single value for all of them.
+
+        Returns
+        -------
+        rotor : ross.Rotor
+            A new rotor with the refined shaft. The original rotor is not
+            modified.
+
+        Examples
+        --------
+        >>> rotor = rotor_example()
+        >>> refined = rotor.refine(4)
+        >>> len(rotor.shaft_elements), len(refined.shaft_elements)
+        (6, 24)
+        >>> [disk.n for disk in refined.disk_elements]
+        [8, 16]
+        >>> bool(np.isclose(refined.m, rotor.m))
+        True
+        """
+        if type(self) is not Rotor:
+            raise NotImplementedError(
+                f"refine is not available for {type(self).__name__}, only for Rotor."
+            )
+
+        first_node = min(elm.n for elm in self.shaft_elements)
+        n_intervals = max(elm.n for elm in self.shaft_elements) - first_node + 1
+
+        subdivisions = np.asarray(subdivisions)
+        if subdivisions.ndim == 0:
+            subdivisions = np.full(n_intervals, subdivisions)
+        if subdivisions.shape != (n_intervals,):
+            raise ValueError(
+                "subdivisions must be a single value or have one value for each "
+                f"of the {n_intervals} shaft intervals."
+            )
+        if np.any(subdivisions < 1) or np.any(subdivisions % 1 != 0):
+            raise ValueError("subdivisions must be integers greater than zero.")
+        subdivisions = subdivisions.astype(int)
+        for elm in self.shaft_elements:
+            if isinstance(elm, CouplingElement):
+                subdivisions[elm.n - first_node] = 1
+
+        new_node = self._node_renumbering(subdivisions - 1)
+
+        shaft_elements = []
+        for elm in self.shaft_elements:
+            n_split = subdivisions[elm.n - first_node]
+            if n_split == 1:
+                new_elm = copy(elm)
+                new_elm.n = new_node(elm.n)
+                new_elm.tag = None
+                shaft_elements.append(new_elm)
+                continue
+
+            fraction = np.linspace(0, 1, n_split + 1)
+            idl = elm.idl + (elm.idr - elm.idl) * fraction
+            odl = elm.odl + (elm.odr - elm.odl) * fraction
+            for j in range(n_split):
+                shaft_elements.append(
+                    elm.copy(
+                        L=elm.L / n_split,
+                        idl=idl[j],
+                        idr=idl[j + 1],
+                        odl=odl[j],
+                        odr=odl[j + 1],
+                        n=new_node(elm.n) + j,
+                    )
+                )
+
+        return self.__class__(
+            shaft_elements,
+            **self._renumbered_elements(new_node),
+            **self._parameters(),
         )
 
     def add_elements(self, new_elements):
         """Add elements to rotor.
 
-        This method returns the modified rotor with additional elements.
-        This is not valid for shaft elements.
+        This method returns a new rotor with the given elements added to it.
+        It is valid for shaft elements only when appending new elements to
+        the end of the shaft or inserting new elements around the existing
+        shaft.
 
         Parameters
         ----------
         new_elements : list
-            List with the new elements. It may be disks, gears, bearings,
-            seals and point masses.
+            List with the new elements.
 
         Returns
         -------
@@ -1113,10 +1548,11 @@ class Rotor(object):
         12
         """
 
-        shaft_elements = deepcopy(self.shaft_elements)
-        disk_elements = deepcopy(self.disk_elements)
-        bearing_elements = deepcopy(self.bearing_elements)
-        point_mass_elements = deepcopy(self.point_mass_elements)
+        shaft_elements = copy(self.shaft_elements)
+        disk_elements = copy(self.disk_elements)
+        bearing_elements = copy(self.bearing_elements)
+        point_mass_elements = copy(self.point_mass_elements)
+        motor_element = copy(self.motor_element)
 
         for el in new_elements:
             if isinstance(el, ShaftElement):
@@ -1127,23 +1563,33 @@ class Rotor(object):
                 bearing_elements.append(el)
             elif isinstance(el, PointMass):
                 point_mass_elements.append(el)
+            elif isinstance(el, MotorElement):
+                motor_element = el
             else:
                 raise ValueError(f"{el} is not a valid element.")
 
-        return Rotor(
+        return self.__class__(
             shaft_elements,
             disk_elements=disk_elements,
             bearing_elements=bearing_elements,
             point_mass_elements=point_mass_elements,
-            min_w=self.min_w,
-            max_w=self.max_w,
-            rated_w=self.rated_w,
-            tag=self.tag,
+            motor_element=motor_element,
+            **self._parameters(),
         )
 
     @lru_cache()
     @check_units
-    def run_modal(self, speed, num_modes=12, sparse=True, synchronous=False):
+    def run_modal(
+        self,
+        speed,
+        num_modes=12,
+        sparse=True,
+        synchronous=False,
+        frequency=None,
+        matched_whirl=False,
+        whirl_rtol=1e-3,
+        whirl_max_iter=15,
+    ):
         """Run modal analysis.
 
         Method to calculate eigenvalues and eigenvectors for a given rotor system.
@@ -1153,6 +1599,16 @@ class Rotor(object):
         ratios are returned.
         This method will return a ModalResults object which stores all data generated
         and also provides methods for plotting.
+
+        By default the speed and frequency dependent bearing and seal
+        coefficients are evaluated at the rotor speed (synchronous whirl). For
+        elements whose coefficients depend on the excitation (whirl) frequency,
+        e.g. seals with a 2-D (speed, frequency) table, the ``frequency``
+        argument evaluates the coefficients at a fixed whirl frequency, and
+        ``matched_whirl=True`` iterates each mode so that its coefficients are
+        evaluated at the mode's own damped natural frequency. Neither option
+        is related to the ``synchronous`` flag, which selects Rouch's
+        formulation for a synchronous analysis.
 
         Available plotting methods:
             .plot_mode_2d()
@@ -1176,8 +1632,29 @@ class Rotor(object):
             eigenvectors.
             Default is True.
         synchronous : bool, optional
-            If True a synchronous analysis is carried out.
+            If True a synchronous analysis is carried out (the gyroscopic
+            matrix is folded into the mass matrix, Rouch's formulation).
             Default is False.
+        frequency : float, pint.Quantity, optional
+            Excitation (whirl) frequency (rad/s) at which the
+            frequency-dependent coefficients are evaluated, while the
+            gyroscopic effect still uses the rotor speed. Mutually exclusive
+            with ``matched_whirl``.
+            Default is None (synchronous coefficients: frequency = speed).
+        matched_whirl : bool, optional
+            If True, each mode is iterated until the whirl frequency at which
+            its coefficients are evaluated matches the mode's damped natural
+            frequency (a fixed-point solution of the nonlinear eigenvalue
+            problem). The converged whirl frequencies are stored in
+            ``ModalResults.whirl_frequency``.
+            Default is False.
+        whirl_rtol : float, optional
+            Relative tolerance on the whirl frequency for the ``matched_whirl``
+            iteration. Default is 1e-3.
+        whirl_max_iter : int, optional
+            Maximum number of iterations per mode for ``matched_whirl``. A
+            warning is issued and the last iterate is kept if a mode does not
+            converge. Default is 15.
 
         Returns
         -------
@@ -1200,9 +1677,36 @@ class Rotor(object):
         >>> # Plotting 2D mode shape
         >>> mode2 = 1  # Second mode
         >>> fig = modal.plot_mode_2d(mode2)
+
+        Coefficients evaluated at a fixed whirl frequency, or at each mode's own
+        damped natural frequency:
+        >>> modal_fixed = rotor.run_modal(speed=100.0, frequency=50.0)
+        >>> modal_matched = rotor.run_modal(speed=100.0, matched_whirl=True)
+        >>> np.allclose(modal_matched.whirl_frequency, modal_matched.wd, rtol=1e-3)
+        True
         """
+        if frequency is not None and matched_whirl:
+            raise ValueError("frequency and matched_whirl are mutually exclusive.")
+
+        if matched_whirl:
+            return self._run_matched_whirl_modal(
+                speed,
+                num_modes=num_modes,
+                sparse=sparse,
+                synchronous=synchronous,
+                rtol=whirl_rtol,
+                max_iter=whirl_max_iter,
+            )
+
+        if frequency is not None:
+            self._check_coefficient_axes(frequency=frequency)
+
         evalues, evectors = self._eigen(
-            speed, num_modes=num_modes, sparse=sparse, synchronous=synchronous
+            speed,
+            num_modes=num_modes,
+            frequency=frequency,
+            sparse=sparse,
+            synchronous=synchronous,
         )
 
         wn_len = num_modes // 2
@@ -1226,9 +1730,124 @@ class Rotor(object):
             self.nodes_pos,
             self.shaft_elements_length,
             self.number_dof,
+            whirl_frequency=np.full(
+                len(wn), float(speed if frequency is None else frequency)
+            ),
         )
 
         return modal_results
+
+    def _run_matched_whirl_modal(
+        self, speed, num_modes, sparse, synchronous, rtol, max_iter
+    ):
+        """Solve the modal analysis with each mode at its own whirl frequency.
+
+        Starting from the synchronous solution, every mode is iterated with a
+        fixed point on its damped natural frequency: the coefficients are
+        evaluated at the current whirl frequency, the eigenproblem is solved,
+        the mode is tracked by the modal assurance criterion against the
+        previous iterate and its new damped natural frequency becomes the next
+        whirl frequency. Modes are considered converged when the relative
+        change in whirl frequency falls below ``rtol``.
+
+        Parameters
+        ----------
+        speed : float
+            Rotor speed (rad/s).
+        num_modes, sparse, synchronous
+            Same as in :py:meth:`run_modal`.
+        rtol : float
+            Relative tolerance on the whirl frequency.
+        max_iter : int
+            Maximum number of iterations per mode.
+
+        Returns
+        -------
+        results : ross.ModalResults
+            Modal results with the converged eigenpairs of the first
+            ``num_modes // 2`` modes and their whirl frequencies.
+        """
+
+        def mac(u, v):
+            return np.abs(np.vdot(u, v)) ** 2 / (
+                np.vdot(u, u).real * np.vdot(v, v).real
+            )
+
+        def solve(frequency):
+            return self._eigen(
+                speed,
+                num_modes=num_modes,
+                frequency=frequency,
+                sparse=sparse,
+                synchronous=synchronous,
+            )
+
+        evalues_sync, evectors_sync = solve(None)
+        wn_len = min(num_modes // 2, len(evalues_sync))
+
+        evalues = np.zeros(wn_len, dtype=complex)
+        evectors = np.zeros((evectors_sync.shape[0], wn_len), dtype=complex)
+        whirl_frequency = np.zeros(wn_len)
+
+        for i in range(wn_len):
+            evalue = evalues_sync[i]
+            vector = evectors_sync[:, i]
+            whirl = abs(evalue.imag)
+            converged = False
+
+            for _ in range(max_iter):
+                candidate_values, candidate_vectors = solve(whirl)
+                forward = np.where(candidate_values.imag >= -1e-12)[0]
+                if len(forward) == 0:
+                    forward = np.arange(len(candidate_values))
+                match = forward[
+                    np.argmax([mac(vector, candidate_vectors[:, j]) for j in forward])
+                ]
+                evalue = candidate_values[match]
+                vector = candidate_vectors[:, match]
+                new_whirl = abs(evalue.imag)
+                converged = abs(new_whirl - whirl) <= rtol * max(
+                    whirl, new_whirl, 1e-12
+                )
+                whirl = new_whirl
+                if converged:
+                    break
+
+            if not converged:
+                warnings.warn(
+                    f"The whirl frequency of mode {i} did not converge in "
+                    f"{max_iter} iterations (last relative change above {rtol}); "
+                    "keeping the last iterate."
+                )
+
+            evalues[i] = evalue
+            evectors[:, i] = vector
+            whirl_frequency[i] = whirl
+
+        self._check_coefficient_axes(frequency=whirl_frequency)
+
+        wn = np.absolute(evalues)
+        wd = np.imag(evalues)
+        damping_ratio = -np.real(evalues) / np.absolute(evalues)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            log_dec = 2 * np.pi * damping_ratio / np.sqrt(1 - damping_ratio**2)
+
+        return ModalResults(
+            speed,
+            evalues,
+            evectors,
+            wn,
+            wd,
+            damping_ratio,
+            log_dec,
+            self.ndof,
+            self.nodes,
+            self.nodes_pos,
+            self.shaft_elements_length,
+            self.number_dof,
+            whirl_frequency=whirl_frequency,
+        )
 
     @check_units
     def run_critical_speed(self, speed_range=None, num_modes=12, rtol=0.005):
@@ -1299,24 +1918,49 @@ class Rotor(object):
         num_modes = (self.ndof - 4) * 2 if speed_range is not None else num_modes
 
         modal = self.run_modal(0, num_modes)
-        _wn = modal.wn
-        _wd = modal.wd
-        wn = np.zeros_like(_wn)
-        wd = np.zeros_like(_wd)
 
-        for i in range(len(wn)):
-            wn_func = lambda s: s - self.run_modal(s, num_modes).wn[i]
-            wn[i] = newton(func=wn_func, x0=_wn[i], rtol=rtol)
+        def modal_at(speed):
+            return self.run_modal(speed, num_modes)
 
-        for i in range(len(wd)):
-            wd_func = lambda s: s - self.run_modal(s, num_modes).wd[i]
-            wd[i] = newton(func=wd_func, x0=_wd[i], rtol=rtol)
+        def w_crit(speed_type):
+            w0 = getattr(modal, speed_type)
+            w = np.zeros_like(w0)
+
+            for i in range(len(w)):
+                func = lambda s: s - getattr(modal_at(s), speed_type)[i]
+                w[i] = newton(func=func, x0=w0[i], rtol=rtol)
+
+            return w
+
+        return self._run_critical_speed(modal_at, w_crit, speed_range)
+
+    def _run_critical_speed(self, modal_at, w_crit, speed_range):
+        """Build the critical speed results from the critical speed solver.
+
+        Parameters
+        ----------
+        modal_at : callable
+            ``modal_at(speed)`` returns the ``ModalResults`` at a rotor speed
+            (rad/s).
+        w_crit : callable
+            ``w_crit(speed_type)`` returns the undamped (``"wn"``) or damped
+            (``"wd"``) critical speeds (rad/s), one per mode of ``modal_at``.
+        speed_range : tuple or None
+            Tuple (start, end) used to filter the damped critical speeds
+            (rad/s). None keeps all of them.
+
+        Returns
+        -------
+        results : ross.CriticalSpeedResults
+        """
+        wn = w_crit("wn")
+        wd = w_crit("wd")
 
         log_dec = np.zeros_like(wn)
         damping_ratio = np.zeros_like(wn)
         whirl_direction = list(np.zeros_like(wn))
         for i, s in enumerate(wd):
-            modal = self.run_modal(s, num_modes)
+            modal = modal_at(s)
             log_dec[i] = modal.log_dec[i]
             damping_ratio[i] = modal.damping_ratio[i]
             whirl_direction[i] = modal.whirl_direction()[i]
@@ -1333,134 +1977,88 @@ class Rotor(object):
 
         return CriticalSpeedResults(wn, wd, log_dec, damping_ratio, whirl_direction)
 
-    def convergence(self, n_eigval=0, err_max=1e-02):
-        """Run convergence analysis.
+    @check_units
+    def run_mesh_convergence(
+        self,
+        rtol=1e-3,
+        frequencies=6,
+        strategy="cheapest",
+        speed=0,
+        max_elements=1000,
+    ):
+        """Find a shaft discretization with converged natural frequencies.
 
-        Function to analyze the eigenvalues convergence through the number of
-        shaft elements. Every new run doubles the number of shaft elements.
+        The shaft intervals of the rotor (the lengths between consecutive shaft
+        nodes) are split into equal elements (see :py:meth:`refine`) until the
+        lowest natural frequencies are within ``rtol`` of a converged reference.
+        The reference is found by halving the length of the elements until the
+        frequencies change less than ``rtol / 10``. The k-th lowest natural
+        frequency of a discretization is compared with the k-th lowest
+        frequency of the reference.
+
+        Two families of discretizations are searched:
+
+        - uniform: every element is at most ``h`` long;
+        - graded: every element is at most a fraction of the local bending
+          wavelength at the highest reference frequency, so thin sections get
+          shorter elements than thick ones.
+
+        The shaft elements of the rotor are the coarsest discretization
+        considered: they are split, never merged. The rotor is not modified.
 
         Parameters
         ----------
-        n_eigval : int
-            The nth eigenvalue which the convergence analysis will run.
-            Default is 0 (the first eigenvalue).
-        err_max : float
-            Maximum allowable convergence error.
-            Default is 1e-02
+        rtol : float, optional
+            Maximum relative error of the natural frequencies against the
+            reference. Default is 1e-3 (0.1%).
+        frequencies : int, optional
+            Number of natural frequencies (the lowest ones) that must converge.
+            Default is 6.
+        strategy : str, optional
+            "cheapest" returns the discretization with the fewest shaft
+            elements found in both families, and "uniform" searches the uniform
+            family only. Default is "cheapest".
+        speed : float, pint.Quantity, optional
+            Rotor speed of the modal analyses (rad/s). Default is 0.
+        max_elements : int, optional
+            Maximum number of shaft elements of the discretizations evaluated.
+            A ValueError is raised when the reference needs more. Default is
+            1000.
 
         Returns
         -------
-        results : An instance of ConvergenceResults class, which is used to post-process
-        results. Attributes stored:
-            el_num : array
-                Array with number of elements in each iteration
-            eigv_arr : array
-                Array with the n'th natural frequency in each iteration
-            error_arr : array
-                Array with the relative error in each iteration
+        results : ross.MeshConvergenceResults
+            For more information on attributes and methods available see:
+            :py:class:`ross.MeshConvergenceResults`. The rotor with the chosen
+            discretization is ``results.rotor``.
 
-        Example
-        -------
-        >>> import ross as rs
-        >>> i_d = 0
-        >>> o_d = 0.05
-        >>> n = 6
-        >>> L = [0.25 for _ in range(n)]
-        ...
-        >>> shaft_elem = [rs.ShaftElement(l, i_d, o_d, material=steel,
-        ... shear_effects=True, rotary_inertia=True, gyroscopic=True) for l in L]
-        >>> disk0 = DiskElement.from_geometry(2, steel, 0.07, 0.05, 0.28)
-        >>> disk1 = DiskElement.from_geometry(4, steel, 0.07, 0.05, 0.35)
-        >>> bearing0 = BearingElement(0, kxx=1e6, kyy=8e5, cxx=2e3)
-        >>> bearing1 = BearingElement(6, kxx=1e6, kyy=8e5, cxx=2e3)
-        >>> rotor0 = Rotor(shaft_elem, [disk0, disk1], [bearing0, bearing1])
-        >>> len(rotor0.shaft_elements)
-        6
-        >>> convergence = rotor0.convergence(n_eigval=0, err_max=1e-08)
-        >>> len(rotor0.shaft_elements)
-        96
-
-        Plotting convergence graphics
-        >>> fig = convergence.plot()
+        Examples
+        --------
+        >>> rotor = rotor_example()
+        >>> results = rotor.run_mesh_convergence(rtol=1e-4)
+        >>> len(rotor.shaft_elements), len(results.rotor.shaft_elements)
+        (6, 12)
+        >>> bool(results.error.max() <= 1e-4)
+        True
+        >>> fig = results.plot()
         """
-        el_num = np.array([len(self.shaft_elements)])
-        eigv_arr = np.array([])
-        error_arr = np.array([0])
+        return _mesh_convergence(self, rtol, frequencies, strategy, speed, max_elements)
 
-        modal = self.run_modal(speed=0)
-        eigv_arr = np.append(eigv_arr, modal.wn[n_eigval])
-
-        # this value is up to start the loop while
-        error = 1.0e10
-        nel_r = 2
-
-        while error > err_max:
-            shaft_elem = []
-            disk_elem = []
-            brgs_elem = []
-
-            for shaft in self.shaft_elements:
-                le = shaft.L / nel_r
-                odl = shaft.odl
-                odr = shaft.odr
-                idl = shaft.idl
-                idr = shaft.idr
-
-                # loop to double the number of element
-                for j in range(nel_r):
-                    odr = ((nel_r - j - 1) * odl + (j + 1) * odr) / nel_r
-                    idr = ((nel_r - j - 1) * idl + (j + 1) * idr) / nel_r
-                    odl = ((nel_r - j) * odl + j * odr) / nel_r
-                    idl = ((nel_r - j) * idl + j * idr) / nel_r
-                    shaft_elem.append(
-                        ShaftElement(
-                            L=le,
-                            idl=idl,
-                            odl=odl,
-                            idr=idr,
-                            odr=odr,
-                            material=shaft.material,
-                            shear_effects=shaft.shear_effects,
-                            rotary_inertia=shaft.rotary_inertia,
-                            gyroscopic=shaft.gyroscopic,
-                        )
-                    )
-
-            for DiskEl in self.disk_elements:
-                aux_DiskEl = deepcopy(DiskEl)
-                aux_DiskEl.n = nel_r * DiskEl.n
-                disk_elem.append(aux_DiskEl)
-
-            for Brg_SealEl in self.bearing_elements:
-                aux_Brg_SealEl = deepcopy(Brg_SealEl)
-                aux_Brg_SealEl.n = nel_r * Brg_SealEl.n
-                brgs_elem.append(aux_Brg_SealEl)
-
-            aux_rotor = Rotor(shaft_elem, disk_elem, brgs_elem)
-            aux_modal = aux_rotor.run_modal(speed=0)
-
-            eigv_arr = np.append(eigv_arr, aux_modal.wn[n_eigval])
-            el_num = np.append(el_num, len(shaft_elem))
-
-            error = abs(1 - eigv_arr[-1] / eigv_arr[-2])
-
-            error_arr = np.append(error_arr, 100 * error)
-            nel_r *= 2
-
-        self.__dict__ = aux_rotor.__dict__
-        self.error_arr = error_arr
-
-        results = ConvergenceResults(el_num[1:], eigv_arr[1:], error_arr[1:])
-
-        return results
-
-    def M(self, frequency=None, synchronous=False):
+    def M(self, frequency=None, speed=None, synchronous=False):
         """Mass matrix for an instance of a rotor.
 
         Parameters
         ----------
+        frequency : float, optional
+            Excitation (whirl) frequency at which frequency-dependent bearing
+            and seal mass coefficients are evaluated. Default is 0.
+        speed : float, optional
+            Rotor speed at which speed-dependent bearing and seal mass
+            coefficients are evaluated. Default is the excitation frequency
+            (synchronous evaluation).
         synchronous : bool, optional
-            If True a synchronous analysis is carried out.
+            If True the gyroscopic matrix is folded into the mass matrix
+            (Rouch's formulation for a synchronous analysis).
             Default is False.
 
         Returns
@@ -1486,7 +2084,7 @@ class Rotor(object):
 
         for elm in self.bearing_elements:
             dofs = list(elm.dof_global_index.values())
-            M0[np.ix_(dofs, dofs)] += elm.M(frequency)
+            M0[np.ix_(dofs, dofs)] += elm.M(frequency, speed)
 
         if synchronous:
             for elm in self.shaft_elements:
@@ -1521,13 +2119,18 @@ class Rotor(object):
 
         return M0
 
-    def K(self, frequency):
+    def K(self, frequency, speed=None):
         """Stiffness matrix for an instance of a rotor.
 
         Parameters
         ----------
-        frequency : float, optional
-            Excitation frequency.
+        frequency : float
+            Excitation (whirl) frequency at which frequency-dependent bearing
+            and seal coefficients are evaluated.
+        speed : float, optional
+            Rotor speed at which speed-dependent bearing and seal coefficients
+            are evaluated. Default is the excitation frequency (synchronous
+            evaluation).
 
         Returns
         -------
@@ -1547,7 +2150,7 @@ class Rotor(object):
 
         for elm in self.bearing_elements:
             dofs = list(elm.dof_global_index.values())
-            K0[np.ix_(dofs, dofs)] += elm.K(frequency)
+            K0[np.ix_(dofs, dofs)] += elm.K(frequency, speed)
 
         return K0
 
@@ -1578,13 +2181,18 @@ class Rotor(object):
 
         return Ksdt0
 
-    def C(self, frequency):
+    def C(self, frequency, speed=None):
         """Damping matrix for an instance of a rotor.
 
         Parameters
         ----------
         frequency : float
-            Excitation frequency.
+            Excitation (whirl) frequency at which frequency-dependent bearing
+            and seal coefficients are evaluated.
+        speed : float, optional
+            Rotor speed at which speed-dependent bearing and seal coefficients
+            are evaluated. Default is the excitation frequency (synchronous
+            evaluation).
 
         Returns
         -------
@@ -1604,7 +2212,7 @@ class Rotor(object):
 
         for elm in self.bearing_elements:
             dofs = list(elm.dof_global_index.values())
-            C0[np.ix_(dofs, dofs)] += elm.C(frequency)
+            C0[np.ix_(dofs, dofs)] += elm.C(frequency, speed)
 
         return C0
 
@@ -1635,12 +2243,17 @@ class Rotor(object):
         Parameters
         ----------
         speed: float, optional
-            Rotor speed.
+            Rotor speed. It multiplies the gyroscopic matrix and is the value
+            at which speed-dependent bearing and seal coefficients are
+            evaluated.
             Default is 0.
         frequency : float, optional
-            Excitation frequency. Default is rotor speed.
+            Excitation (whirl) frequency at which frequency-dependent bearing
+            and seal coefficients are evaluated. Default is the rotor speed
+            (synchronous evaluation).
         synchronous : bool, optional
-            If True a synchronous analysis is carried out.
+            If True the gyroscopic matrix is folded into the mass matrix
+            (Rouch's formulation for a synchronous analysis).
             Default is False.
 
         Returns
@@ -1664,7 +2277,7 @@ class Rotor(object):
         if frequency is None:
             frequency = speed
 
-        M = self.M(frequency, synchronous=synchronous)
+        M = self.M(frequency, speed, synchronous=synchronous)
         size = M.shape[0]
 
         Z = np.zeros((size, size))
@@ -1673,42 +2286,64 @@ class Rotor(object):
         # fmt: off
         A = np.vstack(
             [np.hstack([Z, I]),
-             np.hstack([la.solve(-M, self.K(frequency)), la.solve(-M, (self.C(frequency) + self.G() * speed))])])
+             np.hstack([la.solve(-M, self.K(frequency, speed)), la.solve(-M, (self.C(frequency, speed) + self.G() * speed))])])
         # fmt: on
 
         return A
 
-    def _check_frequency_array(self, frequency_range):
-        """Verify if bearing elements coefficients are extrapolated.
+    def _check_coefficient_axes(self, speed=None, frequency=None):
+        """Warn when an analysis extrapolates or coarsely interpolates the tables.
 
-        This method takes the frequency / speed range array applied to a particular
-        method (run_campbell, run_freq_response) and checks if it's extrapolating the
-        bearing rotordynamics coefficients.
+        Each bearing and seal coefficient table is checked on the axes the
+        analysis will evaluate: the requested rotor speeds against the speed
+        axis and the requested excitation (whirl) frequencies against the
+        frequency axis. Synchronous analyses pass the same values for both.
 
-        If any value of frequency_range argument is out of any bearing frequency
-        parameter, the warning is raised.
-        If none of the bearings has a frequency argument assigned, no warning will be
-        raised.
+        A warning is issued when the requested values fall outside an axis
+        (the coefficients are extrapolated linearly from the end slope) and
+        when an axis with fewer than ``MIN_RECOMMENDED_AXIS_POINTS`` points
+        has to be interpolated (coefficient tables are smooth, so at least
+        that many points spanning the analysis range give reliable
+        interpolation).
 
         Parameters
         ----------
-        frequency_range : array
-            The array of frequencies or speeds used in particular method.
-
-        Warnings
-        --------
-            It warns the user if the frequency_range causes the bearing coefficients
-            to be extrapolated.
+        speed : float, array, optional
+            Rotor speeds of the analysis. Default is None (speed axes are not
+            checked).
+        frequency : float, array, optional
+            Excitation (whirl) frequencies of the analysis. Default is None
+            (frequency axes are not checked).
         """
+        requests = []
+        if speed is not None:
+            requests.append(("speed", np.atleast_1d(np.asarray(speed, dtype=float))))
+        if frequency is not None:
+            requests.append(
+                ("frequency", np.atleast_1d(np.asarray(frequency, dtype=float)))
+            )
+
         for bearing in self.bearing_elements:
-            if bearing.frequency is not None:
-                if (np.max(frequency_range) > max(bearing.frequency)) or (
-                    np.min(frequency_range) < min(bearing.frequency)
+            name = bearing.tag or f"{bearing.__class__.__name__} at node {bearing.n}"
+            for axis_name, values in requests:
+                axis = getattr(bearing, axis_name)
+                if axis is None:
+                    continue
+                if np.max(values) > np.max(axis) or np.min(values) < np.min(axis):
+                    warnings.warn(
+                        f"Extrapolating the coefficients of {name} outside its "
+                        f"{axis_name} axis ({np.min(axis):.4g} to {np.max(axis):.4g} "
+                        "rad/s). Be careful when post-processing the results."
+                    )
+                if 1 < len(axis) < MIN_RECOMMENDED_AXIS_POINTS and not np.all(
+                    np.isin(values, axis)
                 ):
                     warnings.warn(
-                        "Extrapolating bearing coefficients. Be careful when post-processing the results."
+                        f"The coefficients of {name} are interpolated from only "
+                        f"{len(axis)} {axis_name} points. Tabulate at least "
+                        f"{MIN_RECOMMENDED_AXIS_POINTS} points per axis spanning the "
+                        "analysis range for reliable interpolation."
                     )
-                    break
 
     @staticmethod
     def _index(eigenvalues):
@@ -1783,7 +2418,9 @@ class Rotor(object):
             If sparse=False, num_modes does not have any effect over the method.
             Default is 12.
         frequency: float, pint.Quantity
-            Excitation frequency. Default units is rad/s.
+            Excitation (whirl) frequency at which frequency-dependent
+            coefficients are evaluated. Default units is rad/s.
+            Default is the rotor speed (synchronous evaluation).
         sorted_ : bool, optional
             Sort considering the imaginary part (wd).
             Default is True.
@@ -1866,8 +2503,9 @@ class Rotor(object):
         speed: float
             Rotor speed.
         frequency: float, optional
-            Excitation frequency.
-            Default is rotor speed.
+            Excitation (whirl) frequency at which frequency-dependent
+            coefficients are evaluated.
+            Default is rotor speed (synchronous evaluation).
 
         Returns
         -------
@@ -1891,7 +2529,7 @@ class Rotor(object):
             frequency = speed
 
         A = self.A(speed=speed, frequency=frequency)
-        M = self.M(frequency)
+        M = self.M(frequency, speed)
 
         # fmt: off
         B = np.vstack([Z,
@@ -1905,7 +2543,7 @@ class Rotor(object):
         Ca = Z
 
         # fmt: off
-        C = np.hstack((Cd - Ca @ la.solve(M, self.K(frequency)), Cv - Ca @ la.solve(M, self.C(frequency))))
+        C = np.hstack((Cd - Ca @ la.solve(M, self.K(frequency, speed)), Cv - Ca @ la.solve(M, self.C(frequency, speed))))
         # fmt: on
         D = Ca @ la.solve(M, B2)
 
@@ -1914,14 +2552,20 @@ class Rotor(object):
         return sys
 
     def transfer_matrix(self, speed=None, frequency=None, modes=None):
-        """Calculate the fer matrix for the frequency response function (FRF).
+        """Calculate the transfer matrix for the frequency response function (FRF).
 
-        Paramenters
-        -----------
+        The dynamic stiffness is evaluated at the excitation ``frequency``,
+        with the gyroscopic matrix multiplied by ``speed``. Speed-dependent
+        bearing and seal coefficients are evaluated at ``speed`` and
+        frequency-dependent ones at ``frequency``.
+
+        Parameters
+        ----------
+        speed : float
+            Rotor speed.
         frequency : float, optional
-            Excitation frequency. Default is rotor speed.
-        speed : float, optional
-            Rotating speed. Default is rotor speed (frequency).
+            Excitation frequency. Default is rotor speed (synchronous
+            excitation).
 
         Returns
         -------
@@ -1940,9 +2584,9 @@ class Rotor(object):
         I = np.eye(self.M().shape[0])
 
         lu, piv = lu_factor(
-            -(frequency**2) * self.M(frequency=speed)
-            + 1j * frequency * (self.C(frequency=speed) + speed * self.G())
-            + self.K(frequency=speed)
+            -(frequency**2) * self.M(frequency, speed)
+            + 1j * frequency * (self.C(frequency, speed) + speed * self.G())
+            + self.K(frequency, speed)
         )
         H = lu_solve((lu, piv), I)
 
@@ -1957,11 +2601,19 @@ class Rotor(object):
         speed_range=None,
         modes=None,
         free_free=False,
+        speed=None,
     ):
         """Frequency response for a mdof system.
 
         This method returns the frequency response for a mdof system given a range of
         frequencies and the modes that will be used.
+
+        By default the sweep is synchronous: each value of ``speed_range`` is
+        used both as the rotor speed (gyroscopic effect and speed-dependent
+        coefficients) and as the excitation frequency. With ``speed`` the
+        rotor speed is held fixed and ``speed_range`` becomes the excitation
+        frequency sweep, which is the response to a non-synchronous excitation
+        at a fixed operating point.
 
         Available plotting methods:
             .plot()
@@ -1980,6 +2632,11 @@ class Rotor(object):
         free_free : bool, optional
             If True, the method will consider the rotor system as free-free.
             Default is False.
+        speed : float, pint.Quantity, optional
+            Fixed rotor speed (rad/s). When given, ``speed_range`` is swept as
+            the excitation frequency while the gyroscopic effect and the
+            speed-dependent coefficients stay at this speed.
+            Default is None (synchronous sweep).
 
         Returns
         -------
@@ -1987,12 +2644,21 @@ class Rotor(object):
             For more information on attributes and methods available see:
             :py:class:`ross.FrequencyResponseResults`
 
+        See Also
+        --------
+        ross.utils.speed_range_from_endpoints
+            Build ``speed_range`` from its end points, each one in any speed
+            unit, with a number of points that grows with the range.
+
         Examples
         --------
         >>> import ross as rs
         >>> rotor = rs.rotor_example()
         >>> speed =np.linspace(0, 1000, 101)
         >>> response = rotor.run_freq_response(speed_range=speed)
+
+        Excitation sweep at a fixed rotor speed:
+        >>> response_fixed = rotor.run_freq_response(speed_range=speed, speed=500.0)
 
         Return the response amplitude
         >>> abs(response.freq_resp) # doctest: +ELLIPSIS
@@ -2031,6 +2697,7 @@ class Rotor(object):
             speed_range=speed_range,
             modes=modes,
             free_free=free_free,
+            speed=speed,
         )
 
     @lru_cache()
@@ -2039,6 +2706,7 @@ class Rotor(object):
         speed_range=None,
         modes=None,
         free_free=False,
+        speed=None,
     ):
         """Frequency response for a mdof system.
 
@@ -2063,6 +2731,8 @@ class Rotor(object):
             Tolerance (relative) for termination.
         free_free : bool, optional
             If True, the method will consider the rotor system as free-free.
+        speed : float, optional
+            Fixed rotor speed for an excitation frequency sweep.
 
         Returns
         -------
@@ -2074,7 +2744,10 @@ class Rotor(object):
             modal = self.run_modal(0)
             speed_range = np.linspace(0, max(modal.evalues.imag) * 1.5, 1000)
 
-        self._check_frequency_array(speed_range)
+        if speed is not None:
+            self._check_coefficient_axes(speed=speed, frequency=speed_range)
+        else:
+            self._check_coefficient_axes(speed=speed_range, frequency=speed_range)
 
         freq_resp = np.empty((self.ndof, self.ndof, len(speed_range)), dtype=complex)
         velc_resp = np.empty((self.ndof, self.ndof, len(speed_range)), dtype=complex)
@@ -2082,14 +2755,16 @@ class Rotor(object):
 
         if free_free:
             transfer_matrix = lambda s: self.transfer_matrix(speed=0, frequency=s)
+        elif speed is not None:
+            transfer_matrix = lambda s: self.transfer_matrix(speed=speed, frequency=s)
         else:
             transfer_matrix = lambda s: self.transfer_matrix(speed=s)
 
-        for i, speed in enumerate(speed_range):
-            H = transfer_matrix(speed)
+        for i, frequency in enumerate(speed_range):
+            H = transfer_matrix(frequency)
             freq_resp[..., i] = H
-            velc_resp[..., i] = 1j * speed * H
-            accl_resp[..., i] = -(speed**2) * H
+            velc_resp[..., i] = 1j * frequency * H
+            accl_resp[..., i] = -(frequency**2) * H
 
         results = FrequencyResponseResults(
             freq_resp=freq_resp,
@@ -2223,8 +2898,8 @@ class Rotor(object):
 
         sensitivity_compute_dofs = {
             magnetic_bearing.tag: {
-                "x": self.number_dof * magnetic_bearing.n,
-                "y": self.number_dof * magnetic_bearing.n + 1,
+                "x": self.number_dof * magnetic_bearing.sensor_node,
+                "y": self.number_dof * magnetic_bearing.sensor_node + 1,
             }
             for magnetic_bearing in magnetic_bearings
         }
@@ -2299,6 +2974,7 @@ class Rotor(object):
         speed_range=None,
         modes=None,
         unbalance=None,
+        speed=None,
     ):
         """Forced response for a mdof system.
 
@@ -2330,6 +3006,11 @@ class Rotor(object):
             with deflected shape. This argument is set only if running an unbalance
             response analysis.
             Default is None.
+        speed : float, pint.Quantity, optional
+            Fixed rotor speed (rad/s). When given, ``speed_range`` is the
+            excitation frequency sweep of the force while the rotor speed stays
+            fixed (see :py:meth:`run_freq_response`).
+            Default is None (synchronous sweep).
 
         Returns
         -------
@@ -2350,7 +3031,7 @@ class Rotor(object):
             modal = self.run_modal(0)
             speed_range = np.linspace(0, max(modal.evalues.imag) * 1.5, 1000)
 
-        freq_resp = self.run_freq_response(speed_range, modes)
+        freq_resp = self.run_freq_response(speed_range, modes, speed=speed)
 
         forced_resp = np.zeros((self.ndof, len(freq_resp.speed_range)), dtype=complex)
         velc_resp = np.zeros((self.ndof, len(freq_resp.speed_range)), dtype=complex)
@@ -2371,6 +3052,34 @@ class Rotor(object):
         )
 
         return forced_resp
+
+    def to_shaft_rotation(self, value, node=None):
+        """Convert a rotation of the rotor to the shaft of the specified node.
+
+        Every node of a single rotor rotates with the rotor, so ``value`` is
+        returned unchanged. Geared multi-rotors override this method. It
+        applies to angular positions, speeds and accelerations.
+
+        Parameters
+        ----------
+        value : float or np.ndarray
+            Angular position (rad), speed (rad/s) or acceleration (rad/s²) of
+            the rotor.
+        node : int, optional
+            Node index.
+
+        Returns
+        -------
+        float or np.ndarray
+            The same quantity for the shaft of the node.
+
+        Examples
+        --------
+        >>> rotor = rotor_example()
+        >>> rotor.to_shaft_rotation(100.0, 3)
+        100.0
+        """
+        return value
 
     def _unbalance_force(self, node, magnitude, phase, omega):
         """Calculate unbalance forces.
@@ -2489,7 +3198,7 @@ class Rotor(object):
         node,
         unbalance_magnitude,
         unbalance_phase,
-        frequency=None,
+        speed_range=None,
         modes=None,
     ):
         """Unbalanced response for a mdof system.
@@ -2516,8 +3225,10 @@ class Rotor(object):
             Unbalance magnitude (kg.m).
         unbalance_phase : list, float, pint.Quantity
             Unbalance phase (rad).
-        frequency : list, pint.Quantity
-            List with the desired range of frequencies (rad/s).
+        speed_range : list, pint.Quantity
+            List with the desired range of rotor speeds (rad/s). The unbalance
+            excitation is synchronous, so each speed is also the excitation
+            frequency.
             Default is 0 to 1.5 x highest damped natural frequency.
         modes : list, optional
             Modes that will be used to calculate the frequency response
@@ -2529,6 +3240,12 @@ class Rotor(object):
             For more information on attributes and methods available see:
             :py:class:`ross.ForcedResponseResults`
 
+        See Also
+        --------
+        ross.utils.speed_range_from_endpoints
+            Build ``speed_range`` from its end points, each one in any speed
+            unit, with a number of points that grows with the range.
+
         Examples
         --------
         >>> import ross as rs
@@ -2537,7 +3254,7 @@ class Rotor(object):
         >>> response = rotor.run_unbalance_response(node=3,
         ...                                         unbalance_magnitude=10.0,
         ...                                         unbalance_phase=0.0,
-        ...                                         frequency=speed)
+        ...                                         speed_range=speed)
 
         Return the response amplitude
         >>> abs(response.forced_resp) # doctest: +ELLIPSIS
@@ -2579,25 +3296,25 @@ class Rotor(object):
         >>> value = 600
         >>> fig = response.plot_deflected_shape(speed=value)
         """
-        if frequency is None:
+        if speed_range is None:
             modal = self.run_modal(0)
-            frequency = np.linspace(0, max(modal.evalues.imag) * 1.5, 1000)
+            speed_range = np.linspace(0, max(modal.evalues.imag) * 1.5, 1000)
 
-        force = np.zeros((self.ndof, len(frequency)), dtype=complex)
+        force = np.zeros((self.ndof, len(speed_range)), dtype=complex)
 
         try:
-            for n, m, p in zip(node, unbalance_magnitude, unbalance_phase):
-                force += self._unbalance_force(n, m, p, frequency)
+            for n, m, p in zip(node, unbalance_magnitude, unbalance_phase, strict=True):
+                force += self._unbalance_force(n, m, p, speed_range)
         except TypeError:
             force = self._unbalance_force(
-                node, unbalance_magnitude, unbalance_phase, frequency
+                node, unbalance_magnitude, unbalance_phase, speed_range
             )
 
         # fmt: off
         ub = np.vstack((node, unbalance_magnitude, unbalance_phase))
         forced_response = self.run_forced_response(
             force=force,
-            speed_range=frequency,
+            speed_range=speed_range,
             modes=modes,
             unbalance=ub,
         )
@@ -2653,7 +3370,7 @@ class Rotor(object):
         Notes
         -----
         - The control forces are applied in both x and y directions at each AMB location.
-        - The actual PID computation is delegated to the `compute_pid_amb` function.
+        - The actual PID computation is delegated to the `compute_amb_controller` function.
         - If `sensitivity_compute_dof` is provided, the excitation is applied to that DoF only.
 
         Examples
@@ -2663,21 +3380,19 @@ class Rotor(object):
         >>> rotor = rs.rotor_example_amb_general_controllers()
         >>> dt, speed, step = 1e-4, 1000, 1
         >>> t = np.arange(0, 5 * dt, dt)
-        >>> node = [27, 29]
-        >>> mass = [10, 10]
+        >>> node = rotor.disk_elements[0].n
         >>> F = np.zeros((len(t), rotor.ndof))
-        >>> for n, m in zip(node,mass):
-        ...     F[:, 6 * n + 0] = m * np.cos((speed * t))
-        ...     F[:, 6 * n + 1] = (m-5) * np.sin((speed * t))
+        >>> F[:, 6 * node + 0] = 10 * np.cos(speed * t)
+        >>> F[:, 6 * node + 1] = 5 * np.sin(speed * t)
         >>> response = rotor.run_time_response(speed, F, t, method = "newmark")
-        Running direct method
+        Running direct method...
         >>> magnetic_bearings = [brg for brg in rotor.bearing_elements if isinstance(brg, rs.bearing_seal_element.MagneticBearingElement)]
         >>> amb_data = {key: np.zeros((len(t), len(magnetic_bearings) * 2)) for key in ["x_amb", "v_amb", "F_x", "F_v", "I"]}
         >>> magnetic_force = rotor.magnetic_bearing_controller(step, magnetic_bearings, dt, response.yout[-1,:], amb_data=amb_data)
         >>> np.nonzero(magnetic_force)[0]
-        array([ 72,  73, 258, 259])
+        array([ 66,  67, 234, 235])
         >>> magnetic_force[np.nonzero(magnetic_force)[0]]
-        array([-1.77841057e-04,  5.15148204e-06, -2.96097989e-04,  3.35036499e-05])
+        array([-1.66404874e-04,  8.24241062e-06,  1.41010194e-04,  1.98866826e-05])
         """
 
         sens_results = kwargs.get("sensitivity_result_values")
@@ -2698,24 +3413,47 @@ class Rotor(object):
         magnetic_force = np.zeros(self.ndof)
 
         for i, elm in enumerate(magnetic_bearings):
-            x_dof = self.number_dof * elm.n
-            y_dof = self.number_dof * elm.n + 1
+            sensor_x_dof = self.number_dof * elm.sensor_node
+            sensor_y_dof = sensor_x_dof + 1
 
-            x_disp, y_disp = disp_resp[x_dof], disp_resp[y_dof]
+            actuator_x_dof = self.number_dof * elm.n
+            actuator_y_dof = actuator_x_dof + 1
 
+            x_disp, y_disp = disp_resp[sensor_x_dof], disp_resp[sensor_y_dof]
             v_disp = x_disp * cos_angle + y_disp * sin_angle
             w_disp = -x_disp * sin_angle + y_disp * cos_angle
 
-            if sens_dof in (x_dof, y_dof):
+            x_disp_act, y_disp_act = (
+                disp_resp[actuator_x_dof],
+                disp_resp[actuator_y_dof],
+            )
+            v_disp_act = x_disp_act * cos_angle + y_disp_act * sin_angle
+            w_disp_act = -x_disp_act * sin_angle + y_disp_act * cos_angle
+
+            if sens_dof in (sensor_x_dof, sensor_y_dof):
                 v_disp, w_disp = apply_sensitivity_disturbance(
-                    step, x_dof, v_disp, w_disp, sens_dof, sens_dist, sens_results
+                    step,
+                    sensor_x_dof,
+                    v_disp,
+                    w_disp,
+                    sens_dof,
+                    sens_dist,
+                    sens_results,
                 )
 
             force_v, current_v = elm.compute_amb_controller(
-                current_offset=0, setpoint=0, disp=v_disp, dof_index=0
+                current_offset=0,
+                setpoint=0,
+                disp=v_disp,
+                dof_index=0,
+                disp_actuator=v_disp_act,
             )
             force_w, current_w = elm.compute_amb_controller(
-                current_offset=0, setpoint=0, disp=w_disp, dof_index=1
+                current_offset=0,
+                setpoint=0,
+                disp=w_disp,
+                dof_index=1,
+                disp_actuator=w_disp_act,
             )
 
             force_x = force_v * cos_angle - force_w * sin_angle
@@ -2741,8 +3479,8 @@ class Rotor(object):
                     step, time_step, progress_interval, force_x, force_y, elm.tag
                 )
 
-            magnetic_force[x_dof] = force_x
-            magnetic_force[y_dof] = force_y
+            magnetic_force[actuator_x_dof] = force_x
+            magnetic_force[actuator_y_dof] = force_y
 
         return magnetic_force
 
@@ -2770,7 +3508,7 @@ class Rotor(object):
         >>> rotor = compressor_example()
         >>> force = rotor.gravitational_force()
         >>> force[:4]
-        array([ 0.        , -3.12941854,  0.        ,  0.01851573])
+        array([ 0.        , -2.62142343,  0.        ,  0.01594699])
         """
         idx = {"x": 0, "y": 1, "z": 2}
 
@@ -2856,10 +3594,10 @@ class Rotor(object):
         >>> F[:, rotor.number_dof * node + 0] = 10 * np.cos(2 * t)
         >>> F[:, rotor.number_dof * node + 1] = 10 * np.sin(2 * t)
         >>> t, yout, xout = rotor.integrate_system(speed, F, t)
-        Running direct method
+        Running direct method...
         >>> yout[:, rotor.number_dof * node + 1] # doctest: +ELLIPSIS
-        array([0.00000000e+00, 2.07239823e-10, 7.80952429e-10, ...,
-               1.21848307e-07, 1.21957287e-07, 1.22065778e-07])
+        array([0.00000000e+00, 2.27923369e-10, 8.80472767e-10, ...,
+               1.47672309e-07, 1.47804205e-07, 1.47935531e-07])
         """
         xout = []
 
@@ -2882,14 +3620,14 @@ class Rotor(object):
 
             model_reduction["method"] = method
 
-            print(f"Running with model reduction: {method}")
+            print(f"Running with model reduction: {method}", end="\r", flush=True)
             mr = ModelReduction(rotor=self, speed=speed_ref, **model_reduction)
             reduction = [mr.reduce_matrix, mr.reduce_vector, mr.revert_vector]
 
             kwargs.pop("model_reduction")
 
         else:
-            print("Running direct method")
+            print("Running direct method", end="\r", flush=True)
             return_array = lambda array: array
             reduction = [return_array for _ in range(3)]
 
@@ -2961,8 +3699,19 @@ class Rotor(object):
         if speed_is_array:
             accel = np.gradient(speed, t)
 
+            Ktq = kwargs.get("Ktq", 0.0)
+            torque = kwargs.get("torque", np.zeros_like(speed))
+
+            if np.any(Ktq) and np.any(torque):
+                Ktq = reduce_matrix(Ktq)
+                torque = kwargs.get("torque")
+                kwargs.pop("Ktq")
+                kwargs.pop("torque")
+
             brgs_with_var_coeffs = tuple(
-                brg for brg in self.bearing_elements if brg.frequency is not None
+                brg
+                for brg in self.bearing_elements
+                if brg.speed is not None or brg.frequency is not None
             )
 
             if len(brgs_with_var_coeffs):  # Option 1
@@ -2978,7 +3727,7 @@ class Rotor(object):
                     return (
                         M,
                         C1 + C2 * speed[step],
-                        K1 + K2 * accel[step],
+                        K1 + K2 * accel[step] + Ktq * torque[step],
                         forces(step, **current_state),
                     )
 
@@ -2989,7 +3738,7 @@ class Rotor(object):
                 rotor_system = lambda step, **current_state: (
                     M,
                     C1 + C2 * speed[step],
-                    K1 + K2 * accel[step],
+                    K1 + K2 * accel[step] + Ktq * torque[step],
                     forces(step, **current_state),
                 )
 
@@ -3054,7 +3803,7 @@ class Rotor(object):
         magnetic_bearings = get_ambs(self)
 
         if len(magnetic_bearings):
-            rotor = deepcopy(self)
+            rotor = copy(self)
 
             amb_data = {
                 key: np.zeros((len(t), len(magnetic_bearings) * 2))
@@ -3173,20 +3922,33 @@ class Rotor(object):
 
         return F
 
-    def plot_rotor(self, nodes=1, check_sld=False, length_units="m", **kwargs):
+    def plot_rotor(
+        self,
+        nodes=1,
+        check_sld=False,
+        length_units="m",
+        bearing_style="pedestal",
+        show_axes_indicator=False,
+        **kwargs,
+    ):
         """Plot a rotor object.
 
         This function will take a rotor object and plot its elements representation
         using Plotly.
 
-        The shaft is drawn as rendered metal above the center line, and two
-        buttons switch the half below it between the same rendered look and a
-        material cross section, where each material is hatched in its own color
-        and the bore of hollow elements is left void. Every shade in the plot is
-        derived from a single color per element, so setting `Material.color`,
-        `DiskElement.color` or `BearingElement.color` controls the whole
-        appearance of that element. Below the rotor there is a scale with the
-        node numbers; hovering a node drops a guide line across the rotor.
+        The shaft is drawn as rendered metal above the center line, and three
+        toggle buttons below the plot control the view: one switches the half
+        below the center line between the same rendered look and a material
+        cross section, where each material is hatched in its own color and the
+        bore of hollow elements is left void; one switches the bearings between
+        the solid pedestal and the classic spring/damper representation; and
+        one displays the rotor frame of reference, with z along the shaft, y
+        upwards, x into the page and the spin taking x toward y. Every
+        shade in the plot is derived from a single color per element, so
+        setting `Material.color`, `DiskElement.color` or `BearingElement.color`
+        controls the whole appearance of that element. Below the rotor there is
+        a scale with the node numbers; hovering a node drops a guide line
+        across the rotor.
 
         Parameters
         ----------
@@ -3201,6 +3963,14 @@ class Rotor(object):
         length_units : str, optional
             length units to length and diameter.
             Default is 'm'.
+        bearing_style : str, optional
+            Initial bearing representation, "pedestal" or "spring_damper".
+            The button below the plot switches between the two.
+            Default is "pedestal".
+        show_axes_indicator : bool, optional
+            If True, the coordinate axes indicator starts visible. The button
+            below the plot switches it at any time.
+            Default is False.
         kwargs : optional
             Additional key word arguments can be passed to change the plot layout only
             (e.g. width=1000, height=800, ...).
@@ -3217,6 +3987,11 @@ class Rotor(object):
         >>> rotor = rs.rotor_example()
         >>> figure = rotor.plot_rotor()
         """
+        if bearing_style not in ("pedestal", "spring_damper"):
+            raise ValueError(
+                f"bearing_style must be 'pedestal' or 'spring_damper', "
+                f"got {bearing_style!r}"
+            )
         SR = [
             shaft.slenderness_ratio
             for shaft in self.shaft_elements
@@ -3328,6 +4103,24 @@ class Rotor(object):
             position = (z_pos, y_pos, yc_pos)
             fig = p_mass._patch(position, fig)
 
+        # plot motor
+        if self.motor_element is not None:
+            motor = self.motor_element
+            z_pos = (
+                Q_(self.df[self.df.tag == motor.tag]["nodes_pos_l"].values[0], "m")
+                .to(length_units)
+                .m
+            )
+            y_pos = (
+                Q_(self.df[self.df.tag == motor.tag]["y_pos"].values[0], "m")
+                .to(length_units)
+                .m
+            )
+            yc_pos = center_line_pos[self.nodes.index(motor.n)]
+            diam = nodes_o_d[self.nodes.index(motor.n)]
+            position = (z_pos, y_pos, yc_pos, diam)
+            fig = motor._patch(position, fig)
+
         self._plot_legend_swatches(fig, check_sld)
 
         y_low = 0.0
@@ -3350,13 +4143,21 @@ class Rotor(object):
             fig, nodes, length_units, y_low - 0.11 * y_span, x_range[0]
         )
 
-        width = 1150
-        margin = dict(l=70, r=25, t=95, b=52)
-        pixels_per_unit = (width - margin["l"] - margin["r"]) / (
+        # the figure width is left unset so it adapts to the container; the
+        # height is sized for a nominal width and the scaleanchor constraint
+        # keeps the drawing at a 1:1 aspect ratio at any width, with both axes
+        # giving up domain rather than range so a container wider or narrower
+        # than nominal adds blank margin around the axes instead of stretching
+        # them beyond the rotor; the bottom margin reserves fixed bands for the
+        # axis title, the toggle buttons and the axes indicator, so showing or
+        # hiding the indicator never resizes the figure
+        nominal_width = 800
+        margin = dict(l=70, r=25, t=100, b=102)
+        pixels_per_unit = (nominal_width - margin["l"] - margin["r"]) / (
             x_range[1] - x_range[0]
         )
-        height = (y_range[1] - y_range[0]) * pixels_per_unit
-        height = int(min(max(height + margin["t"] + margin["b"], 300), 900))
+        plot_area_height = (y_range[1] - y_range[0]) * pixels_per_unit
+        height = int(min(max(plot_area_height, 130), 730) + margin["t"] + margin["b"])
 
         axes = dict(
             zeroline=False,
@@ -3371,6 +4172,8 @@ class Rotor(object):
         fig.update_xaxes(
             title_text=f"Axial location ({length_units})",
             range=x_range,
+            constrain="domain",
+            constraintoward="center",
             showgrid=True,
             gridcolor="#EDF1F5",
             showspikes=True,
@@ -3385,24 +4188,45 @@ class Rotor(object):
             title_text=f"Shaft radius ({length_units})",
             range=y_range,
             showgrid=False,
+            scaleanchor="x",
+            scaleratio=1,
+            constrain="domain",
             **axes,
         )
+        # the title is pinned to the top of the figure and the legend hangs
+        # from a fixed line below it, so when a narrow container wraps the
+        # legend the extra rows grow downward towards the plot area instead
+        # of upward over the title
+        plot_area_height = height - margin["t"] - margin["b"]
         fig.update_layout(
-            width=width,
             height=height,
             margin=margin,
             legend=dict(
                 orientation="h",
-                yanchor="bottom",
-                y=1.02,
-                x=0,
+                yanchor="top",
+                y=1 + (margin["t"] - 40) / plot_area_height,
+                x=0.5,
+                xanchor="center",
                 itemsizing="constant",
             ),
-            updatemenus=self._plot_mode_buttons(fig),
         )
 
-        kwargs["title"] = kwargs.get("title", "Rotor Model")
+        title = kwargs.get("title", "Rotor Model")
+        if isinstance(title, str):
+            title = {"text": title}
+        kwargs["title"] = {
+            "yref": "container",
+            "y": 1 - 8 / height,
+            "yanchor": "top",
+            **title,
+        }
         fig.update_layout(**kwargs)
+
+        fig.update_layout(
+            updatemenus=self._plot_buttons(
+                fig, -60 / plot_area_height, bearing_style, show_axes_indicator
+            )
+        )
 
         return fig
 
@@ -3522,7 +4346,9 @@ class Rotor(object):
         y_line = []
         for yc_pos in sorted(set(center_line_pos)):
             nodes_in_level = [
-                pos for pos, level in zip(nodes_pos, center_line_pos) if level == yc_pos
+                pos
+                for pos, level in zip(nodes_pos, center_line_pos, strict=True)
+                if level == yc_pos
             ]
             x_line += [min(nodes_in_level) - pad, max(nodes_in_level) + pad, None]
             y_line += [yc_pos, yc_pos, None]
@@ -3609,7 +4435,7 @@ class Rotor(object):
 
         x_ticks = []
         y_ticks = []
-        for pos, yc_pos in zip(nodes_pos, center_line_pos):
+        for pos, yc_pos in zip(nodes_pos, center_line_pos, strict=True):
             x_ticks += [pos, pos, None]
             y_ticks += [yc_pos - tick, yc_pos + tick, None]
 
@@ -3628,7 +4454,9 @@ class Rotor(object):
         min_gap = 0.02 * np.ptp(nodes_pos)
         x_labels = []
         text_labels = []
-        for node, pos in sorted(zip(self.nodes, nodes_pos), key=lambda item: item[1]):
+        for node, pos in sorted(
+            zip(self.nodes, nodes_pos, strict=True), key=lambda item: item[1]
+        ):
             if node % nodes:
                 continue
             if x_labels and pos - x_labels[-1] < min_gap:
@@ -3673,33 +4501,42 @@ class Rotor(object):
         )
 
     @staticmethod
-    def _plot_mode_buttons(fig):
-        """Build the buttons which switch the look of the lower half.
+    def _restyle_toggle_button(fig, meta_key, label, mode_on, mode_off):
+        """Build a toggle button restyling the traces which carry `meta_key`.
 
         Traces which can be drawn in more than one style carry the style values
-        for each mode in their `meta` attribute. The buttons restyle only these
-        style properties, never the trace visibility, which belongs to the
+        for each mode in their `meta` attribute, under one key per toggle. The
+        button switches these traces between the two modes, restyling only the
+        stored properties, never the trace visibility, which belongs to the
         legend.
 
         Parameters
         ----------
         fig : plotly.graph_objects.Figure
             The figure object with the rotor representation.
+        meta_key : str
+            Key under which the traces store their modes.
+        label : str
+            Button label.
+        mode_on : str
+            Mode applied when the button becomes active.
+        mode_off : str
+            Mode applied when the button is released.
 
         Returns
         -------
-        updatemenus : list
-            List with the plotly updatemenus, empty if no trace can be morphed.
+        button : dict or None
+            The plotly button, or None if no trace carries `meta_key`.
         """
         morphs = [
-            (i, trace.meta["morph"])
+            (i, trace.meta[meta_key])
             for i, trace in enumerate(fig.data)
-            if isinstance(trace.meta, dict) and "morph" in trace.meta
+            if isinstance(trace.meta, dict) and meta_key in trace.meta
         ]
         if not morphs:
-            return []
+            return None
 
-        properties = sorted({key for _, morph in morphs for key in morph["render"]})
+        properties = sorted({key for _, morph in morphs for key in morph[mode_on]})
 
         def styles(mode):
             args = {}
@@ -3713,36 +4550,99 @@ class Rotor(object):
                 args[prop] = values
             return [args, [i for i, _ in morphs]]
 
-        return [
-            dict(
-                type="buttons",
-                direction="right",
-                x=1.0,
-                xanchor="right",
-                y=1.02,
-                yanchor="bottom",
-                pad=dict(t=2, b=2),
-                showactive=True,
-                font=dict(size=11),
-                bgcolor="#FFFFFF",
-                bordercolor="#C4CDD6",
-                borderwidth=1,
-                buttons=[
-                    dict(
-                        label="Bottom: render", method="restyle", args=styles("render")
-                    ),
-                    dict(
-                        label="Bottom: section",
-                        method="restyle",
-                        args=styles("section"),
-                    ),
-                ],
-            )
+        return dict(
+            label=label,
+            method="restyle",
+            args=styles(mode_on),
+            args2=styles(mode_off),
+        )
+
+    def _plot_buttons(self, fig, y, bearing_style, show_axes_indicator):
+        """Assemble the toggle buttons placed below the plot, on the right.
+
+        Each toggle is its own updatemenu so every button keeps an independent
+        active state. All menus share the same right edge anchor and are
+        shifted apart by pixel padding, so the row keeps its spacing at any
+        container width. The requested initial states are applied to the
+        figure here, so that the buttons and the drawing always agree.
+
+        Parameters
+        ----------
+        fig : plotly.graph_objects.Figure
+            The figure object with the rotor representation.
+        y : float
+            Vertical position of the row in paper coordinates, negative to
+            place it inside the bottom margin.
+        bearing_style : str
+            Initial bearing representation, "pedestal" or "spring_damper".
+        show_axes_indicator : bool
+            If True, the coordinate axes indicator starts visible.
+
+        Returns
+        -------
+        updatemenus : list
+            List with one plotly updatemenu per available toggle.
+        """
+        show, hide = axes_indicator_2d(fig, plane="zy", visible=False)
+        if show_axes_indicator:
+            fig.plotly_relayout(dict(show))
+
+        classic = bearing_style == "spring_damper"
+        bearings = self._restyle_toggle_button(
+            fig, "bearing_style", "Bearings: classic", "spring_damper", "pedestal"
+        )
+        if bearings and classic:
+            fig.plotly_restyle(*bearings["args"])
+
+        toggles = [
+            (
+                dict(label="Show axes", method="relayout", args=[show], args2=[hide]),
+                show_axes_indicator,
+            ),
+            (bearings, classic),
+            (
+                self._restyle_toggle_button(
+                    fig, "morph", "Bottom: section", "section", "render"
+                ),
+                False,
+            ),
         ]
+
+        updatemenus = []
+        pad_r = 0
+        for button, active in reversed(toggles):
+            if button is None:
+                continue
+            updatemenus.append(
+                dict(
+                    type="buttons",
+                    direction="right",
+                    x=1.0,
+                    xanchor="right",
+                    y=y,
+                    yanchor="top",
+                    pad=dict(t=2, b=2, r=pad_r),
+                    active=0 if active else -1,
+                    showactive=True,
+                    font=dict(size=11),
+                    borderwidth=1,
+                    buttons=[button],
+                )
+            )
+            pad_r += 28 + round(6.2 * len(button["label"]))
+
+        return updatemenus[::-1]
 
     @check_units
     def run_campbell(
-        self, speed_range, frequencies=6, frequency_type="wd", torsional_analysis=False
+        self,
+        speed_range,
+        frequencies=6,
+        frequency_type="wd",
+        torsional_analysis=False,
+        matched_whirl=False,
+        whirl_rtol=1e-3,
+        whirl_max_iter=15,
     ):
         """Calculate the Campbell diagram.
 
@@ -3768,12 +4668,29 @@ class Rotor(object):
             respective modes in the Campbell diagram. In this case, a system
             with only torsional degrees of freedom is considered, thus
             disregarding coupled modes (lateral + torsional). Default is False.
+        matched_whirl : bool, optional
+            If True, the modal analysis at each speed evaluates the
+            frequency-dependent bearing and seal coefficients at each mode's
+            own damped natural frequency (see :py:meth:`run_modal`).
+            Default is False (synchronous coefficients).
+        whirl_rtol : float, optional
+            Relative tolerance of the ``matched_whirl`` iteration.
+            Default is 1e-3.
+        whirl_max_iter : int, optional
+            Maximum number of ``matched_whirl`` iterations per mode.
+            Default is 15.
 
         Returns
         -------
         results : ross.CampbellResults
             For more information on attributes and methods available see:
             :py:class:`ross.CampbellResults`
+
+        See Also
+        --------
+        ross.utils.speed_range_from_endpoints
+            Build ``speed_range`` from its end points, each one in any speed
+            unit, with a number of points that grows with the range.
 
         Examples
         --------
@@ -3793,7 +4710,7 @@ class Rotor(object):
 
         # store in results [speeds(x axis), frequencies[0] or logdec[1] or
         # whirl[2](y axis), 3]
-        self._check_frequency_array(speed_range)
+        self._check_coefficient_axes(speed=speed_range, frequency=speed_range)
 
         results = np.zeros([len(speed_range), frequencies, 4])
 
@@ -3808,9 +4725,16 @@ class Rotor(object):
         threshold = 0.9
         evec_u = []
 
+        modal_kwargs = dict(
+            num_modes=num_modes,
+            matched_whirl=matched_whirl,
+            whirl_rtol=whirl_rtol,
+            whirl_max_iter=whirl_max_iter,
+        )
+
         modal_results = {}
         for i, w in enumerate(speed_range):
-            modal = self.run_modal(speed=w, num_modes=num_modes)
+            modal = self.run_modal(speed=w, **modal_kwargs)
             modal_results[w] = modal
 
             evec_v = modal.evectors[:, :evec_size]
@@ -3838,6 +4762,7 @@ class Rotor(object):
                     modal.wn = modal.wn[found_order]
                     modal.log_dec = modal.log_dec[found_order]
                     modal.damping_ratio = modal.damping_ratio[found_order]
+                    modal.whirl_frequency = modal.whirl_frequency[found_order]
                     modal.shapes = list(np.array(modal.shapes)[found_order])
 
             evec_u = modal.evectors[:, :evec_size]
@@ -3860,6 +4785,9 @@ class Rotor(object):
                 speed_range=speed_range,
                 frequencies=int(frequencies / 6),
                 frequency_type=frequency_type,
+                matched_whirl=matched_whirl,
+                whirl_rtol=whirl_rtol,
+                whirl_max_iter=whirl_max_iter,
             )
 
         results = CampbellResults(
@@ -3870,7 +4798,7 @@ class Rotor(object):
             whirl_values=results[..., 3],
             modal_results=modal_results,
             number_dof=self.number_dof,
-            run_modal=lambda w: self.run_modal(speed=w, num_modes=num_modes),
+            run_modal=lambda w: self.run_modal(speed=w, **modal_kwargs),
             campbell_torsional=campbell_t if torsional_analysis else None,
         )
 
@@ -3880,7 +4808,7 @@ class Rotor(object):
     def run_ucs(
         self,
         stiffness_range=None,
-        bearing_frequency_range=None,
+        bearing_speed_range=None,
         num_modes=16,
         num=20,
         synchronous=False,
@@ -3899,10 +4827,10 @@ class Rotor(object):
             In linear space, the sequence starts at ``base ** start``
             (`base` to the power of `start`) and ends with ``base ** stop``
             (see `endpoint` below). Here base is 10.0.
-        bearing_frequency_range : tuple, optional
-            The bearing frequency range used to calculate the intersection points.
+        bearing_speed_range : tuple, optional
+            The bearing speed range used to calculate the intersection points.
             In some cases bearing coefficients will have to be extrapolated.
-            The default is None. In this case the bearing frequency attribute is used.
+            The default is None. In this case the bearing speed axis is used.
         num_modes : int, optional
             Number of modes to be calculated. This uses scipy.sparse.eigs method.
             Default is 16. In this case 4 modes are plotted, since for each pair
@@ -3930,18 +4858,16 @@ class Rotor(object):
             else:
                 stiffness_range = (6, 11)
 
-        if bearing_frequency_range:
-            bearing_frequency_range = np.linspace(
-                bearing_frequency_range[0], bearing_frequency_range[1], 30
+        if bearing_speed_range is not None:
+            bearing_speed_range = np.linspace(
+                bearing_speed_range[0], bearing_speed_range[1], 30
             )
 
         stiffness_log = np.logspace(*stiffness_range, num=num)
-        # for each pair of eigenvalues calculated we have one wn, and we show only
-        # the forward mode in the plots, therefore we have num_modes / 2 / 2
-        rotor_wn = np.zeros((num_modes // 2 // 2, len(stiffness_log)))
+        rotor_wn = np.zeros((num_modes // 2 // self._ucs_mode_step, len(stiffness_log)))
 
         # ensure that no proportional damping is considered
-        shaft_elements = deepcopy(self.shaft_elements)
+        shaft_elements = [copy(sh) for sh in self.shaft_elements]
         for sh in shaft_elements:
             sh.alpha = sh.beta = 0
 
@@ -3950,42 +4876,44 @@ class Rotor(object):
             b for b in self.bearing_elements if not isinstance(b, SealElement)
         ]
 
-        for i, k in enumerate(stiffness_log):
-            bearings = [
-                BearingElement(b.n, kxx=k, cxx=0)
-                for b in bearings_elements
-                if b.n not in self.link_nodes
-            ]
+        bearings, pmass = self._remove_housing_bearings(
+            bearings_elements, self.point_mass_elements
+        )
 
+        for i, k in enumerate(stiffness_log):
             rotor = convert_6dof_to_4dof(
-                self.__class__(
+                self._new_rotor(
                     shaft_elements=shaft_elements,
                     disk_elements=self.disk_elements,
-                    bearing_elements=bearings,
+                    bearing_elements=[
+                        BearingElement(n=b.n, n_link=b.n_link, kxx=k, cxx=0)
+                        for b in bearings
+                    ],
+                    point_mass_elements=pmass,
                 )
             )
 
             modal = rotor.run_modal(
                 speed=0, num_modes=num_modes, synchronous=synchronous
             )
-            try:
-                rotor_wn[:, i] = modal.wn[::2]
-            except ValueError:
-                rotor_wn[:, i] = modal.wn[::2][:-1]
+            rotor_wn[:, i] = modal.wn[:: self._ucs_mode_step][: len(rotor_wn)]
 
         bearing0 = bearings_elements[0]
 
         # if bearing does not have constant coefficient, check intersection points
-        if bearing_frequency_range is None:
-            if bearing0.frequency is None:
-                bearing_frequency_margin = rotor_wn.min() * 0.1
-                bearing_frequency_range = np.linspace(
-                    rotor_wn.min() - bearing_frequency_margin,
-                    rotor_wn.max() + bearing_frequency_margin,
+        bearing0_axis = (
+            bearing0.speed if bearing0.speed is not None else bearing0.frequency
+        )
+        if bearing_speed_range is None:
+            if bearing0_axis is None:
+                bearing_speed_margin = rotor_wn.min() * 0.1
+                bearing_speed_range = np.linspace(
+                    rotor_wn.min() - bearing_speed_margin,
+                    rotor_wn.max() + bearing_speed_margin,
                     10,
                 )
             else:
-                bearing_frequency_range = bearing0.frequency
+                bearing_speed_range = bearing0_axis
 
         # calculate interception points
         intersection_points = {"x": [], "y": []}
@@ -4001,30 +4929,30 @@ class Rotor(object):
             for coeff in coeffs:
                 x1 = stiffness_log
                 y1 = wn
-                x2 = getattr(bearing0, f"{coeff}_interpolated")(bearing_frequency_range)
-                y2 = bearing_frequency_range
+                x2 = getattr(bearing0, f"{coeff}_interpolated")(bearing_speed_range)
+                y2 = bearing_speed_range
                 x, y = intersection(x1, y1, x2, y2)
 
                 if len(x) > 0:
-                    for k, speed in zip(x, y):
+                    for k, speed in zip(x, y, strict=True):
                         intersection_points["x"].append(float(k))
                         intersection_points["y"].append(float(speed))
 
                         # create bearing
                         bearings = [
-                            BearingElement(b.n, kxx=k, cxx=0, n_link=b.n_link)
+                            BearingElement(n=b.n, n_link=b.n_link, kxx=k, cxx=0)
                             for b in bearings_elements
                         ]
 
-                        for b in bearings:
-                            if b.n in self.link_nodes:
-                                node = self._find_linked_bearing_node(b.n)
+                        for brg in bearings:
+                            if brg.n in self.link_nodes:
+                                node = self._find_linked_bearing_node(brg.n)
                                 linked_bearing = [b for b in bearings if b.n == node][0]
 
                                 kxx_brg = np.array(linked_bearing.kxx)
                                 kyy_brg = np.array(linked_bearing.kyy)
-                                kxx_add = np.array(b.kxx)
-                                kyy_add = np.array(b.kyy)
+                                kxx_add = np.array(brg.kxx)
+                                kyy_add = np.array(brg.kyy)
 
                                 with np.errstate(divide="ignore"):
                                     kxx_eq = 1 / (1 / kxx_brg + 1 / kxx_add)
@@ -4035,19 +4963,15 @@ class Rotor(object):
                                 linked_bearing.kxx = list(kxx_eq)
                                 linked_bearing.kyy = list(kyy_eq)
 
-                        bearings = [
-                            b
-                            for b in bearings
-                            if b.n not in self.link_nodes
-                            and setattr(b, "n_link", None) is None
-                        ]
-
                         # create rotor
                         rotor_critical = convert_6dof_to_4dof(
-                            Rotor(
+                            self._new_rotor(
                                 shaft_elements=shaft_elements,
                                 disk_elements=self.disk_elements,
-                                bearing_elements=bearings,
+                                bearing_elements=self._remove_housing_bearings(
+                                    bearings
+                                ),
+                                point_mass_elements=pmass,
                             )
                         )
 
@@ -4057,7 +4981,7 @@ class Rotor(object):
         results = UCSResults(
             stiffness_range,
             stiffness_log,
-            bearing_frequency_range,
+            bearing_speed_range,
             rotor_wn,
             bearing0,
             intersection_points,
@@ -4065,6 +4989,15 @@ class Rotor(object):
         )
 
         return results
+
+    @property
+    def _ucs_mode_step(self):
+        """Step between the modes drawn as curves in the UCS map.
+
+        With isotropic bearings at zero speed the lateral modes come in pairs
+        with the same natural frequency, so one mode of each pair is drawn.
+        """
+        return 2
 
     def run_level1(self, n=5, stiffness_range=None, num=5, **kwargs):
         """Plot level 1 stability analysis.
@@ -4084,7 +5017,7 @@ class Rotor(object):
         kwargs : optional
             Additional key word arguments can be passed to change the plot layout only
             (e.g. width=1000, height=800, ...).
-            *See Plotly Python Figure Reference for more information.
+            See Plotly Python Figure Reference for more information.
 
         Returns
         -------
@@ -4122,7 +5055,7 @@ class Rotor(object):
         if stiffness_range is None:
             if self.rated_w is not None:
                 bearing = self.bearing_elements[0]
-                k = bearing.kxx.interpolated(self.rated_w)
+                k = bearing.kxx_interpolated(self.rated_w)
                 k = int(np.log10(k))
                 stiffness_range = (k - 3, k + 3)
             else:
@@ -4132,15 +5065,22 @@ class Rotor(object):
         log_dec = np.zeros(len(stiffness))
 
         # set rotor speed to mcs
-        speed = self.rated_w
+        speed = self.rated_w if self.rated_w is not None else 0
         modal = self.run_modal(speed=speed)
 
         for i, Q in enumerate(stiffness):
             bearings = [copy(b) for b in self.bearing_elements]
-            cross_coupling = BearingElement(n=n, kxx=0, cxx=0, kxy=Q, kyx=-Q)
+            cross_coupling = BearingElement(
+                n=n, kxx=0, cxx=0, kxy=Q, kyx=-Q, tag="Level 1 cross-coupling"
+            )
             bearings.append(cross_coupling)
 
-            rotor = self.__class__(self.shaft_elements, self.disk_elements, bearings)
+            rotor = self._new_rotor(
+                self.shaft_elements,
+                self.disk_elements,
+                bearings,
+                self.point_mass_elements,
+            )
 
             modal = rotor.run_modal(speed=speed)
             non_backward = modal.whirl_direction() != "Backward"
@@ -4188,6 +5128,15 @@ class Rotor(object):
             For more information on attributes and methods available see:
             :py:class:`ross.TimeResponseResults`
 
+        Notes
+        -----
+        The results store `speed`, so `plot_1d`, `plot_2d` and `plot_3d` can show
+        one shaft revolution with `one_revolution=True`. Their `t_initial` and
+        `t_final` arguments select any other time window. Neither reruns the
+        simulation. A window must hold at least 10 samples, so for
+        `one_revolution=True` the time step must be at most 1/9 of a
+        revolution, 2π/(9 speed) seconds.
+
         Examples
         --------
         >>> from ross.probe import Probe
@@ -4196,19 +5145,30 @@ class Rotor(object):
         >>> size = 1000
         >>> node = 3
         >>> probe1 = Probe(3, 0)
-        >>> t = np.linspace(0, 10, size)
+        >>> # 0.25 s with a time step of 0.25 ms: about 50 steps per revolution
+        >>> t = np.linspace(0, 0.25, size)
         >>> F = np.zeros((size, rotor.ndof))
-        >>> F[:, rotor.number_dof * node + 0] = 10 * np.cos(2 * t)
-        >>> F[:, rotor.number_dof * node + 1] = 10 * np.sin(2 * t)
+        >>> F[:, rotor.number_dof * node + 0] = 10 * np.cos(speed * t)
+        >>> F[:, rotor.number_dof * node + 1] = 10 * np.sin(speed * t)
         >>> response = rotor.run_time_response(speed, F, t)
         >>> response.yout[:, rotor.number_dof * node + 1] # doctest: +ELLIPSIS
-        array([ 0.00000000e+00,  1.86686693e-07,  8.39130663e-07, ...
+        array([ 0.00000000e+00,  4.19814382e-09,  2.42370942e-08, ...
         >>> # plot time response for a given probe:
         >>> fig1 = response.plot_1d(probe=[probe1])
         >>> # plot orbit response - plotting 2D nodal orbit:
         >>> fig2 = response.plot_2d(node=node)
         >>> # plot orbit response - plotting 3D orbits - full rotor model:
         >>> fig3 = response.plot_3d()
+        >>> # plot a regular time window:
+        >>> fig_window = response.plot_1d(
+        ...     probe=[probe1], t_initial=0.1, t_final=0.2
+        ... )
+        >>> # plot the last shaft revolution:
+        >>> fig_revolution = response.plot_2d(node=node, one_revolution=True)
+        >>> len(fig_revolution.data[0].x)
+        51
+        >>> # plot the shaft revolution that ends at a given time:
+        >>> fig_anchored = response.plot_3d(one_revolution=True, t_final=0.2)
         """
         t_, yout, xout = self.time_response(speed, F, t, method=method, **kwargs)
 
@@ -4217,10 +5177,10 @@ class Rotor(object):
                 amb = xout[0]
                 xout = [amb["x_amb"], amb["v_amb"], amb["F_x"], amb["F_v"], amb["I"]]
 
-            results = AmbTimeResponseResults(self, t_, yout, xout)
+            results = AmbTimeResponseResults(self, t_, yout, xout, speed=speed)
 
         else:
-            results = TimeResponseResults(self, t, yout, xout)
+            results = TimeResponseResults(self, t, yout, xout, speed=speed)
 
         return results
 
@@ -4253,9 +5213,11 @@ class Rotor(object):
             - 'magnitudes': list, float
                 List of excitation magnitudes.
                 Interpretation depends on the type of excitation:
-                    - For direct harmonic forces: force amplitudes (N).
-                    - For unbalance-type excitations: ``m * e * speed**2`` (N),
-                    where ``m`` is the unbalance mass (kg) and ``e`` is the eccentricity (m).
+
+                - For direct harmonic forces: force amplitudes (N).
+                - For unbalance-type excitations: ``m * e * speed**2`` (N),
+                  where ``m`` is the unbalance mass (kg) and ``e`` is the
+                  eccentricity (m).
 
             - 'phases': list of float
                 List of phase angles (rad).
@@ -4315,6 +5277,242 @@ class Rotor(object):
         return results
 
     @check_units
+    def run_with_motor(
+        self,
+        t,
+        node,
+        unbalance_magnitude,
+        unbalance_phase,
+        drive_mode,
+        load_torque_entrance_time=None,
+        load_torque_ratio=1.0,
+        ac_source_harmonics=None,
+        ac_source_unbalances=None,
+        time_step=None,
+        time_ramp=0.6667,
+        frequency_ref=None,
+        steady_state=True,
+        F=None,
+        verbose=False,
+        **kwargs,
+    ):
+        """Run time response with electric motor torque at the motor node.
+
+        The motor is simulated independently and its electromagnetic torque
+        (electric torque minus load torque) is applied to the torsional DOF
+        at the motor node. Shaft speed is taken from the motor simulation, so
+        the unbalance force is time-varying. The motor does not contribute to
+        the rotor global structural matrices.
+
+        Available plotting methods:
+            .plot_1d()
+            .plot_2d()
+            .plot_3d()
+            .plot_dfft()
+
+        Parameters
+        ----------
+        t : array
+            Time array.
+        node : list, int
+            Nodes where the unbalance is applied.
+        unbalance_magnitude : list, float, pint.Quantity
+            Unbalance magnitude (kg.m) for each node.
+        unbalance_phase : list, float, pint.Quantity
+            Unbalance phase (rad) for each node.
+        drive_mode : str
+            Run motor with:
+
+            - ``'DOL'``: direct-on-line start.
+            - ``'VFD_VF'``: variable frequency drive with open-loop V/f
+              adjustment technique.
+            - ``'VFD_FOC'``: variable frequency drive with closed-loop
+              field-oriented control.
+        load_torque_entrance_time : float, pint.Quantity, optional
+            Time when load torque is applied to the motor shaft [s].
+            Default is half the simulation time.
+        load_torque_ratio : float, optional
+            Load torque ratio applied at the entrance time. This is a multiplier
+            for the rated load torque, e.g., a value of 1.0 applies 100% of the
+            rated torque at entrance time. Default is 1.0.
+        ac_source_harmonics : dict, optional
+            Configuration for grid harmonic injection.
+            Active only when `drive_mode='DOL'`.
+            Expected keys:
+
+            - ``'enable'`` (bool): enable harmonics.
+            - ``'orders'`` (list of int): harmonic orders (e.g., [5, 7, 11]
+              for 5th, 7th, and 11th harmonics).
+            - ``'amplitudes'`` (list of float): harmonic amplitudes as
+              percentage of rated voltage (e.g., [10, 5, 2] for 10%, 5%,
+              and 2%).
+        ac_source_unbalances : dict, optional
+            Configuration for three-phase grid unbalance.
+            Active only when `drive_mode='DOL'`.
+            Expected keys:
+
+            - ``'enable'`` (bool): enable unbalances.
+            - ``'voltage_percent'`` (list of float): voltage magnitude
+              deviation per phase (A, B, C) relative to rated [%]. Must
+              contain exactly 3 elements. Positive → higher voltage;
+              Negative → lower voltage.
+            - ``'angle_deviation'`` (list of float, pint.Quantity): angle
+              deviation per phase (A, B, C) [rad]. Must contain exactly 3
+              elements.
+        time_step : float, pint.Quantity, optional
+            Time step [s] for numerical integration of the motor model.
+            Active only when `drive_mode` is ``'VFD_VF'`` or ``'VFD_FOC'``.
+            Default is None, which uses the inverter switching period / 200.
+        time_ramp : float, pint.Quantity, optional
+            Acceleration ramp time [s] for frequency ramping.
+            Active only when `drive_mode` is ``'VFD_VF'`` or ``'VFD_FOC'``.
+            Default is 0.6667.
+        frequency_ref : float, pint.Quantity, optional
+            Electrical frequency reference [rad/s]. Used as the V/f reference
+            when `drive_mode='VFD_VF'` and as the synchronous frequency
+            reference when `drive_mode='VFD_FOC'`.
+            Active only when `drive_mode` is ``'VFD_VF'`` or ``'VFD_FOC'``.
+            Default is None, which uses half the motor rated frequency.
+        steady_state : bool, optional
+            If True (default), only the last third of the interval after
+            `load_torque_entrance_time` is integrated, skipping the motor
+            start-up and the load transient. The rotor starts from rest at
+            the start of that window, so the response begins with a new
+            lateral transient; use False, or a longer `t`, when the response
+            amplitudes matter. If False, the full time array is used.
+        F : array, optional
+            Force array (needs to have the same number of rows as time array).
+            Each column corresponds to a dof and each row to a time.
+        verbose : bool, optional
+            If True, print the main stages of the simulation. Default is False.
+        **kwargs : optional
+            Additional keyword arguments passed to the Newmark integrator
+            (e.g. gamma, beta, tol, ...). See `ross.utils.newmark` for more
+            details. Other keyword arguments can also be passed to
+            `Rotor.integrate_system` (e.g. model_reduction, add_to_RHS).
+
+        Returns
+        -------
+        results : ross.TimeResponseResults
+            Time response of the rotor. The motor simulation is stored in
+            ``results.motor_results``
+            (:py:class:`ross.MotorResponseResults`).
+            For more information on attributes and methods available see:
+            :py:class:`ross.TimeResponseResults`
+
+        Notes
+        -----
+        For ``'VFD_VF'`` and ``'VFD_FOC'``, the inverter switching frequency
+        is fixed at 5 kHz.
+
+        Examples
+        --------
+        >>> import ross as rs
+        >>> from ross.probe import Probe
+        >>> motor = rs.motor_example()
+        >>> rotor = rs.rotor_example().add_elements([motor])
+        >>> n1 = rotor.disk_elements[0].n
+        >>> n2 = rotor.disk_elements[1].n
+        >>> results = rotor.run_with_motor(
+        ...     t=np.linspace(0, 1, 1000),
+        ...     node=[n1, n2],
+        ...     unbalance_magnitude=[5e-4, 0],
+        ...     unbalance_phase=[-np.pi / 2, 0],
+        ...     drive_mode="DOL",
+        ...     load_torque_entrance_time=0.5,
+        ... )
+        Running direct method...
+        >>> fig1 = results.plot_1d(probe=[Probe(n1, 0)])
+        >>> fig2 = results.motor_results.plot_speed()
+        """
+        if self.motor_element is None:
+            raise ValueError("No motor elements found in the rotor.")
+
+        motor = self.motor_element
+
+        if load_torque_entrance_time is None:
+            load_torque_entrance_time = t[len(t) // 2]
+
+        if F is None:
+            F = np.zeros((len(t), self.ndof))
+
+        frequency_s = Q_(5000, "Hz")
+
+        if verbose:
+            print("[1/3] Simulating motor...", end="\r", flush=True)
+
+        if drive_mode.upper() == "DOL":
+            motor_results = motor.run_direct_on_line(
+                t,
+                load_torque_entrance_time=load_torque_entrance_time,
+                load_torque_ratio=load_torque_ratio,
+                harmonics=ac_source_harmonics,
+                unbalances=ac_source_unbalances,
+            )
+        elif drive_mode.upper() == "VFD_VF":
+            motor_results = motor.run_with_inverter_vf(
+                t,
+                load_torque_entrance_time=load_torque_entrance_time,
+                load_torque_ratio=load_torque_ratio,
+                frequency_s=frequency_s,
+                time_step=time_step,
+                time_ramp=time_ramp,
+                frequency_ref=frequency_ref,
+            )
+        elif drive_mode.upper() == "VFD_FOC":
+            motor_results = motor.run_with_inverter_foc(
+                t,
+                load_torque_entrance_time=load_torque_entrance_time,
+                load_torque_ratio=load_torque_ratio,
+                frequency_s=frequency_s,
+                time_step=time_step,
+                time_ramp=time_ramp,
+                frequency_ref=frequency_ref,
+            )
+        else:
+            raise ValueError("drive_mode must be 'DOL', 'VFD_VF' or 'VFD_FOC'.")
+
+        if steady_state:
+            i = np.where(t >= load_torque_entrance_time)[0]
+            j = int(2 / 3 * len(t[i])) + i[0]
+            t = t[j:]
+            F = F[j:, :]
+
+        Te = motor_results.sample_at("electric_torque", t)
+        Tl = motor_results.sample_at("load_torque", t)
+        torque = Te - Tl
+
+        speed = motor_results.sample_at("speed", t)
+
+        F += self.unbalance_force_over_time(
+            node, unbalance_magnitude, unbalance_phase, speed, t
+        ).T
+
+        # Add torque to the rotor
+        dof_theta = motor.dof_global_index[f"theta_{motor.n}"]
+        F[:, dof_theta] += torque
+
+        Ktq = np.zeros((self.ndof, self.ndof))
+        for sh in self.shaft_elements:
+            if sh.n_l == motor.n or sh.n_r == motor.n:
+                dofs = list(sh.dof_global_index.values())
+                Ktq[np.ix_(dofs, dofs)] += sh.Ktq()
+
+        kwargs["Ktq"] = Ktq
+        kwargs["torque"] = torque
+
+        if verbose:
+            print("[2/3] Integrating rotor response... ", end="", flush=True)
+
+        results = self.run_time_response(speed, F, t, method="newmark", **kwargs)
+        results.motor_results = motor_results
+
+        if verbose:
+            print("\033[K[3/3] Simulation finished.", flush=True)
+
+        return results
+
+    @check_units
     def run_misalignment(
         self,
         node,
@@ -4330,7 +5528,8 @@ class Rotor(object):
 
         Misalignment object is instantiated and system's time response is simulated.
         There are two types of coupling: flexible (flex) and rigid, each with distinct
-        parameters. These parameters are passed to the respective method through **kwargs.
+        parameters. These parameters are passed to the respective method through
+        ``**kwargs``.
 
         Parameters
         ----------
@@ -4352,7 +5551,7 @@ class Rotor(object):
             Default is "flex".
 
         **kwargs : dictionary
-            If coupling = "flex", **kwargs receives:
+            If coupling = "flex", ``**kwargs`` receives:
                 n : float
                     Number of shaft element where the misalignment is ocurring.
                 mis_type: string
@@ -4376,7 +5575,7 @@ class Rotor(object):
                 load_torque : float, pint.Quantity
                     Driven torque. Default is 0.
 
-            If coupling = "rigid", **kwargs receives:
+            If coupling = "rigid", ``**kwargs`` receives:
                 n : float
                     Number of shaft element where the misalignment is ocurring.
                 mis_distance : float, pint.Quantity
@@ -4420,7 +5619,7 @@ class Rotor(object):
         ...    load_torque=0,
         ...    model_reduction={"num_modes": 12},  # Pseudo-modal method
         ... )
-        Running with model reduction: pseudomodal
+        Running with model reduction: pseudomodal...
         >>> probe1 = Probe(14, 0)
         >>> probe2 = Probe(22, 0)
         >>> fig1 = results.plot_1d([probe1, probe2])
@@ -4547,7 +5746,7 @@ class Rotor(object):
         ...    t=np.arange(0, 0.5, 0.0001),
         ...    model_reduction={"num_modes": 12},  # Pseudo-modal method
         ... )
-        Running with model reduction: pseudomodal
+        Running with model reduction: pseudomodal...
         >>> probe1 = Probe(14, 0)
         >>> probe2 = Probe(22, 0)
         >>> fig1 = results.plot_1d([probe1, probe2])
@@ -4650,7 +5849,7 @@ class Rotor(object):
         ...    t=np.arange(0, 0.5, 0.0001),
         ...    model_reduction={"num_modes": 12},  # Pseudo-modal method
         ... )
-        Running with model reduction: pseudomodal
+        Running with model reduction: pseudomodal...
         >>> probe1 = Probe(14, 0)
         >>> probe2 = Probe(22, 0)
         >>> fig1 = results.plot_1d([probe1, probe2])
@@ -4678,8 +5877,9 @@ class Rotor(object):
         speed: float
             Rotor speed.
         frequency: float, optional
-            Excitation frequency.
-            Default is rotor speed.
+            Excitation (whirl) frequency at which frequency-dependent
+            coefficients are evaluated.
+            Default is rotor speed (synchronous evaluation).
 
         Examples
         --------
@@ -4694,9 +5894,9 @@ class Rotor(object):
             frequency = speed
 
         dic = {
-            "M": self.M(frequency),
-            "K": self.K(frequency),
-            "C": self.C(frequency),
+            "M": self.M(frequency, speed),
+            "K": self.K(frequency, speed),
+            "C": self.C(frequency, speed),
             "G": self.G(),
             "nodes": self.nodes_pos,
         }
@@ -4727,15 +5927,10 @@ class Rotor(object):
         >>> rotor = rotor_example()
         >>> rotor.save(file)
         """
-        import ross
         from ross.utils import dump_data
 
         file = Path(file)
-        dump_data(
-            {"ross_version": ross.__version__, "parameters": self.parameters}, file
-        )
-        for el in self.elements:
-            el.save(file)
+        dump_data(self._to_dict(file.suffix), file)
 
         warning_text = (
             "This file is auto-generated by ROSS. Do not edit values directly.\n"
@@ -4756,6 +5951,44 @@ class Rotor(object):
             comment = "\n".join(f"# {line}" for line in warning_text.splitlines())
             content = file.read_text()
             file.write_text(comment + "\n\n" + content)
+
+    def _to_dict(self, file_format=".toml"):
+        """Return the rotor data in the format written by ``save()``.
+
+        Elements are written with their own ``save()`` method to a temporary
+        file, so the data matches exactly what a saved rotor file contains.
+
+        Parameters
+        ----------
+        file_format : str, optional
+            File format used to serialize the elements (".toml" or ".json").
+            Default is ".toml".
+
+        Returns
+        -------
+        data : dict
+            Dictionary with the ROSS version, the rotor type, the rotor
+            parameters and one entry per element.
+        """
+        import ross
+        from tempfile import TemporaryDirectory
+        from ross.utils import load_data
+
+        data = {
+            "ross_version": ross.__version__,
+            "rotor_type": self.__class__.__name__,
+            "parameters": self._parameters(),
+        }
+
+        with TemporaryDirectory() as tmp_dir:
+            elements_file = Path(tmp_dir) / f"elements{file_format}"
+
+            for el in self.elements:
+                el.save(elements_file)
+
+            data.update(load_data(elements_file))
+
+        return data
 
     @classmethod
     def load(cls, file):
@@ -4789,36 +6022,83 @@ class Rotor(object):
         >>> rotor1 == rotor2
         True
         """
-        import ross
         from ross.utils import load_data
 
-        data = load_data(file)
+        return cls._from_dict(load_data(file))
+
+    @classmethod
+    def _from_dict(cls, data):
+        """Restore a rotor from data in the format written by ``save()``.
+
+        Parameters
+        ----------
+        data : dict
+            Dictionary obtained from ``_to_dict()``, toml.load() or json.load().
+
+        Returns
+        -------
+        rotor : ross.rotor.Rotor
+            Instance of the class named by ``rotor_type`` in the data.
+        """
+        import ross
+
+        rotor_class = getattr(ross, data.get("rotor_type", cls.__name__), cls)
+        if rotor_class is not cls:
+            return rotor_class._from_dict(data)
 
         saved_version = data.get("ross_version", "unknown")
-        if saved_version != ross.__version__:
+        if _major_minor(saved_version) != _major_minor(ross.__version__):
             warnings.warn(
                 f"File was created with ROSS {saved_version}, "
                 f"but current version is {ross.__version__}. "
                 f"This may lead to incompatibilities."
             )
+
+        return cls._from_data(data)
+
+    @classmethod
+    def _from_data(cls, data):
+        """Build a rotor from the data of a saved file.
+
+        The ``ross_version`` entry is not checked. ``load`` checks it; example
+        functions that build rotors from files shipped with ROSS call this
+        method directly.
+
+        Parameters
+        ----------
+        data : dict
+            Dictionary obtained from ``ross.utils.load_data``.
+
+        Returns
+        -------
+        rotor : ross.rotor.Rotor
+        """
+        import ross
+
         parameters = data["parameters"]
 
         elements = []
         for el_name, el_data in data.items():
-            if el_name in ("parameters", "ross_version") or el_name.startswith("_"):
+            if el_name in (
+                "ross_version",
+                "rotor_type",
+                "parameters",
+            ) or el_name.startswith("_"):
                 continue
             class_name = el_name.split("_")[0]
-            try:
-                elements.append(globals()[class_name].read_toml_data(el_data))
-            except KeyError:
+            element_class = getattr(ross, class_name, None) or globals().get(class_name)
+            if element_class is None:
                 import rossxl as rsxl
 
-                elements.append(getattr(rsxl, class_name).read_toml_data(el_data))
+                element_class = getattr(rsxl, class_name)
+            elements.append(element_class.read_toml_data(el_data))
 
         shaft_elements = []
         disk_elements = []
         bearing_elements = []
         point_mass_elements = []
+        motor_element = None
+
         for el in elements:
             if isinstance(el, ShaftElement):
                 shaft_elements.append(el)
@@ -4828,12 +6108,15 @@ class Rotor(object):
                 bearing_elements.append(el)
             elif isinstance(el, PointMass):
                 point_mass_elements.append(el)
+            elif isinstance(el, MotorElement):
+                motor_element = el
 
         return cls(
             shaft_elements=shaft_elements,
             disk_elements=disk_elements,
             bearing_elements=bearing_elements,
             point_mass_elements=point_mass_elements,
+            motor_element=motor_element,
             **parameters,
         )
 
@@ -4904,27 +6187,25 @@ class Rotor(object):
         if not len(self.df_bearings):
             raise ValueError("Rotor has no bearings")
 
+        # Static analysis uses only bearing supports; seals are skipped
+        # (see SealElement docstring in bearing_seal_element.py).
+        bearings, pmass = self._remove_housing_bearings(
+            [b for b in self.bearing_elements if not isinstance(b, SealElement)],
+            self.point_mass_elements,
+        )
+
         aux_brg = []
         aux_brg_1 = []
-        for elm in self.bearing_elements:
-            # Static analysis uses only bearing supports; seals are skipped
-            # (see SealElement docstring in bearing_seal_element.py).
-            if isinstance(elm, SealElement):
-                continue
+        for brg in bearings:
+            aux_brg.append(BearingElement(n=brg.n, n_link=brg.n_link, kxx=1e20, cxx=0))
+            aux_brg_1.append(BearingElement(n=brg.n, n_link=brg.n_link, kxx=0, cxx=0))
 
-            if elm.n not in self.nodes:
-                continue
-
-            n_link = (
-                elm.n_link
-                if (elm.n_link is not None and elm.n_link in self.nodes)
-                else None
-            )
-            aux_brg.append(BearingElement(n=elm.n, n_link=n_link, kxx=1e20, cxx=0))
-            aux_brg_1.append(BearingElement(n=elm.n, n_link=n_link, kxx=0, cxx=0))
-
-        aux_rotor = Rotor(self.shaft_elements, self.disk_elements, aux_brg)
-        aux_rotor_1 = Rotor(self.shaft_elements, self.disk_elements, aux_brg_1)
+        aux_rotor = self._new_rotor(
+            self.shaft_elements, self.disk_elements, aux_brg, pmass
+        )
+        aux_rotor_1 = self._new_rotor(
+            self.shaft_elements, self.disk_elements, aux_brg_1, pmass
+        )
 
         aux_M = aux_rotor.M(0)
         aux_K = aux_rotor.K(0)
@@ -5258,17 +6539,13 @@ class Rotor(object):
             regions.extend([shaft_elements])
 
             for DiskEl in disk_data:
-                aux_DiskEl = deepcopy(DiskEl)
+                aux_DiskEl = copy(DiskEl)
                 aux_DiskEl.n = nel_r * DiskEl.n
-                aux_DiskEl.n_l = nel_r * DiskEl.n_l
-                aux_DiskEl.n_r = nel_r * DiskEl.n_r
                 disk_elements.append(aux_DiskEl)
 
             for Brg_SealEl in brg_seal_data:
-                aux_Brg_SealEl = deepcopy(Brg_SealEl)
+                aux_Brg_SealEl = copy(Brg_SealEl)
                 aux_Brg_SealEl.n = nel_r * Brg_SealEl.n
-                aux_Brg_SealEl.n_l = nel_r * Brg_SealEl.n
-                aux_Brg_SealEl.n_r = nel_r * Brg_SealEl.n
                 bearing_elements.append(aux_Brg_SealEl)
 
             regions.append(disk_elements)
@@ -5322,6 +6599,7 @@ class Rotor(object):
                         cxy=b.cxy,
                         cyx=b.cyx,
                         cyy=b.cyy,
+                        speed=b.speed,
                         frequency=b.frequency,
                         tag=b.tag,
                         color=b.color,
@@ -5341,6 +6619,7 @@ class Rotor(object):
                         cxy=b.cxy,
                         cyx=b.cyx,
                         cyy=b.cyy,
+                        speed=b.speed,
                         frequency=b.frequency,
                         tag=b.tag,
                         color=b.color,
@@ -5353,749 +6632,564 @@ class Rotor(object):
             rotor.disk_elements,
             bearings_seals_rs,
             rotor.point_mass_elements,
-            min_w=rotor.min_w,
-            max_w=rotor.max_w,
-            rated_w=rotor.rated_w,
-            tag=rotor.tag,
+            **rotor._parameters(),
         )
+
+    def _journal_bearing_loads(self):
+        """Static load carried by each journal bearing.
+
+        Returns
+        -------
+        loads : dict
+            Mapping ``node -> static load (kg)`` for every bearing that supports
+            the rotor in :meth:`run_static` (seals and housing bearings excluded).
+        """
+        static = self.run_static()
+        g = 9.8065
+        loads = {}
+        for key, force in static.bearing_forces.items():
+            node = int(key.replace("node_", ""))
+            loads[node] = abs(float(force)) / g
+
+        return loads
+
+    def _overhung_mass(self, bearing_node, side):
+        """Mass of the rotor outboard of a bearing.
+
+        Parameters
+        ----------
+        bearing_node : int
+            Node of the outermost bearing on that side.
+        side : str
+            ``"left"`` for the rotor portion before the bearing, ``"right"``
+            for the portion after it.
+
+        Returns
+        -------
+        mass : float
+            Mass outboard of the bearing (kg).
+        """
+        if side == "left":
+            shaft_mass = sum(
+                sh.m for sh in self.shaft_elements if sh.n_r <= bearing_node
+            )
+            lumped = [
+                elm
+                for elm in chain(self.disk_elements, self.point_mass_elements)
+                if elm.n < bearing_node
+            ]
+        else:
+            shaft_mass = sum(
+                sh.m for sh in self.shaft_elements if sh.n_l >= bearing_node
+            )
+            lumped = [
+                elm
+                for elm in chain(self.disk_elements, self.point_mass_elements)
+                if bearing_node < elm.n <= self.nodes[-1]
+            ]
+
+        lumped_mass = 0.0
+        for elm in lumped:
+            if getattr(elm, "m", None) is not None:
+                lumped_mass += float(elm.m)
+            else:
+                lumped_mass += 0.5 * (float(elm.mx) + float(elm.my))
+
+        return shaft_mass + lumped_mass
+
+    @staticmethod
+    def _whirl_ratio(shape):
+        """Amplitude-weighted whirl ratio of a mode shape.
+
+        Parameters
+        ----------
+        shape : ross.Shape
+            Mode shape.
+
+        Returns
+        -------
+        ratio : float
+            Mean of the orbit minor-to-major axis ratio (positive for forward
+            precession, negative for backward) weighted by the orbit major
+            axis, so that nodal points do not influence the result. Values
+            close to zero indicate nearly planar (mixed) orbits.
+        """
+        total = sum(orbit.major_axis for orbit in shape.orbits)
+        if total == 0:
+            return 0.0
+
+        return sum(orbit.kappa * orbit.major_axis for orbit in shape.orbits) / total
+
+    @check_units
+    def api617_unbalance(self, mode, maximum_continuous_speed, num_modes=12):
+        r"""Unbalance amount and placement for a mode as defined by API 617.
+
+        Follows API 617 (9th edition, 6.8.2.7 and Figure 2). The unbalance is
+        placed at the antinodes of the selected forward mode shape, evaluated at
+        the maximum continuous speed, with magnitude :math:`U_a = 2 U_r`, where
+        :math:`U_r` is the maximum allowable residual unbalance in g·mm:
+
+        .. math::
+
+            U_r = 6350 \frac{W}{N_{mc}} \; (N_{mc} < 25000 \text{ rpm}), \qquad
+            U_r = \frac{W}{3.937} \; (N_{mc} \geq 25000 \text{ rpm})
+
+        with :math:`W` in kg and :math:`N_{mc}` in rpm.
+
+        The placement and the load :math:`W` follow the mode shape:
+
+        - a single antinode between the journal bearings (translatory or first
+          bending mode): one unbalance at that antinode, with :math:`W` equal to
+          the sum of the journal static loads;
+        - several antinodes between the bearings (conical or second bending
+          mode): one unbalance per antinode, 180° out of phase where the shape
+          changes sign, each with :math:`W` equal to the static load of the
+          nearest journal bearing;
+        - an antinode outboard of the bearings (overhung or coupling mode) is
+          used when it holds the largest deflection of the mode, or when its
+          deflection is at least half of the largest; :math:`W` is then the
+          mass of the rotor outboard of the adjacent bearing.
+
+        Antinodes between the bearings with less than 10 % of the largest
+        deflection are ignored.
+
+        The forward modes are the lateral modes whose amplitude-weighted whirl
+        ratio (orbit minor-to-major axis ratio, positive for forward precession)
+        is above ``FORWARD_WHIRL_RATIO`` (0.25); nearly planar mixed modes, which
+        often appear as heavily damped pairs, are skipped. When no mode passes
+        that threshold, the modes with positive whirl ratio are used and a
+        warning is issued.
+
+        Parameters
+        ----------
+        mode : int
+            Index of the forward whirl mode, counted over the forward modes only
+            (0 is the first forward mode, which corresponds to the first critical
+            speed of API 617). The index of the mode in the :meth:`run_modal`
+            results is returned as ``"mode_index"``.
+        maximum_continuous_speed : float, pint.Quantity
+            Maximum continuous speed :math:`N_{mc}` (rad/s). The mode shape is
+            evaluated at this speed.
+        num_modes : int, optional
+            Number of modes computed by :meth:`run_modal`.
+            Default is 12.
+
+        Returns
+        -------
+        unbalance : dict
+            Dictionary with the keys:
+
+            - ``"node"`` : list of nodes where the unbalance is applied;
+            - ``"unbalance_magnitude"`` : list of magnitudes (kg·m);
+            - ``"unbalance_phase"`` : list of phases (rad);
+            - ``"static_load"`` : list with the load :math:`W` used for each
+              unbalance (kg);
+            - ``"mode_index"`` : index of the mode in the :meth:`run_modal`
+              results;
+            - ``"mode_frequency"`` : damped natural frequency of the mode
+              (rad/s).
+
+        Examples
+        --------
+        >>> import ross as rs
+        >>> from ross.units import Q_
+        >>> rotor = rs.rotor_example()
+        >>> unbalance = rotor.api617_unbalance(
+        ...     mode=0, maximum_continuous_speed=Q_(9000, "RPM")
+        ... )
+        >>> unbalance["node"]
+        [3]
+        >>> unbalance["unbalance_phase"]
+        [0.0]
+        """
+        maximum_continuous_speed = float(maximum_continuous_speed)
+        modal = self.run_modal(speed=maximum_continuous_speed, num_modes=num_modes)
+        whirl_ratio = [
+            self._whirl_ratio(shape) if shape.mode_type == "Lateral" else 0.0
+            for shape in modal.shapes
+        ]
+        forward_modes = [
+            i for i, ratio in enumerate(whirl_ratio) if ratio > FORWARD_WHIRL_RATIO
+        ]
+        if not forward_modes:
+            forward_modes = [i for i, ratio in enumerate(whirl_ratio) if ratio > 0]
+            warnings.warn(
+                "No mode with predominantly forward orbits was found (all whirl "
+                f"ratios are below {FORWARD_WHIRL_RATIO}); using the modes with "
+                "positive whirl ratio instead."
+            )
+        if mode >= len(forward_modes):
+            raise ValueError(
+                f"Only {len(forward_modes)} forward modes were found with "
+                f"num_modes={num_modes}; mode={mode} is not available. "
+                "Increase num_modes."
+            )
+        mode_index = forward_modes[mode]
+        shape = modal.shapes[mode_index]
+
+        amplitude = np.array([orbit.major_axis for orbit in shape.orbits])
+        reference = int(np.argmax(amplitude))
+        theta = shape.orbits[reference].major_angle
+        projection = np.array(
+            [
+                orbit.ru_e * np.cos(theta) + orbit.rv_e * np.sin(theta)
+                for orbit in shape.orbits
+            ]
+        )
+        sign = np.sign(np.real(projection * np.conj(projection[reference])))
+        sign[sign == 0] = 1.0
+
+        lobes = []
+        current = []
+        current_sign = None
+        for node in range(len(amplitude)):
+            node_sign = (
+                sign[node] if amplitude[node] >= 0.02 * amplitude.max() else None
+            )
+            if (
+                current_sign is not None
+                and node_sign is not None
+                and node_sign != current_sign
+            ):
+                lobes.append(current)
+                current = []
+            current.append(node)
+            if node_sign is not None:
+                current_sign = node_sign
+        lobes.append(current)
+
+        journal_loads = self._journal_bearing_loads()
+        journal_nodes = sorted(journal_loads)
+        left_bearing, right_bearing = journal_nodes[0], journal_nodes[-1]
+        positions = np.asarray(self.nodes_pos)
+
+        antinodes = []
+        for lobe in lobes:
+            antinode = int(lobe[int(np.argmax(amplitude[lobe]))])
+            inboard = left_bearing <= antinode <= right_bearing
+            antinodes.append((antinode, amplitude[antinode], inboard))
+
+        largest = amplitude.max()
+        selected = [
+            (antinode, inboard)
+            for antinode, amp, inboard in antinodes
+            if (inboard and amp >= 0.1 * largest)
+            or (not inboard and (antinode == reference or amp >= 0.5 * largest))
+        ]
+        n_inboard = sum(1 for _, inboard in selected if inboard)
+
+        maximum_continuous_speed_rpm = Q_(maximum_continuous_speed, "rad/s").to("RPM").m
+        nodes, magnitudes, phases, loads = [], [], [], []
+        for antinode, inboard in selected:
+            if inboard and n_inboard == 1:
+                load = sum(journal_loads.values())
+            elif inboard:
+                nearest = min(
+                    journal_nodes, key=lambda n: abs(positions[n] - positions[antinode])
+                )
+                load = journal_loads[nearest]
+            elif antinode < left_bearing:
+                load = self._overhung_mass(left_bearing, "left")
+            else:
+                load = self._overhung_mass(right_bearing, "right")
+
+            if maximum_continuous_speed_rpm < 25000:
+                residual_unbalance = 6350 * load / maximum_continuous_speed_rpm
+            else:
+                residual_unbalance = load / 3.937
+
+            nodes.append(antinode)
+            magnitudes.append(Q_(2 * residual_unbalance, "g*mm").to("kg*m").m)
+            phases.append(0.0 if sign[antinode] == sign[reference] else float(np.pi))
+            loads.append(load)
+
+        return {
+            "node": nodes,
+            "unbalance_magnitude": magnitudes,
+            "unbalance_phase": phases,
+            "static_load": loads,
+            "mode_index": mode_index,
+            "mode_frequency": float(modal.wd[mode_index]),
+        }
 
     @check_units
     def run_clearance_analysis(
         self,
-        speed,
-        node,
-        unbalance_magnitude,
-        unbalance_phase,
-        frequency=None,
-        modes=None,
+        speed_range,
+        minimum_allowable_speed,
+        maximum_continuous_speed,
+        probes,
+        mode=0,
+        node=None,
+        unbalance_magnitude=None,
+        unbalance_phase=None,
+        scale_factor_cap=None,
+        num_modes=12,
     ):
-        """
-        Perform clearance analysis using unbalance response.
+        r"""Close-clearance check of the unbalance response after API 617.
 
-        This method evaluates the vibration amplitude at bearing locations
-        and compares it with the available radial clearance. The unbalance
-        excitation is the same as in :meth:`run_unbalance_response` (node,
-        magnitude, phase, frequency range, and optional mode subset).
+        Implements API 617 (9th edition) 6.8.2.10 and 6.8.2.11:
 
-        The procedure involves:
-            - Unbalance response calculation at the requested frequencies
-            - Extraction of vibration amplitudes at bearings at the speed of
-              interest (see ``speed`` vs. ``frequency`` below)
-            - Comparison with clearance limits (100% and 75%) after API 617
-              amplitude scaling
+        1. The unbalance response is computed over ``speed_range`` with the
+           unbalance of :meth:`api617_unbalance` for the selected ``mode``
+           (or with the unbalance given explicitly).
+        2. The mechanical test vibration limit is
+           :math:`A_{vl} = \min(25.4, 25.4 \sqrt{12000 / N_{mc}})` µm peak to
+           peak, with :math:`N_{mc}` in rpm.
+        3. :math:`A_{max}` is the largest peak-to-peak amplitude measured by the
+           ``probes`` between the minimum allowable speed and the maximum
+           continuous speed.
+        4. The scale factor :math:`S_{cc} = A_{vl} / A_{max}` is applied to the
+           major-axis peak-to-peak amplitude at every close-clearance location.
+           API 617 limits :math:`S_{cc}` to 6; the limit is applied only when
+           ``scale_factor_cap`` is given.
+        5. The scaled amplitudes are compared with 75 % of the minimum diametral
+           running clearance at each location, at the worst speed of
+           ``speed_range``.
+
+        The close-clearance locations are the bearing and seal elements of the
+        rotor that carry a ``radial_clearance`` (fluid-film bearings, labyrinth
+        and hole-pattern seals, and any ``BearingElement`` or ``SealElement``
+        created with ``radial_clearance=``). The diametral clearance is twice
+        the smallest radial clearance of the element.
 
         Parameters
         ----------
-        speed : float, pint.Quantity
-            Operating speed used for API 617 limits and for picking the
-            frequency row when ``frequency`` contains more than one value.
-            Must be a scalar (or an array with a single value), in rad/s.
-        node : list, int
-            Node(s) where the unbalance is applied (same as
-            :meth:`run_unbalance_response`).
-        unbalance_magnitude : list, float, pint.Quantity
-            Unbalance magnitude in kg·m (same as :meth:`run_unbalance_response`).
-        unbalance_phase : list, float, pint.Quantity
-            Unbalance phase in rad (same as :meth:`run_unbalance_response`).
-        frequency : list, ndarray, pint.Quantity, optional
-            Frequency points for the unbalance response in rad/s. If omitted,
-            defaults to ``[speed]`` so the response is evaluated at the
-            operating speed only.
-        modes : list, optional
-            Modes passed to :meth:`run_unbalance_response` (and then to
-            :meth:`run_forced_response`). Use this to control which modes
-            enter the frequency response calculation.
+        speed_range : array, pint.Quantity
+            Rotor speeds of the unbalance response (rad/s). API 617 asks for the
+            range from zero to the trip speed. The minimum allowable speed and
+            the maximum continuous speed are added to the range if absent.
+        minimum_allowable_speed : float, pint.Quantity
+            Minimum allowable speed :math:`N_{ma}` (rad/s).
+        maximum_continuous_speed : float, pint.Quantity
+            Maximum continuous speed :math:`N_{mc}` (rad/s).
+        probes : list
+            List of :class:`ross.Probe` objects at the location and orientation
+            of the machine vibration probes. :math:`A_{max}` is taken over these
+            probes.
+        mode : int, optional
+            Index of the forward mode used to place the unbalance (0 is the first
+            forward mode). See :meth:`api617_unbalance`. Ignored when ``node`` is
+            given.
+            Default is 0.
+        node : list, int, optional
+            Node(s) where the unbalance is applied, overriding the placement
+            derived from ``mode``. Requires ``unbalance_magnitude`` and
+            ``unbalance_phase``.
+            Default is None.
+        unbalance_magnitude : list, float, pint.Quantity, optional
+            Unbalance magnitude(s) in kg·m, used with ``node``.
+            Default is None.
+        unbalance_phase : list, float, pint.Quantity, optional
+            Unbalance phase(s) in rad, used with ``node``.
+            Default is None.
+        scale_factor_cap : float, optional
+            Upper limit for the scale factor :math:`S_{cc}`. API 617 6.8.2.11
+            uses 6. Default is None, which applies no limit.
+        num_modes : int, optional
+            Number of modes computed to select the mode shape.
+            Default is 12.
 
         Returns
         -------
         results : ross.ClearanceResults
-            Results object containing:
-                - speed_rpm : float
-                - bearing_nodes : list
-                - magnitudes : ndarray
-                    Peak-to-peak vibration amplitude (microns)
-                - clearance : ndarray
-                    Radial clearance (microns)
-                - clearance_75 : ndarray
-                    75% of radial clearance (microns)
+            Results with the probe response, the vibration limit, the scale
+            factor and the scaled response at each close-clearance location.
+            Amplitudes are peak to peak and clearances diametral, in metres.
+            Use ``results.data()`` for a summary table and ``results.plot()``,
+            ``results.plot_response()`` and ``results.plot_probe_response()``
+            for the plots.
 
         Examples
         --------
         >>> import ross as rs
         >>> import numpy as np
+        >>> from ross.units import Q_
         >>> rotor = rs.rotor_example()
-        >>> speed = 600.0
-        >>> result = rotor.run_clearance_analysis(
-        ...     speed=speed,
-        ...     node=3,
-        ...     unbalance_magnitude=0.05,
-        ...     unbalance_phase=0.0,
-        ...     frequency=np.array([speed]),
+        >>> bearings = [
+        ...     rs.BearingElement(n=0, kxx=1e6, cxx=1e3, radial_clearance=Q_(100, "um")),
+        ...     rs.BearingElement(n=6, kxx=1e6, cxx=1e3, radial_clearance=Q_(100, "um")),
+        ... ]
+        >>> rotor = rs.Rotor(rotor.shaft_elements, rotor.disk_elements, bearings)
+        >>> probes = [rs.Probe(0, Q_(45, "deg")), rs.Probe(6, Q_(45, "deg"))]
+        >>> results = rotor.run_clearance_analysis(
+        ...     speed_range=Q_(np.linspace(0, 10000, 101), "RPM"),
+        ...     minimum_allowable_speed=Q_(7000, "RPM"),
+        ...     maximum_continuous_speed=Q_(9000, "RPM"),
+        ...     probes=probes,
         ... )
-        >>> len(result["bearing_nodes"]) == 2
-        True
+        >>> round(results.vibration_limit * 1e6, 1)
+        25.4
+        >>> list(results.clearance_nodes)
+        [0, 6]
         """
-        # Normalize speed to a scalar in rad/s.
-        speed = np.asarray(speed)
-        if speed.ndim == 0:
-            speed = float(speed)
-        elif speed.size == 1:
-            speed = float(speed.reshape(-1)[0])
-        else:
+        speed_range = np.atleast_1d(np.asarray(speed_range, dtype=float))
+        minimum_allowable_speed = float(minimum_allowable_speed)
+        maximum_continuous_speed = float(maximum_continuous_speed)
+        if not 0 <= minimum_allowable_speed <= maximum_continuous_speed:
             raise ValueError(
-                "'speed' must be a scalar (or an array with a single value) for "
-                "run_clearance_analysis."
+                "minimum_allowable_speed must be between 0 and "
+                "maximum_continuous_speed."
+            )
+        probes = [probe for probe in probes if probe.direction == "radial"]
+        if len(probes) == 0:
+            raise ValueError("At least one radial probe is required to evaluate Amax.")
+        speed_range = np.union1d(
+            speed_range, [minimum_allowable_speed, maximum_continuous_speed]
+        )
+
+        locations = [
+            elm
+            for elm in self.bearing_elements
+            if getattr(elm, "radial_clearance", None) is not None
+            and elm.n in self.nodes
+        ]
+        if not locations:
+            raise ValueError(
+                "No close-clearance location found: no bearing or seal element "
+                "of the rotor carries a radial_clearance."
             )
 
-        # Convert speed to rpm
-        speed_rpm = Q_(speed, "rad/s").to("RPM").m
-
-        if frequency is None:
-            frequency = np.asarray([speed], dtype=float)
+        if node is None:
+            unbalance = self.api617_unbalance(
+                mode, maximum_continuous_speed, num_modes=num_modes
+            )
+            node = unbalance["node"]
+            unbalance_magnitude = unbalance["unbalance_magnitude"]
+            unbalance_phase = unbalance["unbalance_phase"]
+            mode_index = unbalance["mode_index"]
+            mode_frequency = unbalance["mode_frequency"]
         else:
-            frequency = np.asarray(frequency, dtype=float)
+            if unbalance_magnitude is None or unbalance_phase is None:
+                raise ValueError(
+                    "unbalance_magnitude and unbalance_phase are required when "
+                    "node is given."
+                )
+            mode = None
+            mode_index = None
+            mode_frequency = None
 
-        # ---  Unbalance response ---
+        node = list(np.atleast_1d(node).astype(int))
+        unbalance_magnitude = list(np.atleast_1d(unbalance_magnitude).astype(float))
+        unbalance_phase = list(np.atleast_1d(unbalance_phase).astype(float))
+
         response = self.run_unbalance_response(
-            node,
-            unbalance_magnitude,
-            unbalance_phase,
-            frequency,
-            modes=modes,
+            node, unbalance_magnitude, unbalance_phase, speed_range
         )
 
-        bearing_probes = [
-            Probe(b.n, Q_(0, "rad"), tag=getattr(b, "tag", None))
-            for b in self.bearing_elements
+        df = response.data_magnitude(probe=probes, amplitude_units="m pkpk")
+        probe_response = df.drop(columns="frequency").to_numpy(dtype=float).T
+        probe_tags = [
+            probe.tag or probe.get_label(i + 1) for i, probe in enumerate(probes)
         ]
 
-        df = response.data_magnitude(
-            probe=bearing_probes,
-            amplitude_units="um pkpk",
+        in_operating_range = (speed_range >= minimum_allowable_speed) & (
+            speed_range <= maximum_continuous_speed
+        )
+        max_probe_amplitude = float(probe_response[:, in_operating_range].max())
+        if not np.isfinite(max_probe_amplitude) or max_probe_amplitude <= 0:
+            raise ValueError("Invalid probe response in the operating speed range.")
+
+        maximum_continuous_speed_rpm = Q_(maximum_continuous_speed, "rad/s").to("RPM").m
+        vibration_limit = (
+            Q_(min(25.4, 25.4 * np.sqrt(12000 / maximum_continuous_speed_rpm)), "um")
+            .to("m")
+            .m
         )
 
-        freq_col = df["frequency"].to_numpy(dtype=float)
-        freq_row = int(np.argmin(np.abs(freq_col - speed)))
-        magnitudes = df.loc[freq_row, df.columns != "frequency"].to_numpy(copy=True)
+        scale_factor = vibration_limit / max_probe_amplitude
+        if scale_factor_cap is not None:
+            scale_factor = min(scale_factor, float(scale_factor_cap))
 
-        # --- STEP 5: API 617 vibration limit (Avl) ---
-        Avl = 25.4 * (12000 / speed_rpm)
-
-        Amax = np.nanmax(magnitudes)
-
-        if not np.isfinite(Amax) or Amax <= 0:
-            raise ValueError("Invalid vibration response.")
-
-        # --- STEP 6: Scale factor (Scc) ---
-        Scc = min(Avl / Amax, 6.0)
-
-        magnitudes_scaled = magnitudes * Scc
-
-        # --- STEP 7: Clearance ---
-        clearance = []
-        clearance_75 = []
-
-        for b in self.bearing_elements:
-            rc = getattr(b, "radial_clearance", None)
-
-            if rc is None:
-                clearance.append(np.nan)
-                clearance_75.append(np.nan)
-                continue
-
-            clr = Q_(rc, "m").to("micron").m
-            clr_val = float(np.nanmax(np.asarray(clr)))
-
-            clearance.append(clr_val)
-            clearance_75.append(0.75 * clr_val)
-
-        return ClearanceResults(
-            speed_rpm=speed_rpm,
-            bearing_nodes=[b.n for b in self.bearing_elements],
-            magnitudes=magnitudes_scaled,
-            clearance=np.array(clearance),
-            clearance_75=np.array(clearance_75),
-        )
-
-
-class CoAxialRotor(Rotor):
-    r"""A rotor object.
-
-    This class will create a system of co-axial rotors with the shaft,
-    disk, bearing and seal elements provided.
-
-    Parameters
-    ----------
-    shafts : list of lists
-        Each list of shaft elements builds a different shaft. The number of
-        lists sets the number of shafts.
-    disk_elements : list
-        List with the disk elements
-    bearing_elements : list
-        List with the bearing elements
-    point_mass_elements: list
-        List with the point mass elements
-    shaft_start_pos : list
-        List indicating the initial node position for each shaft.
-        Default is zero for each shaft created.
-    modal_damping_ratio: list, optional
-        List of modal damping ratio(s) for the first modes
-    default_damping_ratio: float, optional
-        Default modal damping ratio for the remaining modes.
-        Default is zero.
-    alpha : float, optional
-        Mass proportional damping factor.
-        Default is zero.
-    beta : float, optional
-        Stiffness proportional damping factor.
-        Default is zero.
-    tag : str
-        A tag for the rotor
-
-    Returns
-    -------
-    A rotor object.
-
-    Attributes
-    ----------
-    nodes : list
-        List of the model's nodes.
-    nodes_pos : list
-        List with nodal spatial location.
-    CG : float
-        Center of gravity
-
-    Examples
-    --------
-    >>> import ross as rs
-    >>> steel = rs.materials.steel
-    >>> i_d = 0
-    >>> o_d = 0.05
-    >>> n = 10
-    >>> L = [0.25 for _ in range(n)]
-    >>> axial_shaft = [rs.ShaftElement(l, i_d, o_d, material=steel) for l in L]
-    >>> i_d = 0.15
-    >>> o_d = 0.20
-    >>> n = 6
-    >>> L = [0.25 for _ in range(n)]
-    >>> coaxial_shaft = [rs.ShaftElement(l, i_d, o_d, material=steel) for l in L]
-    >>> shaft = [axial_shaft, coaxial_shaft]
-    >>> disk0 = rs.DiskElement.from_geometry(n=1,
-    ...                                     material=steel,
-    ...                                     width=0.07,
-    ...                                     i_d=0.05,
-    ...                                     o_d=0.28)
-    >>> disk1 = rs.DiskElement.from_geometry(n=9,
-    ...                                     material=steel,
-    ...                                     width=0.07,
-    ...                                     i_d=0.05,
-    ...                                     o_d=0.28)
-    >>> disk2 = rs.DiskElement.from_geometry(n=13,
-    ...                                      material=steel,
-    ...                                      width=0.07,
-    ...                                      i_d=0.20,
-    ...                                      o_d=0.48)
-    >>> disk3 = rs.DiskElement.from_geometry(n=15,
-    ...                                      material=steel,
-    ...                                      width=0.07,
-    ...                                      i_d=0.20,
-    ...                                      o_d=0.48)
-    >>> disks = [disk0, disk1, disk2, disk3]
-    >>> stfx = 1e6
-    >>> stfy = 0.8e6
-    >>> bearing0 = rs.BearingElement(0, kxx=stfx, kyy=stfy, cxx=0)
-    >>> bearing1 = rs.BearingElement(10, kxx=stfx, kyy=stfy, cxx=0)
-    >>> bearing2 = rs.BearingElement(11, kxx=stfx, kyy=stfy, cxx=0)
-    >>> bearing3 = rs.BearingElement(8, n_link=17, kxx=stfx, kyy=stfy, cxx=0)
-    >>> bearings = [bearing0, bearing1, bearing2, bearing3]
-    >>> rotor = rs.CoAxialRotor(shaft, disks, bearings)
-    """
-
-    def __init__(
-        self,
-        shafts,
-        disk_elements=None,
-        bearing_elements=None,
-        point_mass_elements=None,
-        min_w=None,
-        max_w=None,
-        rated_w=None,
-        modal_damping_ratio=None,
-        default_damping_ratio=0.0,
-        alpha=0.0,
-        beta=0.0,
-        tag=None,
-    ):
-        self.parameters = {"min_w": min_w, "max_w": max_w, "rated_w": rated_w}
-        if tag is None:
-            self.tag = "Rotor 0"
-
-        ####################################################
-        # Config attributes
-        ####################################################
-
-        # operational speeds
-        self.min_w = min_w
-        self.max_w = max_w
-        self.rated_w = rated_w
-
-        ####################################################
-
-        # set n for each shaft element
-        aux_n = 0
-        aux_n_tag = 0
-        for j, shaft in enumerate(shafts):
-            for i, sh in enumerate(shaft):
-                if sh.n is None:
-                    sh.n = i + aux_n
-                if sh.tag is None:
-                    sh.tag = sh.__class__.__name__ + " " + str(i + aux_n_tag)
-            aux_n = shaft[-1].n_r + 1
-            aux_n_tag = aux_n - 1 - j
-
-        # flatten and make a copy for shaft elements to avoid altering
-        # attributes for elements that might be used in different rotors
-        # e.g. altering shaft_element.n
-        shafts = [copy(sh) for sh in shafts]
-        shaft_elements = list(chain(*shafts))
-
-        if disk_elements is None:
-            disk_elements = []
-        if bearing_elements is None:
-            bearing_elements = []
-        if point_mass_elements is None:
-            point_mass_elements = []
-
-        for i, disk in enumerate(disk_elements):
-            if disk.tag is None:
-                disk.tag = "Disk " + str(i)
-
-        for i, brg in enumerate(bearing_elements):
-            brg.n_l = brg.n
-            brg.n_r = brg.n
-            if brg.__class__.__name__ == "BearingElement" and brg.tag is None:
-                brg.tag = "Bearing " + str(i)
-            if brg.__class__.__name__ == "SealElement" and brg.tag is None:
-                brg.tag = "Seal " + str(i)
-
-        for i, p_mass in enumerate(point_mass_elements):
-            if p_mass.tag is None:
-                p_mass.tag = "Point Mass " + str(i)
-
-        self.shafts = shafts
-        self.shaft_elements = sorted(shaft_elements, key=lambda el: el.n)
-        self.bearing_elements = sorted(bearing_elements, key=lambda el: el.n)
-        self.disk_elements = disk_elements
-        self.point_mass_elements = point_mass_elements
-        self.elements = list(
-            chain(
-                *[
-                    self.shaft_elements,
-                    self.disk_elements,
-                    self.bearing_elements,
-                    self.point_mass_elements,
+        number_dof = self.number_dof
+        clearance_response = []
+        diametral_clearance = []
+        for elm in locations:
+            dof = number_dof * elm.n
+            major_axis = np.array(
+                [
+                    Orbit(
+                        node=elm.n,
+                        node_pos=self.nodes_pos[elm.n],
+                        ru_e=response.forced_resp[dof, i],
+                        rv_e=response.forced_resp[dof + 1, i],
+                    ).major_axis
+                    for i in range(len(speed_range))
                 ]
             )
-        )
-        self.number_dof = self._check_number_dof()
-
-        ####################################################
-        # Rotor summary
-        ####################################################
-        columns = [
-            "type",
-            "n",
-            "n_link",
-            "L",
-            "node_pos",
-            "node_pos_r",
-            "idl",
-            "odl",
-            "idr",
-            "odr",
-            "i_d",
-            "o_d",
-            "beam_cg",
-            "axial_cg_pos",
-            "y_pos",
-            "material",
-            "rho",
-            "volume",
-            "m",
-            "tag",
-        ]
-
-        df_shaft = pd.DataFrame([el.summary() for el in self.shaft_elements])
-        df_disks = pd.DataFrame([el.summary() for el in self.disk_elements])
-        df_bearings = pd.DataFrame(
-            [
-                el.summary()
-                for el in self.bearing_elements
-                if not isinstance(el, SealElement)
-            ]
-        )
-        df_seals = pd.DataFrame(
-            [
-                el.summary()
-                for el in self.bearing_elements
-                if isinstance(el, SealElement)
-            ]
-        )
-        df_point_mass = pd.DataFrame([el.summary() for el in self.point_mass_elements])
-
-        nodes_pos_l = np.zeros(len(df_shaft.n_l))
-        nodes_pos_r = np.zeros(len(df_shaft.n_l))
-        axial_cg_pos = np.zeros(len(df_shaft.n_l))
-        shaft_number = np.zeros(len(df_shaft.n_l))
-
-        i = 0
-        for j, shaft in enumerate(self.shafts):
-            for k, sh in enumerate(shaft):
-                shaft_number[k + i] = j
-                if k == 0:
-                    nodes_pos_r[k + i] = df_shaft.loc[k + i, "L"]
-                    axial_cg_pos[k + i] = sh.beam_cg + nodes_pos_l[k + i]
-                    sh.axial_cg_pos = axial_cg_pos[k + i]
-                if (
-                    k > 0
-                    and df_shaft.loc[k + i, "n_l"] == df_shaft.loc[k + i - 1, "n_l"]
-                ):
-                    nodes_pos_l[k + i] = nodes_pos_l[k + i - 1]
-                    nodes_pos_r[k + i] = nodes_pos_r[k + i - 1]
-                else:
-                    nodes_pos_l[k + i] = nodes_pos_r[k + i - 1]
-                    nodes_pos_r[k + i] = nodes_pos_l[k + i] + df_shaft.loc[k + i, "L"]
-
-                if sh.n in df_bearings["n_link"].values:
-                    idx = df_bearings.loc[df_bearings.n_link == sh.n, "n"].values[0]
-                    nodes_pos_l[i : sh.n] += nodes_pos_l[idx] - nodes_pos_l[k + i]
-                    nodes_pos_r[i : sh.n] += nodes_pos_r[idx] - nodes_pos_r[k + i]
-                    axial_cg_pos[i : sh.n] += nodes_pos_r[idx] - nodes_pos_r[k + i]
-                elif sh.n_r in df_bearings["n_link"].values:
-                    idx = df_bearings.loc[df_bearings.n_link == sh.n_r, "n"].values[0]
-                    nodes_pos_l[i : sh.n_r] += nodes_pos_l[idx - 1] - nodes_pos_l[k + i]
-                    nodes_pos_r[i : sh.n_r] += nodes_pos_r[idx - 1] - nodes_pos_r[k + i]
-                    axial_cg_pos[i : sh.n_r] += (
-                        nodes_pos_r[idx - 1] - nodes_pos_r[k + i]
-                    )
-
-                axial_cg_pos[k + i] = sh.beam_cg + nodes_pos_l[k + i]
-                sh.axial_cg_pos = axial_cg_pos[k + i]
-            i += k + 1
-
-        df_shaft["shaft_number"] = shaft_number
-        df_shaft["nodes_pos_l"] = nodes_pos_l
-        df_shaft["nodes_pos_r"] = nodes_pos_r
-        df_shaft["axial_cg_pos"] = axial_cg_pos
-
-        df = pd.concat(
-            [df_shaft, df_disks, df_bearings, df_point_mass, df_seals], sort=True
-        )
-        df = df.sort_values(by="n_l")
-        df = df.reset_index(drop=True)
-
-        # check consistence for disks and bearings location
-        if len(df_point_mass) > 0:
-            max_loc_point_mass = df_point_mass.n.max()
-        else:
-            max_loc_point_mass = 0
-        max_location = max(df_shaft.n_r.max(), max_loc_point_mass)
-        if df.n_l.max() > max_location:
-            raise ValueError("Trying to set disk or bearing outside shaft")
-
-        # nodes axial position and diameter
-        nodes_pos = list(df_shaft.groupby("n_l")["nodes_pos_l"].max())
-        nodes_i_d = list(df_shaft.groupby("n_l")["i_d"].min())
-        nodes_o_d = list(df_shaft.groupby("n_l")["o_d"].max())
-
-        for i, shaft in enumerate(self.shafts):
-            pos = shaft[-1].n_r
-            if i < len(self.shafts) - 1:
-                nodes_pos.insert(pos, df_shaft["nodes_pos_r"].iloc[pos - 1])
-                nodes_i_d.insert(pos, df_shaft["i_d"].iloc[pos - 1])
-                nodes_o_d.insert(pos, df_shaft["o_d"].iloc[pos - 1])
-            else:
-                nodes_pos.append(df_shaft["nodes_pos_r"].iloc[-1])
-                nodes_i_d.append(df_shaft["i_d"].iloc[-1])
-                nodes_o_d.append(df_shaft["o_d"].iloc[-1])
-
-        self.nodes_pos = nodes_pos
-        self.nodes_i_d = nodes_i_d
-        self.nodes_o_d = nodes_o_d
-
-        shaft_elements_length = list(df_shaft.groupby("n_l")["L"].min())
-        self.shaft_elements_length = shaft_elements_length
-
-        self.nodes = list(range(len(self.nodes_pos)))
-        self.L = nodes_pos[-1]
-        self.center_line_pos = [0] * len(self.nodes)
-
-        # rotor mass can also be calculated with self.M()[::4, ::4].sum()
-        self.m_disks = np.sum([disk.m for disk in self.disk_elements])
-        self.m_shaft = np.sum([sh_el.m for sh_el in self.shaft_elements])
-        self.m = self.m_disks + self.m_shaft
-
-        # rotor center of mass and total inertia
-        CG_sh = np.sum(
-            [(sh.m * sh.axial_cg_pos) / self.m for sh in self.shaft_elements]
-        )
-        CG_dsk = np.sum(
-            [disk.m * nodes_pos[disk.n] / self.m for disk in self.disk_elements]
-        )
-        self.CG = CG_sh + CG_dsk
-
-        Ip_sh = np.sum([sh.Im for sh in self.shaft_elements])
-        Ip_dsk = np.sum([disk.Ip for disk in self.disk_elements])
-        self.Ip = Ip_sh + Ip_dsk
-
-        # number of dofs
-        half_ndof = self.number_dof / 2
-        self.ndof = int(
-            self.number_dof * (max([el.n for el in shaft_elements]) + 2)
-            + half_ndof * len([el for el in point_mass_elements])
-        )
-
-        elm_no_shaft_id = {
-            elm
-            for elm in self.elements
-            if pd.isna(df.loc[df.tag == elm.tag, "shaft_number"]).all()
-        }
-        for elm in cycle(self.elements):
-            if elm_no_shaft_id:
-                if elm in elm_no_shaft_id:
-                    shnum_l = df.loc[
-                        (df.n_l == elm.n) & (df.tag != elm.tag), "shaft_number"
-                    ]
-                    shnum_r = df.loc[
-                        (df.n_r == elm.n) & (df.tag != elm.tag), "shaft_number"
-                    ]
-                    if len(shnum_l) == 0 and len(shnum_r) == 0:
-                        shnum_l = df.loc[
-                            (df.n_link == elm.n) & (df.tag != elm.tag), "shaft_number"
-                        ]
-                        shnum_r = shnum_l
-                    if len(shnum_l):
-                        df.loc[df.tag == elm.tag, "shaft_number"] = shnum_l.values[0]
-                        elm_no_shaft_id.discard(elm)
-                    elif len(shnum_r):
-                        df.loc[df.tag == elm.tag, "shaft_number"] = shnum_r.values[0]
-                        elm_no_shaft_id.discard(elm)
-            else:
-                break
-
-        df_disks["shaft_number"] = df.loc[
-            (df.type == "DiskElement"), "shaft_number"
-        ].values
-        df_bearings["shaft_number"] = df.loc[
-            (df.type == "BearingElement"), "shaft_number"
-        ].values
-        df_seals["shaft_number"] = df.loc[
-            (df.type == "SealElement"), "shaft_number"
-        ].values
-        df_point_mass["shaft_number"] = df.loc[
-            (df.type == "PointMass"), "shaft_number"
-        ].values
-
-        self.df_disks = df_disks
-        self.df_bearings = df_bearings
-        self.df_shaft = df_shaft
-        self.df_point_mass = df_point_mass
-        self.df_seals = df_seals
-
-        if "n_link" in df.columns and df_point_mass.index.size > 0:
-            aux_link = list(df["n_link"].dropna().unique().astype(int))
-            aux_node = list(df_point_mass["n"].dropna().unique().astype(int))
-            self.link_nodes = list(set(aux_link) & set(aux_node))
-        else:
-            self.link_nodes = []
-
-        # global indexes for dofs
-        n_last = self.shaft_elements[-1].n
-        for elm in self.elements:
-            dof_mapping = elm.dof_mapping()
-            global_dof_mapping = {}
-            for k, v in dof_mapping.items():
-                dof_letter, dof_number = k.split("_")
-                global_dof_mapping[dof_letter + "_" + str(int(dof_number) + elm.n)] = (
-                    int(v)
-                )
-
-            if elm.n <= n_last + 1:
-                for k, v in global_dof_mapping.items():
-                    global_dof_mapping[k] = int(self.number_dof * elm.n + v)
-            else:
-                for k, v in global_dof_mapping.items():
-                    global_dof_mapping[k] = int(
-                        half_ndof * n_last + half_ndof * elm.n + self.number_dof + v
-                    )
-
-            if hasattr(elm, "n_link") and elm.n_link is not None:
-                if elm.n_link <= n_last + 1:
-                    global_dof_mapping[f"x_{elm.n_link}"] = int(
-                        self.number_dof * elm.n_link
-                    )
-                    global_dof_mapping[f"y_{elm.n_link}"] = int(
-                        self.number_dof * elm.n_link + 1
-                    )
-                    global_dof_mapping[f"z_{elm.n_link}"] = int(
-                        self.number_dof * elm.n_link + 2
-                    )
-                else:
-                    global_dof_mapping[f"x_{elm.n_link}"] = int(
-                        half_ndof * n_last + half_ndof * elm.n_link + self.number_dof
-                    )
-                    global_dof_mapping[f"y_{elm.n_link}"] = int(
-                        half_ndof * n_last
-                        + half_ndof * elm.n_link
-                        + self.number_dof
-                        + 1
-                    )
-                    global_dof_mapping[f"z_{elm.n_link}"] = int(
-                        half_ndof * n_last
-                        + half_ndof * elm.n_link
-                        + self.number_dof
-                        + 2
-                    )
-
-            elm.dof_global_index = global_dof_mapping
-            df.at[df.loc[df.tag == elm.tag].index[0], "dof_global_index"] = (
-                elm.dof_global_index
+            clearance_response.append(2 * scale_factor * major_axis)
+            diametral_clearance.append(
+                2 * float(np.min(np.atleast_1d(elm.radial_clearance)))
             )
 
-        # define positions for disks
-        for disk in disk_elements:
-            z_pos = nodes_pos[disk.n]
-            y_pos = nodes_o_d[disk.n]
-            df.loc[df.tag == disk.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == disk.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == disk.tag, "y_pos"] = y_pos
+        return ClearanceResults(
+            speed_range=speed_range,
+            minimum_allowable_speed=minimum_allowable_speed,
+            maximum_continuous_speed=maximum_continuous_speed,
+            unbalance_node=node,
+            unbalance_magnitude=unbalance_magnitude,
+            unbalance_phase=unbalance_phase,
+            probe_tags=probe_tags,
+            probe_nodes=[probe.node for probe in probes],
+            probe_angles=[probe.angle for probe in probes],
+            probe_response=probe_response,
+            vibration_limit=vibration_limit,
+            max_probe_amplitude=max_probe_amplitude,
+            scale_factor=scale_factor,
+            clearance_tags=[str(elm.tag) for elm in locations],
+            clearance_nodes=[elm.n for elm in locations],
+            clearance_positions=[self.nodes_pos[elm.n] for elm in locations],
+            diametral_clearance=diametral_clearance,
+            clearance_response=np.array(clearance_response),
+            scale_factor_cap=scale_factor_cap,
+            mode=mode,
+            mode_index=mode_index,
+            mode_frequency=mode_frequency,
+        )
 
-        # define positions for bearings
-        # check if there are bearings without location
-        bearings_no_zloc = {
-            b
-            for b in bearing_elements
-            if pd.isna(df.loc[df.tag == b.tag, "nodes_pos_l"]).all()
-        }
+    @check_units
+    def run_amb_non_collocation(
+        self,
+        magnetic_bearing,
+        speed=0.0,
+        modes=None,
+        sensor_nodes=None,
+        direction="x",
+        residue_tolerance=0.05,
+    ):
+        """Run a modal sensor-actuator non-collocation analysis.
 
-        # cycle while there are bearings without a z location
-        for b in cycle(self.bearing_elements):
-            if bearings_no_zloc:
-                if b in bearings_no_zloc:
-                    # first check if b.n is on list, if not, check for n_link
-                    node_l = df.loc[(df.n_l == b.n) & (df.tag != b.tag), "nodes_pos_l"]
-                    node_r = df.loc[(df.n_r == b.n) & (df.tag != b.tag), "nodes_pos_r"]
-                    if len(node_l) == 0 and len(node_r) == 0:
-                        node_l = df.loc[
-                            (df.n_link == b.n) & (df.tag != b.tag), "nodes_pos_l"
-                        ]
-                        node_r = node_l
-                    if len(node_l):
-                        df.loc[df.tag == b.tag, "nodes_pos_l"] = node_l.values[0]
-                        df.loc[df.tag == b.tag, "nodes_pos_r"] = node_l.values[0]
-                        bearings_no_zloc.discard(b)
-                    elif len(node_r):
-                        df.loc[df.tag == b.tag, "nodes_pos_l"] = node_r.values[0]
-                        df.loc[df.tag == b.tag, "nodes_pos_r"] = node_r.values[0]
-                        bearings_no_zloc.discard(b)
-            else:
-                break
+        Parameters
+        ----------
+        magnetic_bearing : MagneticBearingElement
+            Magnetic bearing whose actuator node is used as the reference.
+        speed : float, optional
+            Rotor speed in rad/s. Currently, only zero speed is supported.
+        modes : array_like of int, optional
+            Zero-based modal indices requested for the analysis.
+        sensor_nodes : array_like of int, optional
+            Candidate sensor nodes. By default, all rotor nodes are used.
+        direction : {"x", "y"} or float, optional
+            Direction used to project the lateral mode shapes. Numeric
+            values are interpreted as angles in radians.
+        residue_tolerance : float, optional
+            Normalized residue tolerance used to identify regions near
+            modal nodes.
 
-        dfb = df[df.type == "BearingElement"]
-        z_positions = [pos for pos in dfb["nodes_pos_l"]]
-        z_positions = list(dict.fromkeys(z_positions))
-        mean_od = np.mean(nodes_o_d)
-        for z_pos in dfb["nodes_pos_l"]:
-            dfb_z_pos = dfb[dfb.nodes_pos_l == z_pos]
-            dfb_z_pos = dfb_z_pos.sort_values(by="n_l")
-            for n, t, nlink in zip(dfb_z_pos.n, dfb_z_pos.tag, dfb_z_pos.n_link):
-                if n in self.nodes:
-                    if z_pos == df_shaft["nodes_pos_l"].iloc[0]:
-                        y_pos = (np.max(df_shaft["odl"][df_shaft.n_l == n].values)) / 2
-                    elif z_pos == df_shaft["nodes_pos_r"].iloc[-1]:
-                        y_pos = (np.max(df_shaft["odr"][df_shaft.n_r == n].values)) / 2
-                    else:
-                        if not len(df_shaft["odl"][df_shaft._n == n].values):
-                            y_pos = (
-                                np.max(df_shaft["odr"][df_shaft._n == n - 1].values)
-                            ) / 2
-                        elif not len(df_shaft["odr"][df_shaft._n == n - 1].values):
-                            y_pos = (
-                                np.max(df_shaft["odl"][df_shaft._n == n].values)
-                            ) / 2
-                        else:
-                            y_pos = (
-                                np.max(
-                                    [
-                                        np.max(
-                                            df_shaft["odl"][df_shaft._n == n].values
-                                        ),
-                                        np.max(
-                                            df_shaft["odr"][df_shaft._n == n - 1].values
-                                        ),
-                                    ]
-                                )
-                                / 2
-                            )
-                else:
-                    y_pos += 2 * mean_od * df["scale_factor"][df.tag == t].values[0]
+        Returns
+        -------
+        AmbNonCollocationResults
+            Modal non-collocation analysis results.
+        """
 
-                if nlink in self.nodes:
-                    if z_pos == df_shaft["nodes_pos_l"].iloc[0]:
-                        y_pos_sup = (
-                            np.min(df_shaft["idl"][df_shaft.n_l == nlink].values)
-                        ) / 2
-                    elif z_pos == df_shaft["nodes_pos_r"].iloc[-1]:
-                        y_pos_sup = (
-                            np.min(df_shaft["idr"][df_shaft.n_r == nlink].values)
-                        ) / 2
-                    else:
-                        if not len(df_shaft["idl"][df_shaft._n == nlink].values):
-                            y_pos_sup = (
-                                np.min(df_shaft["idr"][df_shaft._n == nlink - 1].values)
-                            ) / 2
-                        elif not len(df_shaft["idr"][df_shaft._n == nlink - 1].values):
-                            y_pos_sup = (
-                                np.min(df_shaft["idl"][df_shaft._n == nlink].values)
-                            ) / 2
-                        else:
-                            y_pos_sup = (
-                                np.min(
-                                    [
-                                        np.min(
-                                            df_shaft["idl"][df_shaft._n == nlink].values
-                                        ),
-                                        np.min(
-                                            df_shaft["idr"][
-                                                df_shaft._n == nlink - 1
-                                            ].values
-                                        ),
-                                    ]
-                                )
-                                / 2
-                            )
-                else:
-                    y_pos_sup = (
-                        y_pos + 2 * mean_od * df["scale_factor"][df.tag == t].values[0]
-                    )
-
-                df.loc[df.tag == t, "y_pos"] = y_pos
-                df.loc[df.tag == t, "y_pos_sup"] = y_pos_sup
-
-        # define position for point mass elements
-        dfb = df[df.type == "BearingElement"]
-        for p in point_mass_elements:
-            z_pos = dfb[dfb.n_l == p.n]["nodes_pos_l"].values[0]
-            y_pos = dfb[dfb.n_l == p.n]["y_pos"].values[0]
-            df.loc[df.tag == p.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == p.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == p.tag, "y_pos"] = y_pos
-
-        self.df = df
-
-        # Base matrices:
-        self._build_base_matrices(
-            modal_damping_ratio, default_damping_ratio, alpha, beta
+        return _run_amb_non_collocation(
+            rotor=self,
+            magnetic_bearing=magnetic_bearing,
+            speed=speed,
+            modes=modes,
+            sensor_nodes=sensor_nodes,
+            direction=direction,
+            residue_tolerance=residue_tolerance,
         )
 
 
@@ -6156,16 +7250,12 @@ def compressor_example():
 
     This function returns an instance of a rotor with
     91 shaft elements, 7 disks and 2 simple bearings and 12 seals.
+    The model is representative of a six-stage centrifugal compressor; it is
+    not the model of a specific machine.
 
     Returns
     -------
     An instance of a rotor object.
-
-    References
-    ----------
-    Timbó, R., Ritto, T. G. (2019). Impact of damper seal coefficients uncertainties
-    in rotor dynamics. Journal of the Brazilian Society of Mechanical Sciences and
-    Engineering, 41(4),165. doi: 10.1007/s40430-019-1652-8
 
     Examples
     --------
@@ -6177,77 +7267,11 @@ def compressor_example():
     >>> len(rotor.bearing_elements)
     14
     """
-    compressor_dir = Path(__file__).parent / "tests/data/compressor_example.toml"
+    from ross.utils import load_data
 
-    return Rotor.load(compressor_dir)
+    compressor_file = Path(__file__).parent / "data/compressor_example.toml"
 
-
-def coaxrotor_example():
-    """Create a coaxial rotor as example.
-
-    This function returns an instance of a coaxial rotor with
-    2 shafts, 4 disk and 4 bearings.
-
-    Returns
-    -------
-    An instance of a rotor object.
-
-    Examples
-    --------
-    >>> rotor = coaxrotor_example()
-    >>> modal = rotor.run_modal(speed=0)
-    >>> np.round(modal.wd[:4])
-    array([39., 39., 99., 99.])
-    """
-    i_d = 0
-    o_d = 0.05
-    n = 10
-    L = [0.25 for _ in range(n)]
-
-    axial_shaft = [ShaftElement(l, i_d, o_d, material=steel) for l in L]
-
-    i_d = 0.25
-    o_d = 0.30
-    n = 6
-    L = [0.25 for _ in range(n)]
-
-    coaxial_shaft = [ShaftElement(l, i_d, o_d, material=steel) for l in L]
-
-    disk0 = DiskElement.from_geometry(
-        n=1, material=steel, width=0.07, i_d=0.05, o_d=0.28, scale_factor=0.8
-    )
-    disk1 = DiskElement.from_geometry(
-        n=9, material=steel, width=0.07, i_d=0.05, o_d=0.28, scale_factor=0.8
-    )
-    disk2 = DiskElement.from_geometry(
-        n=13, material=steel, width=0.07, i_d=0.20, o_d=0.48, scale_factor=0.8
-    )
-    disk3 = DiskElement.from_geometry(
-        n=15, material=steel, width=0.07, i_d=0.20, o_d=0.48, scale_factor=0.8
-    )
-
-    shaft = [axial_shaft, coaxial_shaft]
-    disks = [disk0, disk1, disk2, disk3]
-
-    stfx = 1e6
-    stfy = 1e6
-    bearing0 = BearingElement(0, n_link=18, kxx=stfx, kyy=stfy, cxx=0, scale_factor=0.4)
-    bearing1 = BearingElement(
-        10, n_link=19, kxx=stfx, kyy=stfy, cxx=0, scale_factor=0.4
-    )
-    bearing2 = BearingElement(11, kxx=stfx, kyy=stfy, cxx=0, scale_factor=0.4)
-    bearing3 = BearingElement(8, n_link=17, kxx=stfx, kyy=stfy, cxx=0, scale_factor=0.4)
-
-    base0 = BearingElement(18, kxx=1e8, kyy=1e8, cxx=0, scale_factor=0.4)
-    base1 = BearingElement(19, kxx=1e8, kyy=1e8, cxx=0, scale_factor=0.4)
-
-    pointmass0 = PointMass(n=18, m=20)
-    pointmass1 = PointMass(n=19, m=20)
-
-    bearings = [bearing0, bearing1, bearing2, bearing3, base0, base1]
-    pointmasses = [pointmass0, pointmass1]
-
-    return CoAxialRotor(shaft, disks, bearings, pointmasses)
+    return Rotor._from_data(load_data(compressor_file))
 
 
 def rotor_example_6dof():

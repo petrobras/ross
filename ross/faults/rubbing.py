@@ -214,8 +214,10 @@ class Rubbing(ABC):
 
         self.forces = np.zeros((rotor.ndof, len(t)))
 
+        shaft_speed = rotor.to_shaft_rotation(speed, self.shaft_elem.n)
+
         force_rubbing = lambda step, **state: self._get_force_over_time(
-            step, state.get("disp_resp"), state.get("velc_resp"), speed[step]
+            step, state.get("disp_resp"), state.get("velc_resp"), shaft_speed[step]
         )
 
         results = rotor.run_time_response(
@@ -247,7 +249,7 @@ def rubbing_example():
     >>> from ross.faults.rubbing import rubbing_example
     >>> from ross.probe import Probe
     >>> results = rubbing_example()
-    Running direct method
+    Running direct method...
     >>> probe1 = Probe(14, 0)
     >>> probe2 = Probe(22, 0)
     >>> fig = results.plot_1d([probe1, probe2])

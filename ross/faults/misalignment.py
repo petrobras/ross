@@ -268,6 +268,8 @@ class MisalignmentFlex(ABC):
             node, unb_magnitude, unb_phase, speed, t, return_all=True
         )
 
+        ang_pos = rotor.to_shaft_rotation(ang_pos, self.shaft_elem.n)
+
         self.forces = self.compute_reaction_force(ang_pos)
 
         F += self.forces
@@ -510,6 +512,7 @@ class MisalignmentRigid(ABC):
         F, ang_pos, speed, _ = rotor.unbalance_force_over_time(
             node, unb_magnitude, unb_phase, speed, t, return_all=True
         )
+        ang_pos = rotor.to_shaft_rotation(ang_pos, self.shaft_elem.n)
 
         self.forces = np.zeros((rotor.ndof, len(t)))
 
@@ -601,7 +604,7 @@ def misalignment_rigid_example():
     >>> from ross.faults.misalignment import misalignment_rigid_example
     >>> from ross.probe import Probe
     >>> results = misalignment_rigid_example()
-    Running direct method
+    Running direct method...
     >>> probe1 = Probe(14, 0)
     >>> probe2 = Probe(22, 0)
     >>> fig = results.plot_1d([probe1, probe2])

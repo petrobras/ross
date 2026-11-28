@@ -11,6 +11,7 @@ from prettytable import PrettyTable
 from numpy.polynomial import Polynomial
 from plotly import graph_objects as go
 from scipy import interpolate as interpolate
+from scipy.optimize import brentq
 
 from ross.bearings.magnetic.amb_controllers import laplace_variable
 from ross.element import Element
@@ -25,6 +26,8 @@ from ross.utils import (
 )
 
 __all__ = [
+    "MIN_RECOMMENDED_AXIS_POINTS",
+    "BearingCoefficient",
     "BearingElement",
     "SealElement",
     "BallBearingElement",
@@ -34,11 +37,268 @@ __all__ = [
 ]
 
 
+MIN_RECOMMENDED_AXIS_POINTS = 5
+INTERPOLATION_METHODS = ("pchip", "linear")
+
+
+class _AxisInterpolator:
+    """Interpolate a table along its first axis with linear end extrapolation.
+
+    Parameters
+    ----------
+    axis : array
+        Strictly increasing tabulation points, shape ``(n,)``.
+    values : array
+        Table values, shape ``(n, ...)``.
+    interpolation : str
+        ``"pchip"`` (shape-preserving piecewise cubic Hermite, falling back to
+        linear with two points) or ``"linear"``.
+    """
+
+    def __init__(self, axis, values, interpolation):
+        self.axis = np.asarray(axis, dtype=np.float64)
+        self.values = np.asarray(values, dtype=np.float64)
+        self.lower, self.upper = self.axis[0], self.axis[-1]
+
+        if len(self.axis) == 1:
+            self._interpolated = None
+            self._slopes = None
+        elif len(self.axis) == 2 or interpolation == "linear":
+            self._interpolated = interpolate.interp1d(
+                self.axis, self.values, axis=0, kind="linear", fill_value="extrapolate"
+            )
+            self._slopes = None
+        else:
+            self._interpolated = interpolate.PchipInterpolator(
+                self.axis, self.values, axis=0, extrapolate=True
+            )
+            derivative = self._interpolated.derivative()
+            self._slopes = (derivative(self.lower), derivative(self.upper))
+
+    def __call__(self, x):
+        x = np.asarray(x, dtype=np.float64)
+        if self._interpolated is None:
+            return np.broadcast_to(
+                self.values[0], x.shape + self.values.shape[1:]
+            ).copy()
+        if self._slopes is None:
+            return self._interpolated(x)
+
+        clipped = np.clip(x, self.lower, self.upper)
+        result = self._interpolated(clipped)
+        trailing = (None,) * (self.values.ndim - 1)
+        offset = (x - clipped)[(...,) + trailing]
+        below = (x < self.lower)[(...,) + trailing]
+        slope = np.where(below, self._slopes[0], self._slopes[1])
+        return result + offset * slope
+
+
+class BearingCoefficient:
+    """One interpolated bearing coefficient with its tabulation axes.
+
+    Wraps a single dynamic coefficient (e.g. kxx) together with the axes it
+    is tabulated on. The kind of table is defined by the axes given at
+    construction:
+
+    - no axis: constant coefficient;
+    - ``speed``: 1-D table over the rotor speed axis (base flow);
+    - ``frequency``: 1-D table over the excitation (whirl) frequency axis;
+    - both axes: 2-D table with shape ``(len(speed), len(frequency))``.
+
+    Evaluating the object follows the axes it carries: a 1-D speed table is
+    interpolated at the rotor speed and is constant with respect to the whirl
+    frequency, a 1-D frequency table is interpolated at the whirl frequency
+    and is constant with respect to the speed, and a 2-D table is
+    interpolated on both axes (along the speed axis first, then along the
+    frequency axis). When a single value is given, the synchronous diagonal
+    (``speed == frequency``) is evaluated, which preserves the behavior of
+    the single-axis interpolators used before the two axes were decoupled.
+
+    Tables are interpolated with a shape-preserving piecewise cubic Hermite
+    polynomial (PCHIP) on each axis, which passes through the tabulated
+    values and does not overshoot between them; two points give linear
+    interpolation. Outside the tabulated range the coefficient is
+    extrapolated linearly from the end slope. Coefficient tables of bearings
+    and seals are smooth and mostly monotonic, so at least
+    ``MIN_RECOMMENDED_AXIS_POINTS`` points per axis, spanning the analysis
+    range, give reliable interpolation.
+
+    Parameters
+    ----------
+    coefficient : float, array
+        Coefficient table. A scalar is broadcast to the axes shape; 1-D and
+        2-D arrays must match the axes lengths.
+    speed : array, optional
+        Rotor speed axis (rad/s).
+        Default is None.
+    frequency : array, optional
+        Excitation (whirl) frequency axis (rad/s).
+        Default is None.
+    interpolation : str, optional
+        ``"pchip"`` (default) or ``"linear"`` interpolation along each axis.
+
+    Attributes
+    ----------
+    kind : str
+        ``"constant"``, ``"speed"``, ``"frequency"`` or ``"grid"``.
+    values : list
+        The coefficient table as a (nested) list of floats.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> coefficient = BearingCoefficient(
+    ...     [[1e6, 2e6], [3e6, 4e6]], speed=[100.0, 200.0], frequency=[50.0, 150.0]
+    ... )
+    >>> float(coefficient(frequency=100.0, speed=100.0))
+    1500000.0
+    >>> float(coefficient(150.0))
+    3000000.0
+    """
+
+    def __init__(self, coefficient, speed=None, frequency=None, interpolation="pchip"):
+        self.speed = speed
+        self.frequency = frequency
+        if interpolation not in INTERPOLATION_METHODS:
+            raise ValueError(
+                f"interpolation must be one of {INTERPOLATION_METHODS}, "
+                f"not {interpolation!r}"
+            )
+        self.interpolation = interpolation
+
+        dimension_error = ValueError(
+            "Arguments (coefficients, speed and frequency) must have the same dimension"
+        )
+
+        if isinstance(coefficient, (int, float)):
+            if speed is not None and frequency is not None:
+                coefficient = np.full((len(speed), len(frequency)), float(coefficient))
+            elif speed is not None:
+                coefficient = np.full(len(speed), float(coefficient))
+            elif frequency is not None:
+                coefficient = np.full(len(frequency), float(coefficient))
+            else:
+                coefficient = np.array([float(coefficient)])
+
+        try:
+            coefficient = np.asarray(coefficient, dtype=np.float64)
+        except (TypeError, ValueError):
+            raise dimension_error
+
+        for name, axis in (("speed", speed), ("frequency", frequency)):
+            if axis is not None and len(axis) > 1 and np.any(np.diff(axis) <= 0):
+                raise ValueError(
+                    f"The {name} axis must be strictly increasing for coefficient tables"
+                )
+
+        if speed is not None and frequency is not None:
+            if coefficient.shape != (len(speed), len(frequency)):
+                raise dimension_error
+            self.kind = "grid"
+            self._interpolated = _AxisInterpolator(speed, coefficient, interpolation)
+        elif speed is not None or frequency is not None:
+            axis = speed if speed is not None else frequency
+            if coefficient.shape != (len(axis),):
+                raise dimension_error
+            self.kind = "speed" if speed is not None else "frequency"
+            self._interpolated = _AxisInterpolator(axis, coefficient, interpolation)
+        else:
+            if coefficient.shape != (1,):
+                raise dimension_error
+            self.kind = "constant"
+            self._interpolated = None
+
+        self.values = coefficient.tolist()
+
+    def __call__(self, frequency=None, speed=None):
+        """Evaluate the coefficient.
+
+        Parameters
+        ----------
+        frequency : float, array, optional
+            Excitation (whirl) frequency (rad/s). Default is ``speed``
+            (synchronous evaluation).
+        speed : float, array, optional
+            Rotor speed (rad/s). Default is ``frequency`` (synchronous
+            evaluation).
+
+        Returns
+        -------
+        value : np.ndarray
+            The interpolated coefficient, with the broadcast shape of the
+            inputs (a 0-d array for scalar inputs).
+
+        Examples
+        --------
+        >>> coefficient = BearingCoefficient([1e6, 2e6], speed=[100.0, 200.0])
+        >>> float(coefficient(150.0))
+        1500000.0
+        >>> float(coefficient(frequency=1000.0, speed=150.0))
+        1500000.0
+        """
+        if frequency is None and speed is None:
+            if self.kind == "constant":
+                return np.asarray(self.values[0])
+            raise TypeError(
+                "A frequency or speed is required to evaluate a tabulated coefficient"
+            )
+        if frequency is None:
+            frequency = speed
+        if speed is None:
+            speed = frequency
+
+        if self.kind == "constant":
+            return np.full(np.shape(frequency), self.values[0])
+        if self.kind == "speed":
+            return self._interpolated(speed)
+        if self.kind == "frequency":
+            return self._interpolated(frequency)
+
+        frequency, speed = np.broadcast_arrays(
+            np.asarray(frequency, dtype=np.float64),
+            np.asarray(speed, dtype=np.float64),
+        )
+        rows = self._interpolated(speed.ravel())
+        result = np.array(
+            [
+                _AxisInterpolator(self.frequency, row, self.interpolation)(f)
+                for row, f in zip(rows, frequency.ravel(), strict=True)
+            ]
+        )
+        return result.reshape(frequency.shape)
+
+    def extrapolates(self, frequency=None, speed=None):
+        """Tell whether evaluating at the given values leaves the table axes.
+
+        Parameters
+        ----------
+        frequency : float, array, optional
+            Excitation (whirl) frequencies (rad/s) to check against the
+            frequency axis.
+        speed : float, array, optional
+            Rotor speeds (rad/s) to check against the speed axis.
+
+        Returns
+        -------
+        bool
+        """
+        for axis, values in ((self.speed, speed), (self.frequency, frequency)):
+            if axis is None or values is None:
+                continue
+            values = np.asarray(values, dtype=np.float64)
+            if np.min(values) < np.min(axis) or np.max(values) > np.max(axis):
+                return True
+        return False
+
+    def __repr__(self):
+        return f"BearingCoefficient(kind={self.kind!r}, values={self.values})"
+
+
 class BearingElement(Element):
     """A bearing element.
 
     This class will create a bearing element.
-    Parameters can be a constant value or speed dependent.
+    Parameters can be a constant value or speed / frequency dependent.
 
     Attributes
     ----------
@@ -49,10 +309,31 @@ class BearingElement(Element):
     _legend_group : str
         Name of the legend entry under which the element is drawn in
         :py:meth:`ross.Rotor.plot_rotor`.
-    For speed dependent parameters, each argument should be passed
-    as an array and the correspondent speed values should also be
-    passed as an array.
-    Values for each parameter will be_interpolated for the speed.
+
+    The coefficient table is declared by the axis arguments:
+
+    - ``speed`` only: a 1-D table over the rotor speed (the base flow), which
+      is what fluid-film bearings and seals produce. The coefficients are
+      interpolated at the rotor speed and are constant with respect to the
+      excitation (whirl) frequency.
+    - ``frequency`` only: a 1-D table over the excitation (whirl) frequency,
+      which is what elements reacting to the vibration frequency produce
+      (e.g. magnetic bearings and squeeze film dampers). The coefficients are
+      interpolated at the whirl frequency and are constant with respect to
+      the rotor speed.
+    - both ``speed`` and ``frequency``: a 2-D table with shape
+      ``(len(speed), len(frequency))`` interpolated on both axes.
+
+    In synchronous analyses (the default of every ``run_*`` method) the speed
+    and the frequency are the same value, so the three kinds of table give the
+    same results as long as they describe the same coefficients.
+
+    Tables are interpolated along each axis with a shape-preserving cubic
+    (PCHIP) that passes through the tabulated values without overshooting,
+    and extrapolated linearly from the end slopes; ``interpolation="linear"``
+    selects piecewise-linear interpolation instead. Give at least
+    ``MIN_RECOMMENDED_AXIS_POINTS`` (5) points per axis spanning the analysis
+    range: analyses interpolating sparser tables issue a warning.
 
     Parameters
     ----------
@@ -101,8 +382,12 @@ class BearingElement(Element):
     mzz : float, array, pint.Quantity, optional
         Direct mass in the z direction (kg).
         Default is 0.
+    speed : array, pint.Quantity, optional
+        Rotor speed axis of the coefficient table (rad/s).
+        Default is None.
     frequency : array, pint.Quantity, optional
-        Array with the frequencies (rad/s).
+        Excitation (whirl) frequency axis of the coefficient table (rad/s).
+        Default is None.
     tag : str, optional
         A tag to name the element
         Default is None.
@@ -116,6 +401,14 @@ class BearingElement(Element):
     color : str, optional
         A color to be used when the element is represented.
         Default is '#355d7a' (Cardinal).
+    interpolation : str, optional
+        Interpolation of the coefficient tables along each axis: ``"pchip"``
+        (shape-preserving cubic, default) or ``"linear"``.
+    radial_clearance : float, pint.Quantity, optional
+        Radial clearance between the rotor and the stationary part at this
+        element (m). When given, the element is treated as a close-clearance
+        location by :meth:`ross.Rotor.run_clearance_analysis`.
+        Default is None.
 
     Examples
     --------
@@ -127,16 +420,31 @@ class BearingElement(Element):
     >>> kyy = 0.8e6
     >>> cxx = 2e2
     >>> cyy = 1.5e2
-    >>> frequency = np.linspace(0, 200, 11)
-    >>> bearing0 = rs.BearingElement(n=0, kxx=kxx, kyy=kyy, cxx=cxx, cyy=cyy, frequency=frequency)
-    >>> bearing0.K(frequency[-1])
+    >>> speed = np.linspace(0, 200, 11)
+    >>> bearing0 = rs.BearingElement(n=0, kxx=kxx, kyy=kyy, cxx=cxx, cyy=cyy, speed=speed)
+    >>> bearing0.K(speed[-1])
     array([[1000000.,       0.,       0.],
            [      0.,  800000.,       0.],
            [      0.,       0.,       0.]])
-    >>> bearing0.C(frequency[-1])
+    >>> bearing0.C(speed[-1])
     array([[200.,   0.,   0.],
            [  0., 150.,   0.],
            [  0.,   0.,   0.]])
+
+    A 2-D table declares both axes; the coefficients are then evaluated at
+    a (frequency, speed) pair, and at the synchronous diagonal when a single
+    value is given:
+    >>> bearing2d = rs.BearingElement(
+    ...     n=0,
+    ...     kxx=[[1e6, 2e6], [3e6, 4e6]],
+    ...     cxx=[[1e2, 2e2], [3e2, 4e2]],
+    ...     speed=[100.0, 200.0],
+    ...     frequency=[50.0, 150.0],
+    ... )
+    >>> bearing2d.K(frequency=100.0, speed=200.0)[0, 0]
+    3500000.0
+    >>> bearing2d.K(150.0)[0, 0]
+    3000000.0
     """
 
     _save_attrs = []
@@ -161,17 +469,19 @@ class BearingElement(Element):
         kzz=0,
         czz=0,
         mzz=0,
+        speed=None,
         frequency=None,
         tag=None,
         n_link=None,
         scale_factor=1,
         color="#355d7a",
+        interpolation="pchip",
+        radial_clearance=None,
         **kwargs,
     ):
-        if frequency is not None:
-            self.frequency = np.array(frequency, dtype=np.float64)
-        else:
-            self.frequency = frequency
+        self.speed = self._axis_array(speed)
+        self.frequency = self._axis_array(frequency)
+        self.interpolation = interpolation
 
         if kyy is None:
             kyy = kxx
@@ -201,29 +511,15 @@ class BearingElement(Element):
         # all args to coefficients.  output of locals() should be READ ONLY
         args_dict = locals()
 
-        # check coefficients len for consistency
-        coefficients_len = []
-
         for arg in args:
-            coefficient, interpolated = self._process_coefficient(args_dict[arg])
-            setattr(self, arg, coefficient)
+            interpolated = BearingCoefficient(
+                args_dict[arg],
+                speed=self.speed,
+                frequency=self.frequency,
+                interpolation=interpolation,
+            )
+            setattr(self, arg, interpolated.values)
             setattr(self, f"{arg}_interpolated", interpolated)
-            coefficients_len.append(len(coefficient))
-
-        if frequency is not None and type(frequency) != float:
-            coefficients_len.append(len(args_dict["frequency"]))
-            if len(set(coefficients_len)) > 1:
-                raise ValueError(
-                    "Arguments (coefficients and frequency)"
-                    " must have the same dimension"
-                )
-        else:
-            for c in coefficients_len:
-                if c != 1:
-                    raise ValueError(
-                        "Arguments (coefficients and frequency)"
-                        " must have the same dimension"
-                    )
 
         self.n = n
         self.n_link = n_link
@@ -231,62 +527,15 @@ class BearingElement(Element):
         self.color = color
         self.scale_factor = scale_factor
         self.dof_global_index = None
+        if radial_clearance is not None or not hasattr(self, "radial_clearance"):
+            self.radial_clearance = radial_clearance
 
-    def _process_coefficient(self, coefficient):
-        """Helper function used to process the coefficient data.
-
-        Parameters
-        ----------
-        coefficient : float, array
-            The coefficient data to be processed.
-
-        Returns
-        -------
-        coefficient : float, array
-            The processed coefficient data.
-        interpolated : callable
-            A callable for interpolating the coefficient data.
-        """
-        interpolated = None
-
-        if isinstance(coefficient, (int, float)):
-            if self.frequency is not None and type(self.frequency) != float:
-                coefficient = [coefficient for _ in range(len(self.frequency))]
-            else:
-                coefficient = [coefficient]
-
-        if len(coefficient) > 1:
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    interpolated = interpolate.UnivariateSpline(
-                        self.frequency, coefficient
-                    )
-            #  dfitpack.error is not exposed by scipy
-            #  so a bare except is used
-            except:
-                try:
-                    if len(self.frequency) in (2, 3):
-                        interpolated = interpolate.interp1d(
-                            self.frequency,
-                            coefficient,
-                            kind=len(self.frequency) - 1,
-                            fill_value="extrapolate",
-                        )
-                except:
-                    raise ValueError(
-                        "Arguments (coefficients and frequency)"
-                        " must have the same dimension"
-                    )
-        else:
-            interpolated = interpolate.interp1d(
-                [0, 1],
-                [coefficient[0], coefficient[0]],
-                kind="linear",
-                fill_value="extrapolate",
-            )
-
-        return coefficient, interpolated
+    @staticmethod
+    def _axis_array(axis):
+        """Return a tabulation axis as a 1-D float array (or None)."""
+        if axis is None:
+            return None
+        return np.atleast_1d(np.asarray(axis, dtype=np.float64))
 
     def _get_coefficient_list(self, ignore_mass=False):
         """List with all bearing coefficients as strings
@@ -318,14 +567,18 @@ class BearingElement(Element):
         fig=None,
         **kwargs,
     ):
-        """Plot coefficient vs frequency.
+        """Plot coefficient vs speed or frequency.
+
+        Coefficients are plotted against the axis they are tabulated on:
+        the rotor speed axis, the excitation (whirl) frequency axis, or, for
+        2-D tables, one curve per rotor speed against the frequency axis.
 
         Parameters
         ----------
         coefficients : list, str
             List or str with the coefficients to plot.
         frequency_units : str, optional
-            Frequency units.
+            Units for the speed or frequency axis.
             Default is rad/s.
         stiffness_units : str, optional
             Stiffness units.
@@ -376,31 +629,44 @@ class BearingElement(Element):
             default_units = "kg"
             y_units = mass_units
 
-        _frequency_range = np.linspace(min(self.frequency), max(self.frequency), 30)
+        if self.speed is None and self.frequency is None:
+            raise ValueError("Plot requires an element with a speed or frequency axis")
+
+        if self.speed is not None and self.frequency is not None:
+            _x_range = np.linspace(min(self.frequency), max(self.frequency), 30)
+            x_label = "Frequency"
+            curves = [(speed, f" (speed={speed:.1f} rad/s)") for speed in self.speed]
+        elif self.speed is not None:
+            _x_range = np.linspace(min(self.speed), max(self.speed), 30)
+            x_label = "Speed"
+            curves = [(None, "")]
+        else:
+            _x_range = np.linspace(min(self.frequency), max(self.frequency), 30)
+            x_label = "Frequency"
+            curves = [(None, "")]
+
+        x_range = Q_(_x_range, "rad/s").to(frequency_units).m
 
         for coeff in coefficients:
-            y_value = (
-                Q_(
-                    getattr(self, f"{coeff}_interpolated")(_frequency_range),
-                    default_units,
-                )
-                .to(y_units)
-                .m
-            )
-            frequency_range = Q_(_frequency_range, "rad/s").to(frequency_units).m
+            for speed, name_suffix in curves:
+                y_value = getattr(self, f"{coeff}_interpolated")(_x_range, speed)
+                y_value = Q_(y_value, default_units).to(y_units).m
 
-            fig.add_trace(
-                go.Scatter(
-                    x=frequency_range,
-                    y=y_value,
-                    mode="lines",
-                    showlegend=True,
-                    hovertemplate=f"Frequency ({frequency_units}): %{{x:.2f}}<br> Coefficient ({y_units}): %{{y:.3e}}",
-                    name=f"{coeff}",
+                fig.add_trace(
+                    go.Scatter(
+                        x=x_range,
+                        y=y_value,
+                        mode="lines",
+                        showlegend=True,
+                        hovertemplate=(
+                            f"{x_label} ({frequency_units}): %{{x:.2f}}<br>"
+                            f" Coefficient ({y_units}): %{{y:.3e}}"
+                        ),
+                        name=f"{coeff}{name_suffix}",
+                    )
                 )
-            )
 
-        fig.update_xaxes(title_text=f"Frequency ({frequency_units})")
+        fig.update_xaxes(title_text=f"{x_label} ({frequency_units})")
         fig.update_yaxes(exponentformat="power")
         fig.update_layout(**kwargs)
 
@@ -409,6 +675,7 @@ class BearingElement(Element):
     @check_units
     def format_table(
         self,
+        speed=None,
         frequency=None,
         coefficients=None,
         frequency_units="rad/s",
@@ -416,18 +683,25 @@ class BearingElement(Element):
         damping_units="N*s/m",
         mass_units="kg",
     ):
-        """Return frequency vs coefficients in table format.
+        """Return speed / frequency vs coefficients in table format.
+
+        The table lists the coefficients along the axes the element is
+        tabulated on: the rotor speed, the excitation (whirl) frequency, or
+        every (speed, frequency) pair for 2-D tables.
 
         Parameters
         ----------
+        speed : array, pint.Quantity, optional
+            Array with rotor speeds (rad/s).
+            Default is 5 values from min to max speed.
         frequency : array, pint.Quantity, optional
-            Array with frequencies (rad/s).
+            Array with excitation (whirl) frequencies (rad/s).
             Default is 5 values from min to max frequency.
         coefficients : list, str, optional
             List or str with the coefficients to include.
             Defaults is a list of stiffness and damping coefficients.
         frequency_units : str, optional
-            Frequency units.
+            Units for the speed and frequency columns.
             Default is rad/s.
         stiffness_units : str, optional
             Stiffness units.
@@ -448,19 +722,19 @@ class BearingElement(Element):
         -------
         >>> bearing = bearing_example()
         >>> table = bearing.format_table(
-        ...     frequency=[0, 50, 100, 150, 200],
+        ...     speed=[0, 50, 100, 150, 200],
         ...     coefficients=['kxx', 'kxy', 'cxx', 'cxy']
         ... )
         >>> print(table)
-        +-------------------+-----------+-----------+-------------+-------------+
-        | Frequency [rad/s] | kxx [N/m] | kxy [N/m] | cxx [N*s/m] | cxy [N*s/m] |
-        +-------------------+-----------+-----------+-------------+-------------+
-        |        0.0        | 1000000.0 |    0.0    |    200.0    |     0.0     |
-        |        50.0       | 1000000.0 |    0.0    |    200.0    |     0.0     |
-        |       100.0       | 1000000.0 |    0.0    |    200.0    |     0.0     |
-        |       150.0       | 1000000.0 |    0.0    |    200.0    |     0.0     |
-        |       200.0       | 1000000.0 |    0.0    |    200.0    |     0.0     |
-        +-------------------+-----------+-----------+-------------+-------------+
+        +---------------+-----------+-----------+-------------+-------------+
+        | Speed [rad/s] | kxx [N/m] | kxy [N/m] | cxx [N*s/m] | cxy [N*s/m] |
+        +---------------+-----------+-----------+-------------+-------------+
+        |      0.0      | 1000000.0 |    0.0    |    200.0    |     0.0     |
+        |      50.0     | 1000000.0 |    0.0    |    200.0    |     0.0     |
+        |     100.0     | 1000000.0 |    0.0    |    200.0    |     0.0     |
+        |     150.0     | 1000000.0 |    0.0    |    200.0    |     0.0     |
+        |     200.0     | 1000000.0 |    0.0    |    200.0    |     0.0     |
+        +---------------+-----------+-----------+-------------+-------------+
         """
         if isinstance(coefficients, str):
             coefficients = [coefficients]
@@ -470,18 +744,43 @@ class BearingElement(Element):
         default_units = {"k": "N/m", "c": "N*s/m", "m": "kg"}
         y_units = {"k": stiffness_units, "c": damping_units, "m": mass_units}
 
-        if frequency is None:
-            if self.frequency is None:
-                frequency = np.array([0])
-            else:
-                min_freq = min(self.frequency)
-                max_freq = max(self.frequency)
-                nf = 1 if min_freq == max_freq else 5
-                frequency = np.linspace(min_freq, max_freq, nf)
-        frequency_range = Q_(frequency, "rad/s").to(frequency_units).m
+        def default_axis(values, axis):
+            if values is not None:
+                return np.atleast_1d(values)
+            if axis is None:
+                return np.array([0.0])
+            min_val = min(axis)
+            max_val = max(axis)
+            num = 1 if min_val == max_val else 5
+            return np.linspace(min_val, max_val, num)
 
-        headers = [f"Frequency [{frequency_units}]"]
-        data = [frequency_range]
+        headers = []
+        data = []
+
+        if self.speed is not None and self.frequency is not None:
+            speed = default_axis(speed, self.speed)
+            frequency = default_axis(frequency, self.frequency)
+            speed_col, frequency_col = (
+                axis.ravel() for axis in np.meshgrid(speed, frequency, indexing="ij")
+            )
+            headers += [
+                f"Speed [{frequency_units}]",
+                f"Frequency [{frequency_units}]",
+            ]
+            data += [
+                Q_(speed_col, "rad/s").to(frequency_units).m,
+                Q_(frequency_col, "rad/s").to(frequency_units).m,
+            ]
+        elif self.frequency is not None:
+            frequency_col = default_axis(frequency, self.frequency)
+            speed_col = frequency_col
+            headers.append(f"Frequency [{frequency_units}]")
+            data.append(Q_(frequency_col, "rad/s").to(frequency_units).m)
+        else:
+            speed_col = default_axis(speed, self.speed)
+            frequency_col = speed_col
+            headers.append(f"Speed [{frequency_units}]")
+            data.append(Q_(speed_col, "rad/s").to(frequency_units).m)
 
         table = PrettyTable()
 
@@ -489,7 +788,7 @@ class BearingElement(Element):
             headers.append(f"{coeff} [{y_units[coeff[0]]}]")
             columns = (
                 Q_(
-                    getattr(self, f"{coeff}_interpolated")(frequency),
+                    getattr(self, f"{coeff}_interpolated")(frequency_col, speed_col),
                     default_units[coeff[0]],
                 )
                 .to(y_units[coeff[0]])
@@ -528,7 +827,7 @@ class BearingElement(Element):
             f" mxx={self.mxx}, mxy={self.mxy},\n"
             f" myx={self.myx}, myy={self.myy},\n"
             f" mzz={self.mzz},\n"
-            f" frequency={self.frequency}, tag={self.tag!r})"
+            f" speed={self.speed}, frequency={self.frequency}, tag={self.tag!r})"
         )
 
     def __eq__(self, other):
@@ -581,7 +880,7 @@ class BearingElement(Element):
         return hash(self.tag)
 
     def save(self, file):
-        from ross.utils import load_data, dump_data
+        from ross.utils import load_data, dump_data, cast_numpy_types
 
         try:
             data = load_data(file)
@@ -600,20 +899,7 @@ class BearingElement(Element):
         args = list(coefficients.union(init_args).union(extra_attrs))
         args.sort()
 
-        brg_data = {arg: self.__dict__[arg] for arg in args}
-
-        # change np.array to lists so that we can save as list(floats)
-        for k, v in brg_data.items():
-            if isinstance(v, np.generic):
-                brg_data[k] = brg_data[k].item()
-            elif isinstance(v, np.ndarray):
-                brg_data[k] = brg_data[k].tolist()
-            # case for a container with np.float (e.g. list(np.float))
-            else:
-                try:
-                    brg_data[k] = [i.item() for i in brg_data[k]]
-                except (TypeError, AttributeError):
-                    pass
+        brg_data = cast_numpy_types({arg: self.__dict__[arg] for arg in args})
 
         diff_args = set(signature(self.__init__).parameters).difference(
             self.__dict__.keys()
@@ -629,6 +915,100 @@ class BearingElement(Element):
         data[f"{class_name}_{self.tag}"] = brg_data
 
         dump_data(data, file)
+
+    def save_coefficient_table(self, file):
+        """Save the element as a plain coefficient-table BearingElement.
+
+        Solver-based bearings (``FluidFilmBearing`` and its configuration
+        classes, ``ThrustPad``, ``SqueezeFilmDamper``) use this as their
+        ``save()``: the file holds the solved dynamic-coefficient table under
+        a ``BearingElement_<tag>`` section, so loading it restores the
+        rotordynamic behavior instantly instead of re-running the solver.
+        Re-create the object from its constructor to change the bearing model.
+
+        Parameters
+        ----------
+        file : str or pathlib.Path
+            File to write (created or updated).
+        """
+        from ross.utils import dump_data, load_data
+
+        try:
+            data = load_data(file)
+        except FileNotFoundError:
+            data = {}
+
+        args = sorted(
+            set(self._get_coefficient_list())
+            | {
+                "n",
+                "speed",
+                "frequency",
+                "tag",
+                "n_link",
+                "scale_factor",
+                "color",
+                "radial_clearance",
+            }
+        )
+        element_data = {}
+        for arg in args:
+            value = self.__dict__.get(arg)
+            if value is None:
+                continue
+            if isinstance(value, np.generic):
+                value = value.item()
+            elif isinstance(value, np.ndarray):
+                value = value.tolist()
+            else:
+                try:
+                    value = [item.item() for item in value]
+                except (TypeError, AttributeError):
+                    pass
+            element_data[arg] = value
+
+        data[f"BearingElement_{self.tag}"] = element_data
+        dump_data(data, file)
+
+    @classmethod
+    def load(cls, file):
+        """Load an element from a .toml or .json file.
+
+        Classes whose ``save()`` writes a plain coefficient table (see
+        :meth:`save_coefficient_table`) read it back as the class named in
+        the file, so ``PlainJournal.load`` or ``SqueezeFilmDamper.load``
+        returns the saved ``BearingElement`` table instead of re-running the
+        solver. Other subclasses keep building themselves, as before.
+
+        Parameters
+        ----------
+        file : str, pathlib.Path
+            The name of the file the element will be loaded from.
+
+        Returns
+        -------
+        The element object.
+
+        Examples
+        --------
+        >>> from tempfile import tempdir
+        >>> from pathlib import Path
+        >>> bearing = bearing_example()
+        >>> file = Path(tempdir) / 'bearing_load.toml'
+        >>> bearing.save(file)
+        >>> BearingElement.load(file) == bearing
+        True
+        """
+        import ross
+        from ross.utils import load_data
+
+        data = load_data(file)
+        section_name, section = next(iter(data.items()))
+        element_class = cls
+        if cls.save is not BearingElement.save:
+            class_name = section_name.split("_")[0]
+            element_class = getattr(ross, class_name, cls)
+        return element_class.read_toml_data(section)
 
     @classmethod
     def read_toml_data(cls, data):
@@ -684,7 +1064,8 @@ class BearingElement(Element):
         """
         return dict(x_0=0, y_0=1, z_0=2)
 
-    def M(self, frequency):
+    @check_units
+    def M(self, frequency, speed=None):
         """Mass matrix for an instance of a bearing element.
 
         This method returns the mass matrix for an instance of a bearing
@@ -693,7 +1074,10 @@ class BearingElement(Element):
         Parameters
         ----------
         frequency : float
-            The excitation frequency (rad/s).
+            The excitation (whirl) frequency (rad/s).
+        speed : float, optional
+            The rotor speed (rad/s). Default is the excitation frequency
+            (synchronous evaluation).
 
         Returns
         -------
@@ -708,11 +1092,11 @@ class BearingElement(Element):
                [0., 0., 0.],
                [0., 0., 0.]])
         """
-        mxx = self.mxx_interpolated(frequency)
-        myy = self.myy_interpolated(frequency)
-        mxy = self.mxy_interpolated(frequency)
-        myx = self.myx_interpolated(frequency)
-        mzz = self.mzz_interpolated(frequency)
+        mxx = self.mxx_interpolated(frequency, speed)
+        myy = self.myy_interpolated(frequency, speed)
+        mxy = self.mxy_interpolated(frequency, speed)
+        myx = self.myx_interpolated(frequency, speed)
+        mzz = self.mzz_interpolated(frequency, speed)
 
         M = np.array([[mxx, mxy, 0], [myx, myy, 0], [0, 0, mzz]])
 
@@ -725,7 +1109,7 @@ class BearingElement(Element):
         return M
 
     @check_units
-    def K(self, frequency):
+    def K(self, frequency, speed=None):
         """Stiffness matrix for an instance of a bearing element.
 
         This method returns the stiffness matrix for an instance of a bearing
@@ -734,7 +1118,10 @@ class BearingElement(Element):
         Parameters
         ----------
         frequency : float
-            The excitation frequency (rad/s).
+            The excitation (whirl) frequency (rad/s).
+        speed : float, optional
+            The rotor speed (rad/s). Default is the excitation frequency
+            (synchronous evaluation).
 
         Returns
         -------
@@ -750,11 +1137,11 @@ class BearingElement(Element):
                [      0.,  800000.,       0.],
                [      0.,       0.,  100000.]])
         """
-        kxx = self.kxx_interpolated(frequency)
-        kyy = self.kyy_interpolated(frequency)
-        kxy = self.kxy_interpolated(frequency)
-        kyx = self.kyx_interpolated(frequency)
-        kzz = self.kzz_interpolated(frequency)
+        kxx = self.kxx_interpolated(frequency, speed)
+        kyy = self.kyy_interpolated(frequency, speed)
+        kxy = self.kxy_interpolated(frequency, speed)
+        kyx = self.kyx_interpolated(frequency, speed)
+        kzz = self.kzz_interpolated(frequency, speed)
 
         K = np.array([[kxx, kxy, 0], [kyx, kyy, 0], [0, 0, kzz]])
 
@@ -767,7 +1154,7 @@ class BearingElement(Element):
         return K
 
     @check_units
-    def C(self, frequency):
+    def C(self, frequency, speed=None):
         """Damping matrix for an instance of a bearing element.
 
         This method returns the damping matrix for an instance of a bearing
@@ -776,7 +1163,10 @@ class BearingElement(Element):
         Parameters
         ----------
         frequency : float
-            The excitation frequency (rad/s).
+            The excitation (whirl) frequency (rad/s).
+        speed : float, optional
+            The rotor speed (rad/s). Default is the excitation frequency
+            (synchronous evaluation).
 
         Returns
         -------
@@ -792,11 +1182,11 @@ class BearingElement(Element):
                [  0., 150.,   0.],
                [  0.,   0.,  50.]])
         """
-        cxx = self.cxx_interpolated(frequency)
-        cyy = self.cyy_interpolated(frequency)
-        cxy = self.cxy_interpolated(frequency)
-        cyx = self.cyx_interpolated(frequency)
-        czz = self.czz_interpolated(frequency)
+        cxx = self.cxx_interpolated(frequency, speed)
+        cyy = self.cyy_interpolated(frequency, speed)
+        cxy = self.cxy_interpolated(frequency, speed)
+        cyx = self.cyx_interpolated(frequency, speed)
+        czz = self.czz_interpolated(frequency, speed)
 
         C = np.array([[cxx, cxy, 0], [cyx, cyy, 0], [0, 0, czz]])
 
@@ -831,6 +1221,18 @@ class BearingElement(Element):
 
         return G
 
+    def _axis_bounds(self):
+        """Return the label and the first / last values of the table axis.
+
+        The speed axis is used when present, otherwise the frequency axis;
+        constant elements report zero.
+        """
+        if self.speed is not None:
+            return "Speed", self.speed[0], self.speed[-1]
+        if self.frequency is not None:
+            return "Frequency", self.frequency[0], self.frequency[-1]
+        return "Speed", 0.0, 0.0
+
     def _hover_info(self, frequency=None):
         """Generate hover information for bearing element.
 
@@ -841,7 +1243,8 @@ class BearingElement(Element):
         ----------
         frequency : float, optional
             Frequency at which to display coefficients (rad/s).
-            Not used - displays coefficients at first and last frequencies.
+            Not used - displays coefficients at the first and last values of
+            the table axis.
 
         Returns
         -------
@@ -857,17 +1260,9 @@ class BearingElement(Element):
         >>> customdata[0]  # node number
         0
         """
-        # Get first and last frequencies
-        if self.frequency is not None:
-            if hasattr(self.frequency, "__iter__"):
-                freq_0 = self.frequency[0]
-                freq_1 = self.frequency[-1]
-            else:
-                freq_0 = freq_1 = self.frequency
-        else:
-            freq_0 = freq_1 = 0
+        axis_label, freq_0, freq_1 = self._axis_bounds()
 
-        # Convert frequencies to RPM
+        # Convert axis values to RPM
         freq_0_rpm = Q_(freq_0, "rad/s").to("RPM").m
         freq_1_rpm = Q_(freq_1, "rad/s").to("RPM").m
 
@@ -876,7 +1271,7 @@ class BearingElement(Element):
         if self.tag is not None:
             hovertemplate = f"Tag: {self.tag}<br>" + hovertemplate
 
-        hovertemplate += f"Frequency: {freq_0_rpm:.2f} ... {freq_1_rpm:.2f} RPM<br>"
+        hovertemplate += f"{axis_label}: {freq_0_rpm:.2f} ... {freq_1_rpm:.2f} RPM<br>"
         hovertemplate += (
             f"Kxx: {self.kxx_interpolated(freq_0):.3e} ... {self.kxx_interpolated(freq_1):.3e} N/m<br>"
             f"Kyy: {self.kyy_interpolated(freq_0):.3e} ... {self.kyy_interpolated(freq_1):.3e} N/m<br>"
@@ -889,13 +1284,103 @@ class BearingElement(Element):
 
         return customdata, hovertemplate
 
+    def _classic_glyph(self, position):
+        """Build the classic spring/damper drawing of the bearing.
+
+        The glyph mirrors the pedestal footprint: a spring and a damper in
+        parallel between the shaft surface and the support, with a hatched
+        ground line when the bearing is not linked to another element. Points
+        are returned as single polylines with None separators so the whole
+        drawing fits the same traces as the pedestal.
+
+        Parameters
+        ----------
+        position : tuple
+            Position (z, y_low, y_upp, y_center) in which the glyph will be
+            drawn.
+
+        Returns
+        -------
+        body : tuple
+            x and y lists with the spring, damper and base lines.
+        ground : tuple
+            x and y lists with the ground line and its hatching.
+        """
+        zpos, ypos, ypos_s, yc_pos = position
+
+        icon_h = ypos_s - ypos
+        icon_w = icon_h / 2
+        coils = 6
+        step = icon_w / (coils + 1)
+        z_spring = zpos - 0.4 * icon_w
+        z_damper = zpos + 0.4 * icon_w
+        y_base = ypos + 0.25 * icon_h
+        y_top = ypos + 0.75 * icon_h
+
+        x_body = []
+        y_body = []
+        x_ground = []
+        y_ground = []
+        for sign in (1, -1):
+
+            def add(xs, ys, x_list=x_body, y_list=y_body):
+                x_list += list(xs) + [None]
+                y_list += [yc_pos + sign * y if y is not None else None for y in ys] + [
+                    None
+                ]
+
+            add(
+                [zpos, zpos, None, z_spring, z_damper],
+                [ypos, y_base, None, y_base, y_base],
+            )
+            add(
+                [z_spring, z_damper, None, zpos, zpos],
+                [y_top, y_top, None, y_top, ypos_s],
+            )
+
+            zigzag = [z_spring + (-1) ** i * step for i in range(coils)]
+            add(
+                [z_spring] + zigzag + [z_spring],
+                np.linspace(y_base, y_top, coils + 2),
+            )
+
+            cup = 1.6 * step
+            add(
+                [z_damper, z_damper, None]
+                + [z_damper - cup, z_damper - cup, z_damper + cup]
+                + [z_damper + cup, None, z_damper - cup, z_damper + cup]
+                + [None, z_damper, z_damper],
+                [y_base, y_base + 2 * step, None]
+                + [y_base + 5 * step, y_base + 2 * step, y_base + 2 * step]
+                + [y_base + 5 * step, None, y_base + 4 * step, y_base + 4 * step]
+                + [None, y_base + 4 * step, y_top],
+            )
+
+            z0 = z_spring - step
+            z1 = z_damper + step
+            add([z0, z1], [ypos_s, ypos_s], x_ground, y_ground)
+            hatches = 5
+            pitch = (z1 - z0) / hatches
+            for i in range(hatches):
+                add(
+                    [z0 + i * pitch, z0 + (i + 1) * pitch],
+                    [ypos_s, ypos_s + 1.6 * step],
+                    x_ground,
+                    y_ground,
+                )
+
+        return (x_body, y_body), (x_ground, y_ground)
+
     def _patch(self, position, fig):
         """Bearing element patch.
 
         Patch that will be used to draw the bearing element using Plotly library.
         The bearing is drawn as a pedestal reaching from the shaft surface to
         its support, closed by a ground bar when it is not linked to another
-        element.
+        element. Each trace also carries the classic spring/damper drawing in
+        its meta attribute, so the button added by `Rotor.plot_rotor` can
+        restyle the same traces between the two representations without
+        touching their visibility, which belongs to the legend.
 
         Parameters
         ----------
@@ -930,6 +1415,8 @@ class BearingElement(Element):
             x_ground += [zpos - 1.3 * icon_w, zpos + 1.3 * icon_w, None]
             y_ground += [y1, y1, None]
 
+        classic_body, classic_ground = self._classic_glyph(position)
+
         customdata, hovertemplate = self._hover_info()
 
         fig.add_trace(
@@ -944,6 +1431,22 @@ class BearingElement(Element):
                 legendgroup=self._legend_group,
                 showlegend=False,
                 hoverinfo="skip",
+                meta={
+                    "bearing_style": {
+                        "pedestal": {
+                            "x": x_body,
+                            "y": y_body,
+                            "fill": "toself",
+                            "line.width": 1.0,
+                        },
+                        "spring_damper": {
+                            "x": classic_body[0],
+                            "y": classic_body[1],
+                            "fill": "none",
+                            "line.width": 1.4,
+                        },
+                    }
+                },
             )
         )
 
@@ -958,6 +1461,20 @@ class BearingElement(Element):
                     legendgroup=self._legend_group,
                     showlegend=False,
                     hoverinfo="skip",
+                    meta={
+                        "bearing_style": {
+                            "pedestal": {
+                                "x": x_ground,
+                                "y": y_ground,
+                                "line.width": 3.5,
+                            },
+                            "spring_damper": {
+                                "x": classic_ground[0],
+                                "y": classic_ground[1],
+                                "line.width": 1.4,
+                            },
+                        }
+                    },
                 )
             )
 
@@ -1006,9 +1523,9 @@ class BearingElement(Element):
         Examples
         --------
         >>> import os
-        >>> file_path = os.path.dirname(os.path.realpath(__file__)) + '/tests/data/bearing_seal_si.xls'
+        >>> file_path = os.path.dirname(os.path.realpath(__file__)) + '/data/bearing_seal_si.xls'
         >>> BearingElement.table_to_toml(0, file_path) # doctest: +ELLIPSIS
-        {'n': 0, 'kxx': array([...
+        {'n': 0, 'kxx': [13798100.0, ...
         """
         b_elem = cls.from_table(n, file)
         data = {
@@ -1021,7 +1538,7 @@ class BearingElement(Element):
             "cyy": b_elem.cyy,
             "cxy": b_elem.cxy,
             "cyx": b_elem.cyx,
-            "frequency": b_elem.frequency,
+            "speed": None if b_elem.speed is None else b_elem.speed.tolist(),
         }
         return data
 
@@ -1074,10 +1591,10 @@ class BearingElement(Element):
         Examples
         --------
         >>> import os
-        >>> file_path = os.path.dirname(os.path.realpath(__file__)) + '/tests/data/bearing_seal_si.xls'
+        >>> file_path = os.path.dirname(os.path.realpath(__file__)) + '/data/bearing_seal_si.xls'
         >>> BearingElement.from_table(0, file_path, n_link=1) # doctest: +ELLIPSIS
         BearingElement(n=0, n_link=1,
-         kxx=[1.379...
+         kxx=[13798100.0, ...
         """
         parameters = read_table_file(file, "bearing", sheet_name, n)
         return cls(
@@ -1090,7 +1607,7 @@ class BearingElement(Element):
             cyy=parameters["cyy"],
             cxy=parameters["cxy"],
             cyx=parameters["cyx"],
-            frequency=parameters["frequency"],
+            speed=parameters["speed"],
             tag=tag,
             n_link=n_link,
             scale_factor=scale_factor,
@@ -1171,8 +1688,12 @@ class SealElement(BearingElement):
         Default is 0.
     seal_leakage : float, optional
         Seal leakage mass flow rate (kg/s).
+    speed : array, pint.Quantity, optional
+        Rotor speed axis of the coefficient table (rad/s).
+        Default is None.
     frequency : array, pint.Quantity, optional
-        Array with the frequencies (rad/s).
+        Excitation (whirl) frequency axis of the coefficient table (rad/s).
+        Default is None.
     tag : str, optional
         A tag to name the element
         Default is None.
@@ -1186,6 +1707,14 @@ class SealElement(BearingElement):
     color : str, optional
         A color to be used when the element is represented.
         Default is "#77ACA2".
+    interpolation : str, optional
+        Interpolation of the coefficient tables along each axis: ``"pchip"``
+        (shape-preserving cubic, default) or ``"linear"``.
+    radial_clearance : float, pint.Quantity, optional
+        Radial clearance between the rotor and the stationary part at this
+        element (m). When given, the element is treated as a close-clearance
+        location by :meth:`ross.Rotor.run_clearance_analysis`.
+        Default is None.
 
     Examples
     --------
@@ -1197,19 +1726,20 @@ class SealElement(BearingElement):
     >>> kyy = 0.8e6
     >>> cxx = 2e2
     >>> cyy = 1.5e2
-    >>> frequency = np.linspace(0, 200, 11)
-    >>> seal = rs.SealElement(n=0, kxx=kxx, kyy=kyy, cxx=cxx, cyy=cyy, frequency=frequency)
-    >>> seal.K(frequency[-1])
+    >>> speed = np.linspace(0, 200, 11)
+    >>> seal = rs.SealElement(n=0, kxx=kxx, kyy=kyy, cxx=cxx, cyy=cyy, speed=speed)
+    >>> seal.K(speed[-1])
     array([[1000000.,       0.,       0.],
            [      0.,  800000.,       0.],
            [      0.,       0.,       0.]])
-    >>> seal.C(frequency[-1])
+    >>> seal.C(speed[-1])
     array([[200.,   0.,   0.],
            [  0., 150.,   0.],
            [  0.,   0.,   0.]])
     """
 
     _legend_group = "Seal"
+    _save_attrs = ["seal_leakage"]
 
     @check_units
     def __init__(
@@ -1230,18 +1760,22 @@ class SealElement(BearingElement):
         kzz=0,
         czz=0,
         mzz=0,
+        speed=None,
         frequency=None,
         seal_leakage=None,
         tag=None,
         n_link=None,
         scale_factor=None,
         color="#77ACA2",
+        interpolation="pchip",
+        radial_clearance=None,
         **kwargs,
     ):
         self.seal_leakage = seal_leakage
 
         super().__init__(
             n=n,
+            speed=speed,
             frequency=frequency,
             kxx=kxx,
             kxy=kxy,
@@ -1261,6 +1795,8 @@ class SealElement(BearingElement):
             tag=tag,
             n_link=n_link,
             color=color,
+            interpolation=interpolation,
+            radial_clearance=radial_clearance,
         )
 
         # make seals with half the bearing size as a default
@@ -1276,7 +1812,8 @@ class SealElement(BearingElement):
         ----------
         frequency : float, optional
             Frequency at which to display coefficients (rad/s).
-            Not used - displays coefficients at first and last frequencies.
+            Not used - displays coefficients at the first and last values of
+            the table axis.
 
         Returns
         -------
@@ -1285,17 +1822,9 @@ class SealElement(BearingElement):
         hovertemplate : str
             Template string for hover display with HTML formatting.
         """
-        # Get first and last frequencies
-        if self.frequency is not None:
-            if hasattr(self.frequency, "__iter__"):
-                freq_0 = self.frequency[0]
-                freq_1 = self.frequency[-1]
-            else:
-                freq_0 = freq_1 = self.frequency
-        else:
-            freq_0 = freq_1 = 0
+        axis_label, freq_0, freq_1 = self._axis_bounds()
 
-        # Convert frequencies to RPM
+        # Convert axis values to RPM
         freq_0_rpm = Q_(freq_0, "rad/s").to("RPM").m
         freq_1_rpm = Q_(freq_1, "rad/s").to("RPM").m
 
@@ -1304,7 +1833,7 @@ class SealElement(BearingElement):
         if self.tag is not None:
             hovertemplate = f"Tag: {self.tag}<br>" + hovertemplate
 
-        hovertemplate += f"Frequency: {freq_0_rpm:.2f} ... {freq_1_rpm:.2f} RPM<br>"
+        hovertemplate += f"{axis_label}: {freq_0_rpm:.2f} ... {freq_1_rpm:.2f} RPM<br>"
         hovertemplate += (
             f"Kxx: {self.kxx_interpolated(freq_0):.3e} ... {self.kxx_interpolated(freq_1):.3e} N/m<br>"
             f"Kyy: {self.kyy_interpolated(freq_0):.3e} ... {self.kyy_interpolated(freq_1):.3e} N/m<br>"
@@ -1328,6 +1857,74 @@ class SealElement(BearingElement):
         customdata = [self.n]
 
         return customdata, hovertemplate
+
+    _pressure_plot_label = "Seal"
+
+    def plot_pressure_distribution(
+        self, pressure_units="MPa", length_units="m", fig=None, **kwargs
+    ):
+        """Plot the axial pressure distribution along the seal.
+
+        Available for seals whose solver computes a pressure distribution
+        (e.g. :class:`~ross.LabyrinthSeal` and :class:`~ross.HolePatternSeal`).
+        The distribution of the first speed in ``speed`` is plotted.
+
+        Parameters
+        ----------
+        pressure_units : str, optional
+            Pressure units for plotting.
+            Default is "MPa".
+        length_units : str, optional
+            Length units for axial position.
+            Default is "m".
+        fig : Plotly graph_objects.Figure(), optional
+            The figure object with the plot. If None, creates a new figure.
+        kwargs : optional
+            Additional key word arguments can be passed to change the plot layout only
+            (e.g. width=1000, height=800, ...).
+            *See Plotly Python Figure Reference for more information.
+
+        Returns
+        -------
+        fig : Plotly graph_objects.Figure()
+            The figure object with the plot.
+        """
+        if getattr(self, "p", None) is None or getattr(self, "z", None) is None:
+            raise AttributeError(
+                "This seal has no computed pressure distribution to plot. "
+                "The distribution is only available for seals built from a "
+                "flow model (not from directly supplied coefficients)."
+            )
+
+        if fig is None:
+            fig = go.Figure()
+
+        fig.add_trace(
+            go.Scatter(
+                x=Q_(self.z, "m").to(length_units).m,
+                y=Q_(self.p[0], "Pa").to(pressure_units).m,
+                mode="lines+markers",
+                name=self._pressure_plot_label,
+                line=dict(width=2),
+                hovertemplate="<b>Position:</b> %{x:.3f} "
+                + length_units
+                + "<br>"
+                + f"<b>Pressure:</b> %{{y:.3f}} {pressure_units}<br>"
+                + "<extra></extra>",
+            )
+        )
+
+        fig.update_layout(
+            title=dict(
+                text=f"Pressure Distribution - {self._pressure_plot_label}",
+            ),
+            xaxis_title=f"Axial Position ({length_units})",
+            yaxis_title=f"Pressure ({pressure_units})",
+            showlegend=False,
+            **kwargs,
+        )
+
+        return fig
 
     def _patch(self, position, fig):
         """Seal element patch.
@@ -1504,7 +2101,6 @@ class BallBearingElement(BearingElement):
         if kwargs.get("kxx") is not None:
             super().__init__(
                 n=n,
-                frequency=None,
                 cxx=cxx,
                 cyy=cyy,
                 tag=tag,
@@ -1526,7 +2122,7 @@ class BallBearingElement(BearingElement):
 
         nb = [8, 12, 16]
         ratio = [0.46, 0.64, 0.73]
-        dict_ratio = dict(zip(nb, ratio))
+        dict_ratio = dict(zip(nb, ratio, strict=True))
 
         if n_balls in dict_ratio.keys():
             kxx = dict_ratio[n_balls] * kyy
@@ -1541,7 +2137,6 @@ class BallBearingElement(BearingElement):
 
         super().__init__(
             n=n,
-            frequency=None,
             kxx=kxx,
             kxy=0.0,
             kyx=0.0,
@@ -1684,7 +2279,6 @@ class RollerBearingElement(BearingElement):
         if kwargs.get("kxx") is not None:
             super().__init__(
                 n=n,
-                frequency=None,
                 cxx=cxx,
                 cyy=cyy,
                 tag=tag,
@@ -1700,7 +2294,7 @@ class RollerBearingElement(BearingElement):
 
         nr = [8, 12, 16]
         ratio = [0.49, 0.66, 0.74]
-        dict_ratio = dict(zip(nr, ratio))
+        dict_ratio = dict(zip(nr, ratio, strict=True))
 
         if n_rollers in dict_ratio.keys():
             kxx = dict_ratio[n_rollers] * kyy
@@ -1715,7 +2309,6 @@ class RollerBearingElement(BearingElement):
 
         super().__init__(
             n=n,
-            frequency=None,
             kxx=kxx,
             kxy=0.0,
             kyx=0.0,
@@ -1755,11 +2348,13 @@ class MagneticBearingElement(BearingElement):
         Nominal air gap (m).
     i0 : float or list of float
         Bias current applied to the coils (A). Can be a scalar value
-        or a list of two values for the x and y axes.
+        or a list of two values, one for each control axis (the sensor
+        axes, rotated by ``sensors_axis_rotation``).
     ag : float
-        Effective pole area (m²).
+        Area of one pole face (m²).
     nw : int or float
-        Number of turns per coil (windings).
+        Number of turns of one electromagnet, i.e. of all the coils that
+        carry the current of one control axis.
     frequency : array_like, optional
         Frequency vector in rad/s used to evaluate the controller
         frequency response and build the equivalent stiffness and damping
@@ -1769,8 +2364,9 @@ class MagneticBearingElement(BearingElement):
         Angular position of the magnetic pole relative to the rotor x
         axis (radians). Default is 0.39269908 (approximately 22.5°).
     k_amp : float or list of float, optional
-        Power amplifier gain (V/A). Can be a scalar value or a list of
-        two values, one for each axis. Default is 1.
+        Power amplifier gain (A/V): coil current per unit of controller
+        output. Can be a scalar value or a list of two values, one for
+        each axis. Default is 1.
     k_sense : float or list of float, optional
         Displacement sensor gain (V/m). Can be a scalar value or a list
         of two values, one for each axis. Default is 1.
@@ -1794,6 +2390,17 @@ class MagneticBearingElement(BearingElement):
         isotropic stiffness and damping into the anisotropic matrices
         in the rotor coordinates. Default is 0.78539816
         (approximately 45°).
+    sensor_node : int, optional
+        Node where the displacement used for feedback is measured.
+        If not provided, it defaults to the actuator node ``n``,
+        representing a collocated sensor-actuator configuration.
+    static_load : array_like, optional
+        Static force (Fx, Fy) that the bearing exerts on the rotor in
+        equilibrium (N), in the global x and y directions; to carry a rotor
+        weight W, use (0, W). When given, ``ki`` and ``ks`` are linearized
+        at the operating point that holds this load instead of at the
+        nominal point (centered rotor, no control current). Default is
+        None.
     tag : str, optional
         Label used to identify the element in the rotor model.
     n_link : int, optional
@@ -1814,13 +2421,13 @@ class MagneticBearingElement(BearingElement):
     i0 : float or numpy.ndarray
         Bias current applied to the coils (A) in each controlled axis.
     ag : float
-        Effective pole area (m²).
+        Area of one pole face (m²).
     nw : float
-        Number of turns per coil (windings).
+        Number of turns of one electromagnet.
     alpha : float
         Magnetic pole angle relative to the rotor x axis (radians).
     k_amp : numpy.ndarray
-        Amplifier gains for each axis (V/A).
+        Amplifier gains for each axis (A/V).
     k_sense : numpy.ndarray
         Sensor gains for each axis (V/m).
     kp_pid, kd_pid, ki_pid : float
@@ -1832,11 +2439,17 @@ class MagneticBearingElement(BearingElement):
     frequency : numpy.ndarray
         Frequency vector in rad/s used to compute the equivalent
         stiffness and damping matrices.
-    ks : float
-        Negative electromagnetic stiffness constant obtained from the
-        linearization of the magnetic force.
-    ki : float
-        Electromagnetic current-to-force gain.
+    ks : float or numpy.ndarray
+        Negative electromagnetic stiffness (N/m) obtained from the
+        linearization of the magnetic force; one value per control axis
+        when the axes differ.
+    ki : float or numpy.ndarray
+        Electromagnetic current-to-force gain (N/A); one value per control
+        axis when the axes differ.
+    k_eq, c_eq : numpy.ndarray
+        Equivalent stiffness (N/m) and damping (N·s/m) in the control axes
+        over ``frequency``; shape ``(2, len(frequency))`` when the two axes
+        differ.
     kxx, kxy, kyx, kyy : numpy.ndarray
         Frequency-dependent stiffness coefficients in the rotor x–y
         coordinates (N/m).
@@ -1864,6 +2477,19 @@ class MagneticBearingElement(BearingElement):
     magnetic_force_vw : list
         Time history of the magnetic forces expressed in the local
         pole coordinates.
+    sensor_node : int
+        Node where the displacement used for feedback is measured.
+        It is equal to ``n`` for a collocated configuration.
+    is_non_collocated : bool
+        Whether the sensor and actuator are located at different nodes.
+    static_load : numpy.ndarray or None
+        Static force (Fx, Fy) held by the bearing (N).
+    static_current : numpy.ndarray
+        Static control current of each control axis at the operating
+        point (A); zero without ``static_load``.
+    static_displacement : numpy.ndarray
+        Static rotor displacement along each control axis at the operating
+        point (m); zero when the controller has integral action.
 
     Notes
     -----
@@ -1874,9 +2500,17 @@ class MagneticBearingElement(BearingElement):
       obtained from the real and imaginary parts of the closed-loop
       controller frequency response.
     - The same controller is assumed for both controlled axes.
+    - With ``static_load``, each control axis is linearized at its
+      equilibrium. The bias is symmetric and the amplifiers are unipolar:
+      when the control current exceeds the bias, the opposite coil carries
+      no current and a single electromagnet holds the load. With integral
+      action the rotor stays centered; without it, the rotor moves until
+      the static controller force, ``-k_amp * k_sense * C(0) * x``, holds
+      the load. Fringing, iron reluctance and magnetic saturation are not
+      modeled.
     - The method get_analog_controller builds the continuous-time
       controller associated with the element, build_controller creates
-      the discrete-time state-space representation, and compute_pid_amb
+      the discrete-time state-space representation, and compute_amb_controller
       uses this representation to compute the magnetic forces for
       time-domain simulations.
 
@@ -1887,7 +2521,7 @@ class MagneticBearingElement(BearingElement):
     build_controller
         Discretize the analog controller and initialize the internal
         state-space representation.
-    compute_pid_amb
+    compute_amb_controller
         Compute the control force generated by the AMB controller
         for a single axis.
 
@@ -1944,12 +2578,15 @@ class MagneticBearingElement(BearingElement):
         n_f=10_000,
         controller_transfer_function=None,
         sensors_axis_rotation=0.78539816,
+        sensor_node=None,
+        static_load=None,
         tag=None,
         n_link=None,
         scale_factor=1,
         color="#355d7a",
         **kwargs,
     ):
+
         self.g0 = is_scalar(g0, "g0")
         self.i0 = is_scalar_or_list(i0, 2, "i0")
         self.ag = is_scalar(ag, "ag")
@@ -1979,6 +2616,11 @@ class MagneticBearingElement(BearingElement):
             if controller_transfer_function is not None
             else None
         )
+        if isinstance(sensor_node, bool) or (
+            sensor_node is not None and not isinstance(sensor_node, (int, np.integer))
+        ):
+            raise TypeError("sensor_node must be an integer or None.")
+        self.sensor_node = int(n if sensor_node is None else sensor_node)
 
         # Control system (state matrices and state vector)
         self.A_c = None
@@ -2013,6 +2655,15 @@ class MagneticBearingElement(BearingElement):
             * self.ag
             / (4.0 * self.g0**2)
         )
+
+        self.static_load = None
+        self.static_current = np.zeros(2)
+        self.static_displacement = np.zeros(2)
+        if static_load is not None:
+            self.static_load = np.asarray(static_load, dtype=float)
+            if self.static_load.shape != (2,):
+                raise ValueError("static_load must have two values (Fx, Fy).")
+            ki, ks = self._linearize_at_static_load()
 
         self.ks = ks
         self.ki = ki
@@ -2050,8 +2701,23 @@ class MagneticBearingElement(BearingElement):
         C_real = Hjw.real
         C_imag = Hjw.imag
 
-        self.k_eq = ks + ki * self.k_amp * self.k_sense * C_real
-        self.c_eq = ki * self.k_amp * self.k_sense * C_imag * np.divide(1, omega)
+        loop_gain = np.array(
+            [
+                self.axis_gain(ki, axis)
+                * self.axis_gain(self.k_amp, axis)
+                * self.axis_gain(self.k_sense, axis)
+                for axis in range(2)
+            ]
+        )
+        position_stiffness = np.array([self.axis_gain(ks, axis) for axis in range(2)])
+        k_axes = position_stiffness[:, None] + loop_gain[:, None] * C_real
+        c_axes = loop_gain[:, None] * C_imag * np.divide(1, omega)
+
+        isotropic = np.array_equal(k_axes[0], k_axes[1]) and np.array_equal(
+            c_axes[0], c_axes[1]
+        )
+        self.k_eq = k_axes[0] if isotropic else k_axes
+        self.c_eq = c_axes[0] if isotropic else c_axes
 
         rotation_matrix = np.array(
             [
@@ -2075,9 +2741,9 @@ class MagneticBearingElement(BearingElement):
         c_xy = []
         c_yx = []
         c_yy = []
-        for omega_i, k, c in zip(omega, self.k_eq, self.c_eq):
-            k_equivalent_matrix = np.array([[k, 0], [0, k]])
-            c_equivalent_matrix = np.array([[c, 0], [0, c]])
+        for k_v, k_w, c_v, c_w in zip(*k_axes, *c_axes, strict=True):
+            k_equivalent_matrix = np.diag([k_v, k_w])
+            c_equivalent_matrix = np.diag([c_v, c_w])
 
             k_xy_axis_matrix = (
                 inv_rotation_matrix @ k_equivalent_matrix @ rotation_matrix
@@ -2113,6 +2779,109 @@ class MagneticBearingElement(BearingElement):
             color=color,
         )
 
+    def _controller_static_gain(self):
+        """Return the DC gain C(0) of the analog controller, inf with integral action."""
+        controller = self.get_analog_controller()
+        num = np.atleast_1d(np.squeeze(np.array(controller.num, dtype=float)))
+        den = np.atleast_1d(np.squeeze(np.array(controller.den, dtype=float)))
+        while num.size > 1 and den.size > 1 and num[-1] == 0 and den[-1] == 0:
+            num, den = num[:-1], den[:-1]
+        if den[-1] == 0:
+            return np.inf
+        return num[-1] / den[-1]
+
+    def _linearize_at_static_load(self):
+        """Linearize each control axis at the equilibrium that holds ``static_load``.
+
+        Returns
+        -------
+        ki, ks : float or numpy.ndarray
+            Current gain (N/A) and position stiffness (N/m) at the operating
+            point; one value per control axis when the axes differ.
+        """
+        magnet = np.pi * 1e-7 * self.nw**2 * self.ag * np.cos(self.alpha)
+        g0 = float(self.g0)
+        angle = float(self.sensors_axis_rotation)
+        rotation = np.array(
+            [[np.cos(angle), np.sin(angle)], [-np.sin(angle), np.cos(angle)]]
+        )
+        axis_loads = rotation @ self.static_load
+        static_gain = self._controller_static_gain()
+
+        def coil_currents(control_current, axis):
+            bias = self.axis_gain(self.i0, axis)
+            return max(bias + control_current, 0.0), max(bias - control_current, 0.0)
+
+        def force(displacement, control_current, axis):
+            top, bottom = coil_currents(control_current, axis)
+            return magnet * (
+                top**2 / (g0 - displacement) ** 2 - bottom**2 / (g0 + displacement) ** 2
+            )
+
+        ki_axes, ks_axes = np.zeros(2), np.zeros(2)
+        for axis, load in enumerate(axis_loads):
+            bias = self.axis_gain(self.i0, axis)
+            loop_gain = (
+                self.axis_gain(self.k_amp, axis)
+                * self.axis_gain(self.k_sense, axis)
+                * static_gain
+            )
+            if np.isinf(loop_gain):
+                displacement = 0.0
+                control_current = load * g0**2 / (4 * magnet * bias)
+                if abs(control_current) > bias:
+                    control_current = np.sign(load) * (
+                        g0 * np.sqrt(abs(load) / magnet) - bias
+                    )
+            else:
+
+                def residual(x, axis=axis, load=load, loop_gain=loop_gain):
+                    return force(x, -loop_gain * x, axis) - load
+
+                grid = np.linspace(-0.999 * g0, 0.999 * g0, 4001)
+                values = np.array([residual(x) for x in grid])
+                brackets = np.flatnonzero(np.sign(values[:-1]) != np.sign(values[1:]))
+                if brackets.size == 0:
+                    raise ValueError(
+                        f"The controller cannot hold a static load of {load:.4g} N "
+                        f"on control axis {axis}."
+                    )
+                nearest = brackets[np.argmin(np.abs(grid[brackets]))]
+                displacement = brentq(
+                    residual, grid[nearest], grid[nearest + 1], xtol=1e-15 * g0
+                )
+                control_current = -loop_gain * displacement
+
+            top, bottom = coil_currents(control_current, axis)
+            gap_top, gap_bottom = g0 - displacement, g0 + displacement
+            ki_axes[axis] = 2 * magnet * (top / gap_top**2 + bottom / gap_bottom**2)
+            ks_axes[axis] = (
+                -2 * magnet * (top**2 / gap_top**3 + bottom**2 / gap_bottom**3)
+            )
+            if (
+                not np.isinf(loop_gain)
+                and ks_axes[axis] + ki_axes[axis] * loop_gain <= 0
+            ):
+                raise ValueError(
+                    f"The controller cannot hold a static load of {load:.4g} N "
+                    f"on control axis {axis}: the static stiffness at the "
+                    "equilibrium is not positive."
+                )
+            self.static_current[axis] = control_current
+            self.static_displacement[axis] = displacement
+
+        same_axes = np.allclose(ki_axes[0], ki_axes[1], rtol=1e-12, atol=0) and (
+            np.allclose(ks_axes[0], ks_axes[1], rtol=1e-12, atol=0)
+        )
+        if same_axes:
+            return ki_axes[0], ks_axes[0]
+        return ki_axes, ks_axes
+
+    @property
+    def is_non_collocated(self):
+        """Return whether the sensor and actuator are at different nodes."""
+        return self.sensor_node != self.n
+
     def _hover_info(self, frequency=None):
         """Generate hover information for magnetic bearing element.
 
@@ -2136,9 +2905,16 @@ class MagneticBearingElement(BearingElement):
         if self.tag is not None:
             hovertemplate = f"Tag: {self.tag}<br>" + hovertemplate
 
+        bias = ", ".join(f"{i:.2f}" for i in np.atleast_1d(self.i0))
+        static_load = ""
+        if self.static_load is not None:
+            fx, fy = self.static_load
+            static_load = f"Static Load (x, y): {fx:.2f}, {fy:.2f} N<br>"
+
         hovertemplate += (
             f"Air Gap (g0): {self.g0:.4e} m<br>"
-            f"Bias Current (i0): {self.i0:.2f} A<br>"
+            f"Bias Current (i0): {bias} A<br>"
+            f"{static_load}"
             f"Pole Area: {self.ag:.4e} m²<br>"
             f"Windings: {self.nw:.0f}<br>"
             f"PID Kp: {self.kp_pid:.3e}<br>"
@@ -2153,7 +2929,9 @@ class MagneticBearingElement(BearingElement):
 
         return customdata, hovertemplate
 
-    def compute_amb_controller(self, current_offset, setpoint, disp, dof_index):
+    def compute_amb_controller(
+        self, current_offset, setpoint, disp, dof_index, disp_actuator=None
+    ):
         """Compute AMB control force for one axis using the discrete controller.
 
         This routine evaluates the discrete-time controller output for the selected
@@ -2163,15 +2941,28 @@ class MagneticBearingElement(BearingElement):
         state vectors are available.
 
         The calculation follows:
-        1) Compute the control output for the current error
-           u = C_c @ x_c[dof_index] + D_c * error, where
-           error = setpoint - disp.
-        2) Update the controller state
-           x_c[dof_index] = A_c @ x_c[dof_index] + B_c * error.
-        3) Form the coil signal
-           signal_pid = current_offset + u.
-        4) Map current to force
-           F = ki * signal_pid + ks * disp.
+
+        1) Compute the control output for the sensed error,
+           ``u = C_c @ x_c[dof_index] + D_c * error``, where
+           ``error = k_sense * (setpoint - disp)``.
+        2) Update the controller state,
+           ``x_c[dof_index] = A_c @ x_c[dof_index] + B_c * error``.
+        3) Form the coil current through the power amplifier,
+           ``signal_pid = current_offset + k_amp * u``.
+        4) Map current to force,
+           ``F = ki * signal_pid - ks * disp_actuator``.
+
+        Steps 1 and 3 apply the same sensor and amplifier gains as the
+        frequency-domain model, so for a static error the force equals
+        ``-k_eq(0) * disp`` with ``k_eq = ks + ki * k_amp * k_sense * C``.
+        ``k_amp`` and ``k_sense`` may be given per axis; ``dof_index``
+        selects the value.
+
+        ``ks`` is negative (ISO 14839-1) and is treated as a stiffness, the
+        same quantity that enters ``k_eq = ks + ki * k_amp * k_sense * C``.
+        The corresponding force is ``-ks * disp_actuator``, which has the
+        same sign as the displacement: the rotor is pulled toward the
+        closer pole (destabilizing negative stiffness).
 
         Parameters
         ----------
@@ -2180,9 +2971,19 @@ class MagneticBearingElement(BearingElement):
         setpoint : float
             Reference position for the controlled axis (usually zero).
         disp : float
-            Measured displacement at the controlled axis.
+            Measured displacement at the *sensor* node, used to compute the
+            control error. For a non-collocated AMB this is generally not
+            the same physical point as the actuator.
         dof_index : int
             Axis selector within the AMB element: 0 for x, 1 for y.
+        disp_actuator : float, optional
+            Displacement at the *actuator* node, used only for the ``ks``
+            term. ``ks`` is the electromagnet's own negative stiffness, a
+            physical property of the real air gap at the actuator pole
+            faces, so it must always be evaluated at the actuator's own
+            displacement -- never at the sensor's, even when sensor and
+            actuator are not collocated. If omitted, defaults to ``disp``,
+            which reproduces the previous (collocated) behavior.
 
         Returns
         -------
@@ -2214,18 +3015,55 @@ class MagneticBearingElement(BearingElement):
         ...     current_offset=0.0, setpoint=0.0, disp=2e-4, dof_index=0
         ... )
         >>> force  # doctest: +ELLIPSIS
-        -0.945195...
+        0.912374...
         >>> current  # doctest: +ELLIPSIS
         -0.003533...
         """
-        err = setpoint - disp
+        if disp_actuator is None:
+            disp_actuator = disp
+
+        k_sense = self.axis_gain(self.k_sense, dof_index)
+        k_amp = self.axis_gain(self.k_amp, dof_index)
+        ki = self.axis_gain(self.ki, dof_index)
+        ks = self.axis_gain(self.ks, dof_index)
+
+        err = k_sense * (setpoint - disp)
         u = self.C_c @ self.x_c[dof_index] + self.D_c * err
         self.x_c[dof_index] = self.A_c @ self.x_c[dof_index] + self.B_c * err
 
-        signal_pid = current_offset + u
-        magnetic_force = self.ki * signal_pid + self.ks * disp
+        signal_pid = current_offset + k_amp * u
+        magnetic_force = ki * signal_pid - ks * disp_actuator
 
         return magnetic_force.item(), signal_pid.item()
+
+    @staticmethod
+    def axis_gain(gain, dof_index):
+        """Return the value of a per-axis parameter for one control axis.
+
+        Used for the sensor and amplifier gains and for the electromagnetic
+        coefficients ``ki`` and ``ks``.
+
+        Parameters
+        ----------
+        gain : float or array_like
+            Scalar value shared by both axes, or two values (one per axis).
+        dof_index : int
+            Axis selector: 0 for the first axis, 1 for the second.
+
+        Returns
+        -------
+        float
+            Value of the selected axis.
+
+        Examples
+        --------
+        >>> MagneticBearingElement.axis_gain(1.75, 1)
+        1.75
+        >>> MagneticBearingElement.axis_gain([60.0, 80.0], 1)
+        80.0
+        """
+        gain = np.atleast_1d(np.asarray(gain, dtype=float))
+        return float(gain[dof_index] if gain.size == 2 else gain[0])
 
     def get_analog_controller(self):
         """
@@ -2261,7 +3099,7 @@ class MagneticBearingElement(BearingElement):
         See Also
         --------
         build_controller : Discretizes the analog controller and initializes its state matrices.
-        compute_pid_amb : Uses the controller to compute active magnetic bearing control forces.
+        compute_amb_controller : Uses the controller to compute active magnetic bearing control forces.
 
         Examples
         --------
@@ -2340,12 +3178,12 @@ class MagneticBearingElement(BearingElement):
         - The resulting discrete-time controller is represented in state-space form
           using control.ss().
         - This method must be called before executing any function that updates the
-          controller states, such as compute_pid_amb().
+          controller states, such as compute_amb_controller().
 
         See Also
         --------
         get_analog_controller : Builds or returns the analog controller transfer function.
-        compute_pid_amb : Computes the control force generated by the AMB controller.
+        compute_amb_controller : Computes the control force generated by the AMB controller.
 
         Examples
         --------
@@ -2483,13 +3321,7 @@ class CylindricalBearing(BearingElement):
     ):
         self.n = n
 
-        self.speed = []
-        for spd in speed:
-            if spd == 0:
-                # replace 0 speed with small value to avoid errors
-                self.speed.append(0.1)
-            else:
-                self.speed.append(spd)
+        self.speed = list(speed)
         self.weight = weight
         self.bearing_length = bearing_length
         self.journal_diameter = journal_diameter
@@ -2503,7 +3335,7 @@ class CylindricalBearing(BearingElement):
                     setattr(self, attr, kwargs.pop(attr))
             super().__init__(
                 n,
-                frequency=self.speed,
+                speed=self.speed,
                 tag=tag,
                 scale_factor=scale_factor,
                 color=color,
@@ -2537,12 +3369,17 @@ class CylindricalBearing(BearingElement):
             )
             self.roots.append(poly.roots())
 
-        # select real root between 0 and 1
+        # select the real root between 0 and 1, one per speed
         self.root = []
-        for roots in self.roots:
-            for root in roots:
-                if (0 < root < 1) and np.isreal(root):
-                    self.root.append(np.real(root))
+        for spd, roots in zip(self.speed, self.roots, strict=True):
+            real_roots = [np.real(r) for r in roots if np.isreal(r) and 0 < r < 1]
+            if spd <= 0 or len(real_roots) != 1:
+                raise ValueError(
+                    "CylindricalBearing has no equilibrium eccentricity at "
+                    f"{spd:g} rad/s. The short bearing solution needs a rotating "
+                    "journal, so every speed must be greater than zero."
+                )
+            self.root.append(real_roots[0])
 
         self.eccentricity = [np.sqrt(root) for root in self.root]
         self.attitude_angle = [
@@ -2561,7 +3398,7 @@ class CylindricalBearing(BearingElement):
         ]
         coefficients_dict = {coeff: [] for coeff in coefficients}
 
-        for e, spd in zip(self.eccentricity, self.speed):
+        for e, spd in zip(self.eccentricity, self.speed, strict=True):
             π = np.pi
             # fmt: off
             h0 = 1 / (π ** 2 * (1 - e ** 2) + 16 * e ** 2) ** (3 / 2)
@@ -2574,7 +3411,7 @@ class CylindricalBearing(BearingElement):
             bvv = h0 * 2 * π * (π ** 2 * (1 - e ** 2) ** 2 + 48 * e ** 2) / (e * np.sqrt(1 - e ** 2))
             # fmt: on
             for coeff, term in zip(
-                coefficients, [auu, auv, avu, avv, buu, buv, bvu, bvv]
+                coefficients, [auu, auv, avu, avv, buu, buv, bvu, bvv], strict=True
             ):
                 if coeff[0] == "k":
                     coefficients_dict[coeff].append(weight / radial_clearance * term)
@@ -2585,7 +3422,7 @@ class CylindricalBearing(BearingElement):
 
         super().__init__(
             n,
-            frequency=self.speed,
+            speed=self.speed,
             tag=tag,
             scale_factor=scale_factor,
             color=color,
@@ -2663,12 +3500,12 @@ def bearing_example():
     Examples
     --------
     >>> bearing = bearing_example()
-    >>> bearing.frequency[0]
+    >>> bearing.speed[0]
     0.0
     """
     w = np.linspace(0, 200, 11)
     bearing = BearingElement(
-        n=0, kxx=1e6, kyy=0.8e6, cxx=2e2, cyy=1.5e2, kzz=1e5, czz=0.5e2, frequency=w
+        n=0, kxx=1e6, kyy=0.8e6, cxx=2e2, cyy=1.5e2, kzz=1e5, czz=0.5e2, speed=w
     )
     return bearing
 
@@ -2687,9 +3524,9 @@ def seal_example():
     Examples
     --------
     >>> seal = seal_example()
-    >>> seal.frequency[0]
+    >>> seal.speed[0]
     0.0
     """
     w = np.linspace(0, 200, 11)
-    seal = SealElement(n=0, kxx=1e6, kyy=0.8e6, cxx=2e2, cyy=1.5e2, frequency=w)
+    seal = SealElement(n=0, kxx=1e6, kyy=0.8e6, cxx=2e2, cyy=1.5e2, speed=w)
     return seal

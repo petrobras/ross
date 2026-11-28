@@ -2,7 +2,8 @@ import time
 
 import numpy as np
 from scipy import signal
-from scipy.linalg import eigh, block_diag
+from scipy.linalg import eigh, block_diag, matrix_balance
+import control as ct
 from copy import deepcopy
 
 from ross import MagneticBearingElement
@@ -85,10 +86,11 @@ class AmbTimeResponse:
         self.b_c = None  # Controller B matrices
         self.c_c = None  # Controller C matrices
         self.d_c = None  # Controller D matrices
-        self.A_cl = None  # Closed-loop system A matrix
-        self.B_cl = None  # Closed-loop system B matrix
-        self.C_cl = None  # Closed-loop system C matrix
+        self.A_cl = None  # Closed-loop system A matrix (balanced coordinates)
+        self.B_cl = None  # Closed-loop system B matrix (balanced coordinates)
+        self.C_cl = None  # Closed-loop system C matrix (balanced coordinates)
         self.D_cl = None  # Closed-loop system D matrix
+        self.state_scaling = None  # Physical closed-loop state = state_scaling * z
 
         # Current Physical State
         self.x = None  # Complete physical state vector
@@ -179,16 +181,21 @@ class AmbTimeResponse:
             # Controller
             C_s = ct.ss(amb.get_analog_controller())
 
-            # Add twice for X/Y channels
-            for _ in range(2):
+            # One controller per control axis. The sensor gain scales the
+            # controller input and the amplifier gain its output, so the
+            # controller blocks map displacement (m) to coil current (A),
+            # matching k_eq = ks + ki * k_amp * k_sense * C in the
+            # frequency-domain model.
+            for axis in range(2):
+                k_sense = amb.axis_gain(amb.k_sense, axis)
+                k_amp = amb.axis_gain(amb.k_amp, axis)
                 self.a_c.append(C_s.A)
-                self.b_c.append(C_s.B)
-                self.c_c.append(C_s.C)
-                self.d_c.append(C_s.D)
+                self.b_c.append(C_s.B * k_sense)
+                self.c_c.append(k_amp * C_s.C)
+                self.d_c.append(k_amp * C_s.D * k_sense)
 
-            # Constants
-            self.k_i.extend([amb.ki, amb.ki])
-            self.k_s.extend([amb.ks, amb.ks])
+            self.k_i.extend([amb.axis_gain(amb.ki, axis) for axis in range(2)])
+            self.k_s.extend([amb.axis_gain(amb.ks, axis) for axis in range(2)])
             self.node.extend([amb.n, amb.n])
 
         # Removing AMBs from model
@@ -224,6 +231,29 @@ class AmbTimeResponse:
         Constructs the A_cl, B_cl, C_cl, and D_cl matrices for the system
         in closed-loop with the magnetic bearing controllers, considering
         the bearing orientation and coupling effects.
+
+        Sign convention: ``k_s`` is negative (ISO 14839-1) and is a
+        *stiffness*, the same quantity that enters the rotor stiffness
+        matrix through ``MagneticBearingElement``. The force it produces on
+        the rotor is therefore ``-k_s * x``, which points in the same
+        direction as the displacement (destabilizing). This is why
+        ``K_x`` appears as ``-K_x`` in the dynamics and force outputs.
+
+        The controllers come from a transfer function, so their state-space
+        realization is a companion form whose entries span many orders of
+        magnitude. Left untouched, the resulting A_cl has a 1-norm around
+        1e26 and the matrix exponential that `scipy.signal.lsim` computes
+        overflows to NaN. The closed-loop realization is therefore rescaled
+        by `scipy.linalg.matrix_balance`, a diagonal similarity transform
+        that leaves the input-output behavior unchanged. The balancing is
+        applied to the whole system matrix [[A_cl, B_cl], [C_cl, 0]], so
+        B_cl and C_cl are conditioned together with A_cl, and only the state
+        is rescaled: the inputs and outputs keep their physical units.
+
+        The stored A_cl, B_cl and C_cl are therefore in balanced
+        coordinates. Their state z relates to the physical closed-loop state
+        x (modal displacements, modal velocities and controller states) by
+        x = state_scaling * z, element by element.
 
         Examples
         --------
@@ -285,7 +315,7 @@ class AmbTimeResponse:
                 [
                     M_m_inv
                     @ Phi_T
-                    @ (phi @ R_T @ (K_x - K_i @ D_c) @ R @ phi_t - K)
+                    @ (phi @ R_T @ (-K_x - K_i @ D_c) @ R @ phi_t - K)
                     @ Phi,
                     -M_m_inv @ C_m,
                     M_m_inv @ Phi_T @ phi @ R_T @ K_i @ C_c,
@@ -308,11 +338,11 @@ class AmbTimeResponse:
                 [phi_t @ Phi, zeros(n_c, m), zeros(n_c, n)],
                 [R @ phi_t @ Phi, zeros(n_c, m), zeros(n_c, n)],
                 [
-                    R_T @ (K_x - K_i @ D_c) @ R @ phi_t @ Phi,
+                    R_T @ (-K_x - K_i @ D_c) @ R @ phi_t @ Phi,
                     zeros(n_c, m),
                     R_T @ K_i @ C_c,
                 ],
-                [(K_x - K_i @ D_c) @ R @ phi_t @ Phi, zeros(n_c, m), K_i @ C_c],
+                [(-K_x - K_i @ D_c) @ R @ phi_t @ Phi, zeros(n_c, m), K_i @ C_c],
                 [-D_c @ R @ phi_t @ Phi, zeros(n_c, m), C_c],
             ]
         )
@@ -326,6 +356,21 @@ class AmbTimeResponse:
                 [zeros(n_c, n_c), zeros(n_c, N)],
             ]
         )
+
+        n_z, n_in = self.B_cl.shape
+        n_out = self.C_cl.shape[0]
+        system = np.zeros((n_z + n_in + n_out, n_z + n_in + n_out))
+        system[:n_z, :n_z] = self.A_cl
+        system[:n_z, n_z : n_z + n_in] = self.B_cl
+        system[n_z + n_in :, :n_z] = self.C_cl
+        _, T = matrix_balance(system, permute=False)
+        self.state_scaling = T.diagonal()[:n_z]
+
+        self.A_cl = (
+            self.A_cl * self.state_scaling[None, :] / self.state_scaling[:, None]
+        )
+        self.B_cl = self.B_cl / self.state_scaling[:, None]
+        self.C_cl = self.C_cl * self.state_scaling[None, :]
 
     def run(self):
         """
@@ -379,7 +424,7 @@ class AmbTimeResponse:
 
         x_c_0 = np.zeros((self.n_x_c, 1))
 
-        z_0 = np.block([[x_0], [d_x0], [x_c_0]]).reshape(-1)
+        z_0 = np.block([[x_0], [d_x0], [x_c_0]]).reshape(-1) / self.state_scaling
 
         self.t, self.y, _ = signal.lsim(sys, U=u, T=self.t, X0=z_0)
         print(f"Simulation time: {time.time() - tic:.2f} seconds")

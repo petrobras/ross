@@ -1,3 +1,7 @@
+from warnings import warn
+
+import numpy as np
+
 from ross import SealElement, HolePatternSeal, LabyrinthSeal
 from ross.units import check_units
 from prettytable import PrettyTable
@@ -18,14 +22,21 @@ class HybridSeal(SealElement):
     **Theoretical Approach:**
 
     1. **Iterative Pressure Matching**:
+
        - Uses bisection method to find intermediate pressure between seal stages
        - Ensures mass conservation: leakage into hole-pattern = leakage from labyrinth
        - Convergence criterion based on relative leakage difference
 
     2. **Combined Rotordynamic Coefficients**:
-       - Direct and cross-coupled stiffness (K), damping (C), and mass (M) coefficients
+
+       - Direct and cross-coupled stiffness (K) and damping (C) coefficients
        - Series combination: forces from both seals are added
-       - Frequency-dependent coefficients for each operating speed
+       - Both stages store K and C at the whirl frequency, with zero mass
+         terms. With ``frequency``, both are taken at each of its entries and
+         the sum is the hybrid K and C there. For a 1-D table the labyrinth
+         stage is at synchronous whirl and the hole-pattern stage at
+         ``excitation_ratio * speed`` (1.0 by default, so the sum is the
+         hybrid K and C at synchronous whirl)
 
     Parameters
     ----------
@@ -34,22 +45,28 @@ class HybridSeal(SealElement):
 
     n : int
         Node in which the hybrid seal will be located.
-    shaft_radius : float, pint.Quantity
-        Radius of shaft (m).
+    shaft_diameter : float, pint.Quantity
+        Diameter of the shaft (m).
     inlet_pressure : float
         Total inlet pressure at labyrinth entrance (Pa).
     outlet_pressure : float
         Final outlet pressure at hole-pattern exit (Pa).
     inlet_temperature : float
         Inlet temperature (K).
-    frequency : float, list, pint.Quantity,
+    speed : float, list, pint.Quantity,
         Shaft rotational speed(s) (rad/s).
-        Can be a single value or list of frequencies.
+        Can be a single value or list of speeds.
+    frequency : array, pint.Quantity, optional
+        Whirl (excitation) frequencies (rad/s). The interface pressure is
+        matched with the synchronous (1-D) stages; when ``frequency`` is
+        given, both stages are then rebuilt at the converged pressure with a
+        2-D (speed, frequency) coefficient table and the element carries the
+        combined 2-D table. Default is None (1-D table over the speed axis).
     gas_composition : dict, optional
         Gas composition as a dictionary {component: molar_fraction}.
         Example: {"Nitrogen": 0.79, "Oxygen": 0.21} for air.
-    molar : float, pint.Quantity, optional
-        Molecular mass (kg/kgmol). For Air: molar=28.97 kg/kgmol.
+    molar_mass : float, pint.Quantity, optional
+        Molecular mass (kg/kgmol). For Air: molar_mass=28.97 kg/kgmol.
         Required if gas_composition is None. Default is None.
     gamma : float, optional
         Gas constant gamma (Cp/Cv). For Air: gamma=1.4.
@@ -59,60 +76,78 @@ class HybridSeal(SealElement):
 
     hole_pattern_parameters : dict
         Other parameters for hole-pattern seal with the following keys:
+
         - radial_clearance : float, pint.Quantity
             Seal clearance (m).
-        - length : float, pint.Quantity
-            Length of the seal (m).
-        - roughness : float
-            E / D (roughness / diameter) of the shaft.
+        - axial_length : float, pint.Quantity
+            Axial length of the seal (m).
+        - relative_roughness : float
+            Roughness of the rotor surface divided by the radial clearance,
+            dimensionless. The stator is treated as smooth.
         - cell_length : float, pint.Quantity
-            Typical length of a cell in the axial direction (m).
+            Typical length of a cell in the axial direction (m). Not used by
+            the model: the cells act only through their depth.
         - cell_width : float, pint.Quantity
-            Typical length of a cell in the azimuthal direction (m).
+            Typical length of a cell in the azimuthal direction (m). Not used
+            by the model: the cells act only through their depth.
         - cell_depth : float, pint.Quantity
-            Depth of a cell (m).
-        - b_suther : float, optional
+            Depth of the cells (m). For a hole pattern, use the
+            volume-equivalent depth: hole depth times hole-area ratio.
+        - gas_model : str, optional
+            "ideal" (perfect gas with the Sutherland viscosity) or "real"
+            (properties tabulated from the equation of state of ccp; requires
+            gas_composition). Default is "ideal". With "real", the property
+            table of the hole-pattern stage is rebuilt at every step of the
+            interface-pressure search, which takes minutes for a
+            multi-component natural gas under HEOS.
+        - sutherland_b : float, optional
             b coefficient for the Sutherland viscosity model.
             Required if gas_composition is None. Default is None.
-        - s_suther : float, optional
+        - sutherland_s : float, optional
             s coefficient for the Sutherland viscosity model.
             Required if gas_composition is None. Default is None.
         - preswirl : float, optional
             Ratio of the circumferential velocity of the gas to the surface velocity of the shaft.
             Default is 0.0.
-        - entr_coef : float, optional
+        - entrance_loss_coefficient : float, optional
             Entrance loss coefficient.
             Default is 0.1.
-        - exit_coef : float, optional
+        - exit_loss_coefficient : float, optional
             Exit loss coefficient.
             Default is 0.5.
-        - whirl_ratio : float, optional
-            Ratio of whirl frequency to rotational speed.
+        - excitation_ratio : float, optional
+            Ratio of the excitation (whirl) frequency to the rotational
+            speed; 1.0 means synchronous excitation.
             Default is 1.0.
         - nz : int, optional
             Number of discretization points in the axial direction.
             Default is 80.
         - max_iterations : int, optional
-            Maximum number of iterations for basic state calculation.
-            Default is 180.
+            Maximum number of trial integrations of the outlet-pressure
+            search. Default is 180.
         - tolerance : float, optional
-            Tolerance of the solution expressed as a percentage of the pressure differential
-            across the seal. Default is 0.0001.
+            Largest outlet-pressure residual accepted at the end of the
+            search, as a fraction of the pressure drop across the stage.
+            Default is 0.0001.
         - first_step_size : float, optional
-            Initial step for the solution method. It should not be more than 0.01.
+            The first trial entrance pressure is (1 - first_step_size) times
+            the stage inlet pressure; the step is divided by 10 while that
+            trial already passes the outlet pressure or chokes.
             Default is 0.01.
-        - rlx_factor : float, optional
-            Relaxation factor. Should be smaller than 0.1.
+        - relaxation_factor : float, optional
+            Not used: the outlet-pressure search has no relaxed secant step.
+            Kept so that existing scripts and saved files build.
             Default is 0.1.
 
     **Labyrinth Seal Parameters (upstream throttling stage):**
 
     labyrinth_parameters : dict
         Other parameters for labyrinth seal with the following keys:
+
         - radial_clearance : float, pint.Quantity
             Nominal radial clearance (m).
         - n_teeth : int
-            Number of teeth (throttlings). Needs to be <= 30.
+            Number of teeth (throttlings). Must be at least 2.
         - pitch : float, pint.Quantity
             Seal pitch (length of land) or axial cavity length (m).
         - tooth_height : float, pint.Quantity
@@ -127,22 +162,18 @@ class HybridSeal(SealElement):
         - preswirl : float
             Inlet swirl velocity ratio. Positive values for swirl with shaft rotation
             and negative values for swirl against shaft rotations.
-        - tz : list of float, optional
+        - reference_temperatures : list of float, optional
             Temperature at states: [T_state1, T_state2] (deg K).
             Required if gas_composition is None.
             Default is None.
-        - muz : list of float, optional
+        - reference_viscosities : list of float, optional
             Dynamic viscosity at states: [mu_state1, mu_state2] (kg/(m·s)).
             Required if gas_composition is None.
             Default is None.
-        - nprt : int, optional
-            Number of parameters to be printed in the output: 1 maximum, 5 minimum.
-            Default is 1.
-        - iopt1 : int, optional
-            Use or no use of tangential momentum parameters introduced by Jenny and Kanki.
-            Specify value 0 to not use parameters.
-            Specify value 1 to use parameters.
-            Default is 0.
+        - use_jenny_kanki : bool, optional
+            If True, use the tangential momentum parameters introduced by
+            Jenny and Kanki in the swirl velocity calculation.
+            Default is False.
 
     **Hybrid Seal Control Parameters:**
 
@@ -168,14 +199,14 @@ class HybridSeal(SealElement):
     ... }
     >>> holep_params = {
     ...   "radial_clearance": 0.0003,
-    ...   "length": 0.04,
-    ...   "roughness": 0.0001,
+    ...   "axial_length": 0.04,
+    ...   "relative_roughness": 0.0001,
     ...   "cell_length": 0.003,
     ...   "cell_width": 0.003,
     ...   "cell_depth": 0.002,
     ...   "preswirl": 0.8,
-    ...   "entr_coef": 0.5,
-    ...   "exit_coef": 1.0,
+    ...   "entrance_loss_coefficient": 0.5,
+    ...   "exit_loss_coefficient": 1.0,
     ... }
     >>> laby_params = {
     ...   "radial_clearance": Q_(0.25, "mm"),
@@ -185,16 +216,16 @@ class HybridSeal(SealElement):
     ...   "tooth_width": Q_(0.15, "mm"),
     ...   "seal_type": "inter",
     ...   "preswirl": 0.9,
-    ...   "tz": [300.0, 299.5],
-    ...   "muz": [1.85e-05, 1.84e-05],
+    ...   "reference_temperatures": [300.0, 299.5],
+    ...   "reference_viscosities": [1.85e-05, 1.84e-05],
     ... }
     >>> hybrid = HybridSeal(
     ...   n=0,
-    ...   shaft_radius=Q_(25, "mm"),
+    ...   shaft_diameter=Q_(50, "mm"),
     ...   inlet_pressure=500000,
     ...   outlet_pressure=100000,
     ...   inlet_temperature=300.0,
-    ...   frequency=Q_([2000, 3000, 5000], "RPM"),
+    ...   speed=Q_([2000, 3000, 5000], "RPM"),
     ...   gas_composition=gas_composition,
     ...   hole_pattern_parameters=holep_params,
     ...   labyrinth_parameters=laby_params,
@@ -207,15 +238,16 @@ class HybridSeal(SealElement):
     def __init__(
         self,
         n,
-        shaft_radius,
+        shaft_diameter,
         inlet_pressure,
         outlet_pressure,
         inlet_temperature,
-        frequency,
+        speed,
         hole_pattern_parameters,
         labyrinth_parameters,
+        frequency=None,
         gas_composition=None,
-        molar=None,
+        molar_mass=None,
         gamma=None,
         tolerance=1e-6,
         max_iterations=100,
@@ -241,10 +273,10 @@ class HybridSeal(SealElement):
                 inlet_pressure=inlet_pressure,
                 outlet_pressure=interface_pressure,
                 inlet_temperature=inlet_temperature,
-                frequency=frequency,
-                shaft_radius=shaft_radius,
+                speed=speed,
+                shaft_diameter=shaft_diameter,
                 gas_composition=gas_composition,
-                molar=molar,
+                molar_mass=molar_mass,
                 gamma=gamma,
                 **hole_pattern_parameters,
             )
@@ -254,10 +286,10 @@ class HybridSeal(SealElement):
                 inlet_pressure=interface_pressure,
                 outlet_pressure=outlet_pressure,
                 inlet_temperature=inlet_temperature,
-                frequency=frequency,
-                shaft_radius=shaft_radius,
+                speed=speed,
+                shaft_diameter=shaft_diameter,
                 gas_composition=gas_composition,
-                molar=molar,
+                molar_mass=molar_mass,
                 gamma=gamma,
                 **labyrinth_parameters,
             )
@@ -280,18 +312,54 @@ class HybridSeal(SealElement):
             self.leakage_laby_history.append(laby_leakage)
             self.leakage_hole_history.append(hole_leakage)
 
+        if convergence_leakage > tolerance:
+            warn(
+                f"The interface pressure did not converge after {iteration} "
+                f"iterations (relative leakage mismatch {convergence_leakage:.3e}, "
+                f"tolerance {tolerance:.3e})."
+            )
+
+        if frequency is not None:
+            holep = HolePatternSeal(
+                n=n,
+                inlet_pressure=inlet_pressure,
+                outlet_pressure=interface_pressure,
+                inlet_temperature=inlet_temperature,
+                speed=speed,
+                frequency=frequency,
+                shaft_diameter=shaft_diameter,
+                gas_composition=gas_composition,
+                molar_mass=molar_mass,
+                gamma=gamma,
+                **hole_pattern_parameters,
+            )
+            laby = LabyrinthSeal(
+                n=n,
+                inlet_pressure=interface_pressure,
+                outlet_pressure=outlet_pressure,
+                inlet_temperature=inlet_temperature,
+                speed=speed,
+                frequency=frequency,
+                shaft_diameter=shaft_diameter,
+                gas_composition=gas_composition,
+                molar_mass=molar_mass,
+                gamma=gamma,
+                **labyrinth_parameters,
+            )
+
         self.laby = laby
         self.hole_pattern = holep
         self.interface_pressure = interface_pressure
         self.n_iterations = iteration
 
         coefficients_dict = {
-            c: [l + h for l, h in zip(getattr(laby, c), getattr(holep, c))]
+            c: (np.array(getattr(laby, c)) + np.array(getattr(holep, c))).tolist()
             for c in laby._get_coefficient_list()
         }
 
         super().__init__(
             n,
+            speed=speed,
             frequency=frequency,
             seal_leakage=laby_leakage,
             color=color,
@@ -459,7 +527,7 @@ class HybridSeal(SealElement):
         kwargs : optional
             Additional key word arguments can be passed to change the plot layout only
             (e.g. width=1000, height=800, ...).
-            *See Plotly Python Figure Reference for more information.
+            See Plotly Python Figure Reference for more information.
 
         Returns
         -------

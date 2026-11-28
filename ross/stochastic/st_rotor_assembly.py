@@ -499,9 +499,9 @@ class ST_Rotor(object):
         Parameters
         ----------
         inp : int
-            Input DoF.
+            Global degree of freedom where the unit force is applied.
         out : int
-            Output DoF.
+            Global degree of freedom where the response is read.
         speed_range : array, optional
             Array with the desired range of frequencies.
             Default is 0 to 1.5 x highest damped natural frequency.
@@ -548,9 +548,9 @@ class ST_Rotor(object):
         # Monte Carlo - results storage
         for i, rotor in enumerate(iter(self)):
             results = rotor.run_freq_response(speed_range, modes)
-            freq_resp[:, i] = results.freq_resp[inp, out, :]
-            velc_resp[:, i] = results.velc_resp[inp, out, :]
-            accl_resp[:, i] = results.accl_resp[inp, out, :]
+            freq_resp[:, i] = results.freq_resp[out, inp, :]
+            velc_resp[:, i] = results.velc_resp[out, inp, :]
+            accl_resp[:, i] = results.accl_resp[out, inp, :]
 
         results = ST_FrequencyResponseResults(
             speed_range, freq_resp, velc_resp, accl_resp
@@ -644,7 +644,7 @@ class ST_Rotor(object):
         if len(force.shape) == 3:
             # Monte Carlo - results storage
             i = 0
-            for rotor, F in zip(iter(self), force):
+            for rotor, F in zip(iter(self), force, strict=True):
                 t_, y, x = rotor.time_response(speed, F, time_range, ic)
                 xout[i] = x
                 yout[i] = y
@@ -784,7 +784,7 @@ class ST_Rotor(object):
         if len(is_random):
             i = 0
             unbalance_args = self._random_var(is_random, args_dict)
-            for rotor, args in zip(iter(self), unbalance_args):
+            for rotor, args in zip(iter(self), unbalance_args, strict=True):
                 results = rotor.run_unbalance_response(*args)
                 forced_resp[i] = results.forced_resp
                 velc_resp[i] = results.velc_resp

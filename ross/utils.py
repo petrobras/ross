@@ -12,6 +12,7 @@ from numpy.fft import fft
 from numpy import linalg as la
 from plotly import graph_objects as go
 from copy import deepcopy as copy
+from ross.units import check_units
 from scipy.integrate import cumulative_trapezoid as integrate
 
 
@@ -98,6 +99,21 @@ def dump_data_numpy(data, file):
             toml.dump(data, f, encoder=toml.TomlNumpyEncoder())
 
 
+def cast_numpy_types(obj):
+    """Recursively cast NumPy data types to native Python types."""
+    if isinstance(obj, dict):
+        return {k: cast_numpy_types(v) for k, v in obj.items()}
+    elif isinstance(obj, (list, tuple)):
+        casted = [cast_numpy_types(i) for i in obj]
+        return type(obj)(casted)
+    elif isinstance(obj, np.generic):
+        return obj.item()
+    elif isinstance(obj, np.ndarray):
+        return obj.tolist()
+    else:
+        return obj
+
+
 class DataNotFoundError(Exception):
     """
     An exception indicating that the data could not be found in the file.
@@ -132,7 +148,7 @@ def read_table_file(file, element, sheet_name=0, n=0, sheet_type="Model"):
     Examples
     --------
     >>> import os
-    >>> file_path = os.path.dirname(os.path.realpath(__file__)) + '/tests/data/shaft_si.xls'
+    >>> file_path = os.path.dirname(os.path.realpath(__file__)) + '/data/shaft_si.xls'
     >>> read_table_file(file_path, "shaft", sheet_type="Model", sheet_name="Model") # doctest: +ELLIPSIS
     {'L': [0.03...
     """
@@ -154,14 +170,14 @@ def read_table_file(file, element, sheet_name=0, n=0, sheet_type="Model"):
         optional_parameter_columns["cyy"] = ["cyy"]
         optional_parameter_columns["cxy"] = ["cxy"]
         optional_parameter_columns["cyx"] = ["cyx"]
-        optional_parameter_columns["frequency"] = ["frequency", "speed"]
+        optional_parameter_columns["speed"] = ["speed", "frequency"]
         default_dictionary["kyy"] = None
         default_dictionary["kxy"] = 0
         default_dictionary["kyx"] = 0
         default_dictionary["cyy"] = None
         default_dictionary["cxy"] = 0
         default_dictionary["cyx"] = 0
-        default_dictionary["frequency"] = None
+        default_dictionary["speed"] = None
     elif element == "shaft":
         if sheet_type == "Model":
             header_key_word = "od_left"
@@ -394,9 +410,7 @@ def read_table_file(file, element, sheet_name=0, n=0, sheet_type="Model"):
     if convert_to_rad_per_sec:
         for i in range(0, df.shape[0]):
             if element == "bearing":
-                parameters["frequency"][i] = (
-                    parameters["frequency"][i] * 0.104_719_755_119_7
-                )
+                parameters["speed"][i] = parameters["speed"][i] * 0.104_719_755_119_7
     parameters.update(new_materials)
     return parameters
 
@@ -458,8 +472,8 @@ def visualize_matrix(rotor, matrix, frequency=None, **kwargs):
 
         A[np.ix_(g_dofs, g_dofs)] += elm_matrix
 
-        for l0, g0 in zip(l_dofs, g_dofs):
-            for l1, g1 in zip(l_dofs, g_dofs):
+        for l0, g0 in zip(l_dofs, g_dofs, strict=True):
+            for l1, g1 in zip(l_dofs, g_dofs, strict=True):
                 if elm_matrix[l0, l1] != 0:
                     E[g0, g1].append(
                         "<br>"
@@ -1091,6 +1105,62 @@ def make_speed_array(speed, t):
     return speed, displacement, acceleration
 
 
+@check_units
+def speed_range_from_endpoints(
+    speed_start, speed_stop, num_points=None, points_factor=20
+):
+    """Make an evenly spaced speed range from its end points.
+
+    Each end point can be given in any speed unit. When ``num_points`` is not
+    given, it grows with the square root of the span, so a narrow range gets a
+    finer step than a wide one: the step is about ``sqrt(span) / points_factor``
+    rad/s, and doubling the span multiplies the number of points by about 1.4.
+
+    The range is meant for the analyses that sweep the speed, such as
+    :py:meth:`ross.Rotor.run_campbell`, :py:meth:`ross.Rotor.run_freq_response`
+    and :py:meth:`ross.Rotor.run_unbalance_response`. The Campbell curves are
+    smooth and each of their points is a full modal analysis, so a lower
+    ``points_factor`` (around 4) is enough for them.
+
+    Parameters
+    ----------
+    speed_start : float, pint.Quantity
+        First speed of the range (rad/s).
+    speed_stop : float, pint.Quantity
+        Last speed of the range (rad/s). Must be greater than ``speed_start``.
+    num_points : int, optional
+        Number of points of the range, both end points included.
+        Default is ``ceil(points_factor * sqrt(speed_stop - speed_start))``,
+        with the span in rad/s, limited to the interval [20, 2000].
+    points_factor : float, optional
+        Factor of the default number of points. Default is 20.
+
+    Returns
+    -------
+    speed_range : np.ndarray
+        Evenly spaced speeds (rad/s).
+
+    Examples
+    --------
+    >>> from ross.units import Q_
+    >>> speed_range = speed_range_from_endpoints(Q_(0, "Hz"), Q_(3000, "RPM"))
+    >>> len(speed_range), round(speed_range[-1], 2)
+    (355, 314.16)
+    >>> len(speed_range_from_endpoints(Q_(0, "RPM"), Q_(3000, "RPM"), num_points=31))
+    31
+    """
+    span = speed_stop - speed_start
+    if span <= 0:
+        raise ValueError("speed_stop must be greater than speed_start.")
+
+    if num_points is None:
+        num_points = int(np.clip(np.ceil(points_factor * np.sqrt(span)), 20, 2000))
+    elif num_points < 2:
+        raise ValueError("num_points must be at least 2.")
+
+    return np.linspace(speed_start, speed_stop, int(num_points))
+
+
 def assemble_C_K_matrices(elements, C0, K0, *args):
     """Assemble damping and stiffness matrices considering
     specified elements a rotor.
@@ -1233,12 +1303,12 @@ def convert_6dof_to_4dof(rotor):
     new_rotor = copy(rotor)
 
     # Modify matrix methods to get 4 dof matrices
-    new_rotor.M = lambda frequency=None, synchronous=False: remove_dofs(
-        rotor.M(frequency=frequency, synchronous=synchronous)
+    new_rotor.M = lambda frequency=None, speed=None, synchronous=False: remove_dofs(
+        rotor.M(frequency=frequency, speed=speed, synchronous=synchronous)
     )
-    new_rotor.K = lambda frequency: remove_dofs(rotor.K(frequency))
+    new_rotor.K = lambda frequency, speed=None: remove_dofs(rotor.K(frequency, speed))
     new_rotor.Ksdt = lambda: remove_dofs(rotor.Ksdt())
-    new_rotor.C = lambda frequency: remove_dofs(rotor.C(frequency))
+    new_rotor.C = lambda frequency, speed=None: remove_dofs(rotor.C(frequency, speed))
     new_rotor.G = lambda: remove_dofs(rotor.G())
 
     # Because of lru_cache, we need to unwrap the methods
@@ -1297,12 +1367,16 @@ def convert_6dof_to_torsional(rotor):
     dofs = [i for i in range(rotor.ndof) if (i - 5) % 6 != 0 or i < 5]
 
     # Modify matrix methods to get 1 (torsional only) dof matrices
-    new_rotor.M = lambda frequency=None, synchronous=False: remove_dofs(
-        rotor.M(frequency=frequency, synchronous=synchronous), dofs
+    new_rotor.M = lambda frequency=None, speed=None, synchronous=False: remove_dofs(
+        rotor.M(frequency=frequency, speed=speed, synchronous=synchronous), dofs
     )
-    new_rotor.K = lambda frequency: remove_dofs(rotor.K(frequency), dofs)
+    new_rotor.K = lambda frequency, speed=None: remove_dofs(
+        rotor.K(frequency, speed), dofs
+    )
     new_rotor.Ksdt = lambda: remove_dofs(rotor.Ksdt(), dofs)
-    new_rotor.C = lambda frequency: remove_dofs(rotor.C(frequency), dofs)
+    new_rotor.C = lambda frequency, speed=None: remove_dofs(
+        rotor.C(frequency, speed), dofs
+    )
     new_rotor.G = lambda: remove_dofs(rotor.G(), dofs)
 
     # Because of lru_cache, we need to unwrap the methods
@@ -1609,19 +1683,23 @@ def is_scalar_or_list(parameter, list_len, parameter_name):
     ValueError
         If the parameter is neither a scalar nor a list with the specified number of elements.
     """
-    raise_ex = False
-    if not is_scalar(parameter, parameter_name):
-        raise_ex = True
+    if isinstance(parameter, np.ndarray) and parameter.ndim == 0:
+        parameter = parameter.item()
 
-    if isinstance(parameter, list) and len(parameter) != list_len:
-        raise_ex = True
+    if not isinstance(parameter, (list, tuple, np.ndarray)):
+        return is_scalar(parameter, parameter_name)
 
-    if raise_ex:
+    is_number = [
+        isinstance(value, (int, float, np.integer, np.floating))
+        and not isinstance(value, (bool, np.bool_))
+        for value in parameter
+    ]
+    if len(parameter) != list_len or not all(is_number):
         raise ValueError(
             f"{parameter_name} must be scalar or a list with {list_len} items."
         )
 
-    return np.array(parameter)
+    return np.array(parameter, dtype=float)
 
 
 def is_transfer_function_or_none(parameter, parameter_name):
@@ -1734,3 +1812,152 @@ def is_scalar(parameter, parameter_name):
         raise ValueError(f"{parameter_name} must be a scalar.")
 
     return np.array(parameter)
+
+
+def check_dict_keys(name, value, keys):
+    """Raise an error if a configuration dictionary does not have exactly the keys.
+
+    Parameters
+    ----------
+    name : str
+        Name of the parameter, used in the error message.
+    value : dict
+        Configuration dictionary given by the user.
+    keys : list
+        Keys the dictionary must have.
+
+    Raises
+    ------
+    ValueError
+        If keys are missing or unknown keys are given.
+    """
+    missing = [key for key in keys if key not in value]
+    unknown = [key for key in value if key not in keys]
+
+    if missing or unknown:
+        raise ValueError(
+            f"'{name}' must have the keys {keys}. "
+            f"Missing: {missing}. Unknown: {unknown}."
+        )
+
+
+def downsample_figure(fig, n_out):
+    """Downsample each Scatter in the figure to at most n_out points.
+
+    Traces with more than n_out points are reduced with the MinMaxLTTB
+    algorithm from tsdownsample when it is installed
+    (``pip install "ross-rotordynamics[downsample]"``). Without it, each trace
+    is split into ``(n_out - 2) // 2`` buckets of consecutive samples and the
+    lowest and highest sample of every bucket are kept, together with the
+    first and last samples. Both keep only original samples, and both keep the
+    peaks and valleys that define the shape of the curve.
+
+    Parameters
+    ----------
+    fig : plotly.graph_objects.Figure
+        The figure to downsample.
+    n_out : int or None
+        The maximum number of points of each trace. Values below 4 are raised
+        to 4, the first and last samples and the lowest and highest sample. If
+        None, the figure is returned unchanged.
+
+    Returns
+    -------
+    plotly.graph_objects.Figure
+        The downsampled figure.
+
+    Examples
+    --------
+    >>> x = np.linspace(0, 1, 10_000)
+    >>> fig = downsample_figure(go.Figure(go.Scatter(x=x, y=np.sin(40 * x))), 500)
+    >>> len(fig.data[0].x) <= 500
+    True
+    """
+    if n_out is None:
+        return fig
+
+    n_out = max(int(n_out), 4)
+
+    try:
+        from tsdownsample import MinMaxLTTBDownsampler
+    except ImportError:
+        downsample = _min_max_indices
+    else:
+        downsample = MinMaxLTTBDownsampler().downsample
+
+    for trace in fig.data:
+        y = np.asarray(trace.y)
+
+        if y.size <= n_out:
+            continue
+
+        x = np.ascontiguousarray(trace.x, dtype=np.float64)
+        y = np.ascontiguousarray(y, dtype=np.float64)
+        idx = downsample(x, y, n_out=n_out)
+        trace.x = x[idx]
+        trace.y = y[idx]
+
+    return fig
+
+
+def _min_max_indices(x, y, n_out):
+    """Return the indices of the samples kept by the min-max decimation.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+        The x data, sorted. It is not used: the buckets hold equal numbers of
+        samples, which matches equal x intervals for evenly spaced data.
+    y : numpy.ndarray
+        The y data.
+    n_out : int
+        The maximum number of indices returned.
+
+    Returns
+    -------
+    numpy.ndarray
+        Sorted indices of the first and last samples and of the lowest and
+        highest sample of each bucket.
+    """
+    n_buckets = (n_out - 2) // 2
+    bucket_size = -(-y.size // n_buckets)
+    n_buckets = -(-y.size // bucket_size)
+    padded = np.concatenate([y, np.full(n_buckets * bucket_size - y.size, y[-1])])
+    buckets = padded.reshape(n_buckets, bucket_size)
+    start = np.arange(n_buckets) * bucket_size
+    idx = np.concatenate(
+        [
+            [0, y.size - 1],
+            start + buckets.argmin(axis=1),
+            start + buckets.argmax(axis=1),
+        ]
+    )
+    return np.unique(np.minimum(idx, y.size - 1))
+
+
+def limit_data_range(x, y, range_limits):
+    """Limit the range of the x and y data to the given range limits.
+    Parameters
+    ----------
+    x : numpy.ndarray
+        The x data.
+    y : numpy.ndarray
+        The y data.
+    range_limits : tuple
+        The range limits.
+
+    Returns
+    -------
+    tuple
+        The limited x and y data.
+    """
+    if range_limits is None:
+        return x, y
+
+    delta = 0.01 * (range_limits[1] - range_limits[0])
+    mask = (x >= range_limits[0] - delta) & (x <= range_limits[1] + delta)
+
+    if not np.any(mask):
+        raise ValueError(f"No data within the range {range_limits}.")
+
+    return x[mask], y[mask]

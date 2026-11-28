@@ -1,22 +1,31 @@
 import pickle
+import warnings
+from copy import deepcopy
 from pathlib import Path
 from tempfile import tempdir
 
 import numpy as np
 import pytest
+from scipy import linalg as la
 from scipy.signal import find_peaks
 from numpy.testing import assert_allclose, assert_almost_equal, assert_equal
 
 from ross import SensitivityResults
 from ross.bearing_seal_element import *
+from ross.coupling_element import CouplingElement
 from ross.disk_element import *
 from ross.materials import Material, steel
+from ross.motors.motor_element import motor_example
+from ross.coupling_element import CouplingElement
+from ross.bearings.magnetic.amb_models import rotor_example_amb_simple
+from ross.multi_rotor.multi_rotor import two_shaft_rotor_example
 from ross.point_mass import *
 from ross.probe import Probe
 from ross.rotor_assembly import *
 from ross.rotor_assembly import _shaft_envelope
 from ross.shaft_element import *
 from ross.units import Q_
+from ross.utils import convert_6dof_to_4dof, convert_6dof_to_torsional
 from ross.results import AmbTimeResponseResults
 
 
@@ -401,6 +410,44 @@ def rotor3():
     return Rotor(shaft_elem, [disk0, disk1], [bearing0, bearing1])
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "junk",
+        None,
+        {"n": 3, "kxx": 1e6},
+        Material(name="add_elements_mat", rho=7800, E=2e11, G_s=8e10),
+        [DiskElement(n=3, m=1, Id=0.1, Ip=0.2)],
+    ],
+    ids=["str", "None", "dict", "Material", "nested-list"],
+)
+def test_add_elements_rejects_invalid(rotor3, invalid):
+    # Reference: ROSS 3.0.0 raised ValueError for any object that is not
+    # a shaft, disk, bearing or point mass element.
+    with pytest.raises(ValueError, match="is not a valid element"):
+        rotor3.add_elements([invalid])
+
+
+def test_add_elements_valid(rotor3):
+    seal = SealElement(n=3, kxx=1e6, kyy=0.8e6, cxx=2e2, cyy=1.5e2)
+    disk = DiskElement(n=5, m=32, Id=0.2, Ip=0.3)
+    point_mass = PointMass(n=3, m=1.0)
+    motor = motor_example()
+
+    new_rotor = rotor3.add_elements([seal, disk, point_mass, motor])
+
+    assert len(new_rotor.bearing_elements) == len(rotor3.bearing_elements) + 1
+    assert len(new_rotor.disk_elements) == len(rotor3.disk_elements) + 1
+    assert len(new_rotor.point_mass_elements) == 1
+    added_seals = [b for b in new_rotor.bearing_elements if isinstance(b, SealElement)]
+    assert [s.n for s in added_seals] == [3]
+    assert sorted(d.n for d in new_rotor.disk_elements) == [2, 4, 5]
+    assert new_rotor.point_mass_elements[0].n == 3
+    assert_allclose(new_rotor.m_disks, rotor3.m_disks + 32)
+    assert rotor3.motor_element is None
+    assert new_rotor.motor_element == motor
+
+
 def test_add_nodes_simple(rotor3):
     new_nodes_pos = [0.42, 1.036]
     modified_rotor = rotor3.add_nodes(new_nodes_pos)
@@ -728,36 +775,22 @@ def test_freq_response_w_force(rotor4):
     assert_allclose(mag[0:2, :], mag_exp[0:2, :])
     assert_allclose(mag[3:5, :], mag_exp[2:4, :])
 
-    freq_resp = rotor4.run_unbalance_response(2, 0.001, 0, frequency=omega)
+    freq_resp = rotor4.run_unbalance_response(2, 0.001, 0, speed_range=omega)
     mag = abs(freq_resp.forced_resp)
     assert_allclose(mag[0:2, :], mag_exp[0:2, :])
     assert_allclose(mag[3:5, :], mag_exp[2:4, :])
 
-    freq_resp = rotor4.run_unbalance_response(2, 0.001, 0, frequency=omega)
+    freq_resp = rotor4.run_unbalance_response(2, 0.001, 0, speed_range=omega)
     mag = abs(freq_resp.forced_resp)
     assert_allclose(mag[0:2, :], mag_exp[0:2, :])
     assert_allclose(mag[3:5, :], mag_exp[2:4, :])
 
     freq_resp = rotor4.run_unbalance_response(
-        [2, 3], [0.001, 0.001], [0.0, 0], frequency=omega
+        [2, 3], [0.001, 0.001], [0.0, 0], speed_range=omega
     )
     mag = abs(freq_resp.forced_resp)
     assert_allclose(mag[0:2, :], mag_exp_2_unb[0:2, :])
     assert_allclose(mag[3:5, :], mag_exp_2_unb[2:4, :])
-
-
-def test_mesh_convergence(rotor3):
-    rotor3.convergence(n_eigval=0, err_max=1e-08)
-    modal3 = rotor3.run_modal(speed=0)
-
-    assert_allclose(len(rotor3.shaft_elements), 96, atol=0)
-    assert_allclose(modal3.wn[0], 82.653037335, atol=1e-02)
-    assert_allclose(rotor3.shaft_elements[0].L, 0.015625, atol=1e-06)
-    assert_allclose(rotor3.disk_elements[0].n, 32, atol=0)
-    assert_allclose(rotor3.disk_elements[1].n, 64, atol=0)
-    assert_allclose(rotor3.bearing_elements[0].n, 0, atol=0)
-    assert_allclose(rotor3.bearing_elements[1].n, 96, atol=0)
-    assert rotor3.error_arr[-1] <= 1e-08 * 100
 
 
 def test_static_analysis_rotor3(rotor3):
@@ -978,8 +1011,166 @@ def rotor9():
     return rotor9
 
 
+def _ratios(rotor):
+    return [elm.L / max(elm.odl, elm.odr) for elm in rotor.shaft_elements]
+
+
+@pytest.mark.parametrize("max_ld", [1.0, 0.5, 0.25])
+def test_refine_mesh_keeps_every_element_under_the_ratio(rotor3, max_ld):
+    refined = rotor3.refine_mesh(max_ld=max_ld)
+    # rotor3's elements are 0.25 m long and 0.05 m across: L/D = 5.
+    parts = int(np.ceil(5 / max_ld))
+    assert len(refined.shaft_elements) == parts * len(rotor3.shaft_elements)
+    assert max(_ratios(refined)) <= max_ld * (1 + 1e-9)
+    assert_almost_equal(refined.m, rotor3.m)
+    assert_almost_equal(refined.CG, rotor3.CG)
+    assert_almost_equal(refined.Ip, rotor3.Ip)
+    # Every node the rotor had is still there, and every disk and bearing is
+    # where it was along the shaft.
+    for pos in rotor3.nodes_pos:
+        assert np.min(np.abs(np.array(refined.nodes_pos) - pos)) < 1e-12
+    for before, after in zip(
+        rotor3.disk_elements + rotor3.bearing_elements,
+        refined.disk_elements + refined.bearing_elements,
+        strict=True,
+    ):
+        assert_almost_equal(
+            refined.nodes_pos[refined.nodes.index(after.n)],
+            rotor3.nodes_pos[rotor3.nodes.index(before.n)],
+        )
+
+
+def test_refine_mesh_cuts_as_few_parts_as_the_ratio_allows(rotor3):
+    # L/D = 5 exactly at 1/5: whole; a hair under it: two parts.
+    assert len(rotor3.refine_mesh(max_ld=5.0).shaft_elements) == 6
+    assert len(rotor3.refine_mesh(max_ld=4.99).shaft_elements) == 12
+    # Nor does floating point cut one: 0.07 / (0.7 * 0.1) is 1.0000000000000002.
+    shaft = ShaftElement(L=0.07, idl=0, odl=0.1, material=steel)
+    rotor = Rotor(
+        [shaft],
+        bearing_elements=[
+            BearingElement(n=0, kxx=1e6, cxx=0),
+            BearingElement(n=1, kxx=1e6, cxx=0),
+        ],
+    )
+    assert len(rotor.refine_mesh(max_ld=0.7).shaft_elements) == 1
+
+
+def test_refine_mesh_leaves_the_original_rotor_alone(rotor3):
+    before = [(elm.n, elm.L) for elm in rotor3.shaft_elements]
+    rotor3.refine_mesh(max_ld=0.5)
+    assert [(elm.n, elm.L) for elm in rotor3.shaft_elements] == before
+
+
+def test_refine_mesh_converges_the_natural_frequencies(rotor3):
+    coarse = rotor3.run_modal(speed=0).wn[:4]
+    fine = rotor3.refine_mesh(max_ld=0.5).run_modal(speed=0).wn[:4]
+    finer = rotor3.refine_mesh(max_ld=0.25).run_modal(speed=0).wn[:4]
+    # Refining past the API 684 preference changes the first four frequencies
+    # by far less than getting there did.
+    assert np.max(np.abs(finer / fine - 1)) < 1e-3
+    assert np.max(np.abs(finer / fine - 1)) < np.max(np.abs(finer / coarse - 1))
+
+
+def test_refine_mesh_cuts_a_tapered_element_by_its_thicker_end():
+    shaft = ShaftElement(L=1.0, idl=0.0, odl=0.1, idr=0.0, odr=0.2, material=steel)
+    rotor = Rotor(
+        [shaft],
+        bearing_elements=[
+            BearingElement(n=0, kxx=1e6, cxx=0),
+            BearingElement(n=1, kxx=1e6, cxx=0),
+        ],
+    )
+    refined = rotor.refine_mesh(max_ld=0.5)
+    # 1.0 / (0.5 * 0.2) = 10 parts, the diameters interpolated between them.
+    assert len(refined.shaft_elements) == 10
+    assert_allclose(
+        [elm.odl for elm in refined.shaft_elements], np.linspace(0.1, 0.19, 10)
+    )
+    assert_almost_equal(refined.m, rotor.m)
+
+
+def test_refine_mesh_cuts_layered_elements_together(rotor9):
+    refined = rotor9.refine_mesh(max_ld=0.5)
+    assert_almost_equal(refined.m, rotor9.m)
+    assert_almost_equal(refined.CG, rotor9.CG)
+    # Elements on the same pair of nodes still share it, and every layer of
+    # a span is as long as the others.
+    spans = {}
+    for elm in refined.shaft_elements:
+        spans.setdefault(elm.n, set()).add(round(elm.L, 12))
+    assert all(len(lengths) == 1 for lengths in spans.values())
+    # Cut by the largest outer diameter of the span.
+    for n, (length,) in spans.items():
+        largest = max(
+            max(elm.odl, elm.odr) for elm in refined.shaft_elements if elm.n == n
+        )
+        assert length <= 0.5 * largest * (1 + 1e-9)
+
+
+def test_refine_mesh_does_not_cut_a_coupling():
+    shafts = [ShaftElement(L=0.25, idl=0, odl=0.05, material=steel) for _ in range(2)]
+    coupling = CouplingElement(m_l=1, m_r=1, Ip_l=0.01, Ip_r=0.01, o_d=0.05, L=0.2, n=2)
+    after = ShaftElement(L=0.25, idl=0, odl=0.05, material=steel, n=3)
+    rotor = Rotor(
+        shafts + [coupling, after],
+        bearing_elements=[
+            BearingElement(n=0, kxx=1e6, cxx=0),
+            BearingElement(n=4, kxx=1e6, cxx=0),
+        ],
+    )
+    refined = rotor.refine_mesh(max_ld=0.5)
+    couplings = [
+        elm for elm in refined.shaft_elements if isinstance(elm, CouplingElement)
+    ]
+    assert len(couplings) == 1
+    assert_almost_equal(couplings[0].L, 0.2)
+    assert len(refined.shaft_elements) == 3 * 10 + 1
+
+
+def test_refine_mesh_warns_about_elements_too_short_to_fix():
+    shafts = [
+        ShaftElement(L=0.004, idl=0, odl=0.05, material=steel),
+        ShaftElement(L=0.25, idl=0, odl=0.05, material=steel),
+    ]
+    rotor = Rotor(
+        shafts,
+        bearing_elements=[
+            BearingElement(n=0, kxx=1e6, cxx=0),
+            BearingElement(n=2, kxx=1e6, cxx=0),
+        ],
+    )
+    with pytest.warns(UserWarning, match="n=0 .L/D = 0.08"):
+        refined = rotor.refine_mesh(max_ld=0.5)
+    assert_almost_equal(refined.shaft_elements[0].L, 0.004)
+
+
+@pytest.mark.parametrize(
+    "max_ld, min_ld", [(0, 0.1), (-1, 0.1), (0.5, -0.1), (0.5, 0.6)]
+)
+def test_refine_mesh_refuses_ratios_that_mean_nothing(rotor3, max_ld, min_ld):
+    with pytest.raises(ValueError):
+        rotor3.refine_mesh(max_ld=max_ld, min_ld=min_ld)
+
+
+def test_refine_mesh_cuts_every_element_in_a_number_of_parts(rotor3):
+    refined = rotor3.refine_mesh(parts=4)
+    assert len(refined.shaft_elements) == 4 * len(rotor3.shaft_elements)
+    assert_allclose([elm.L for elm in refined.shaft_elements], 0.25 / 4)
+    assert_almost_equal(refined.m, rotor3.m)
+    # One part is the rotor as it is; the ratio is not looked at.
+    assert len(rotor3.refine_mesh(parts=1).shaft_elements) == 6
+    assert len(rotor3.refine_mesh(max_ld=0.01, parts=2).shaft_elements) == 12
+
+
+@pytest.mark.parametrize("parts", [0, -2, 1.5, "3", True])
+def test_refine_mesh_refuses_parts_that_are_not_a_count(rotor3, parts):
+    with pytest.raises(ValueError):
+        rotor3.refine_mesh(parts=parts)
+
+
 def test_add_nodes_complex(rotor9):
-    new_nodes_pos = [1.244, 0.052, 1.637]
+    new_nodes_pos = [1.303, 0.054, 1.713]
     modified_rotor = rotor9.add_nodes(new_nodes_pos)
 
     assert_equal(modified_rotor.nodes[-1], rotor9.nodes[-1] + len(new_nodes_pos))
@@ -999,7 +1190,7 @@ def test_add_nodes_complex(rotor9):
         + modified_rotor.shaft_elements_length[2],
         rotor9.shaft_elements_length[1],
     )
-    assert_equal(modified_rotor.nodes_pos[2], 0.052)
+    assert_equal(modified_rotor.nodes_pos[2], 0.054)
 
     assert_equal(
         modified_rotor.shaft_elements[67].L, modified_rotor.shaft_elements[68].L
@@ -1013,7 +1204,7 @@ def test_add_nodes_complex(rotor9):
         + modified_rotor.shaft_elements_length[42],
         rotor9.shaft_elements_length[40],
     )
-    assert_equal(modified_rotor.nodes_pos[42], 1.244)
+    assert_equal(modified_rotor.nodes_pos[42], 1.303)
 
     for i, elm in enumerate(rotor9.disk_elements):
         assert_equal(modified_rotor.disk_elements[i].n, elm.n + 1)
@@ -1107,7 +1298,7 @@ def test_static_analysis_rotor6(rotor6):
 def test_static_analysis_rotor9(rotor9):
     static = rotor9.run_static()
     assert_allclose(sum(static.bearing_forces.values()), rotor9.m * 9.8065)
-    assert_almost_equal(static.bearing_forces["node_7"], 1216.2827567768297)
+    assert_almost_equal(static.bearing_forces["node_7"], 1179.828331515445)
 
 
 def test_static_analysis_high_stiffness(rotor2):
@@ -1219,78 +1410,6 @@ def test_run_critical_speed(rotor5, rotor6):
     assert_almost_equal(results6._wn, wn6, decimal=4)
     assert_almost_equal(results6.log_dec, log_dec6, decimal=4)
     assert_almost_equal(results6.damping_ratio, damping_ratio6, decimal=4)
-
-
-@pytest.fixture
-def coaxrotor():
-    #  Co-axial rotor system with 2 shafts, 4 disks and
-    #  4 bearings (3 to ground and 1 to body)
-    i_d = 0
-    o_d = 0.05
-    n = 10
-    L = [0.25 for _ in range(n)]
-
-    axial_shaft = [ShaftElement(l, i_d, o_d, material=steel) for l in L]
-
-    i_d = 0.25
-    o_d = 0.30
-    n = 6
-    L = [0.25 for _ in range(n)]
-
-    coaxial_shaft = [ShaftElement(l, i_d, o_d, material=steel) for l in L]
-
-    disk0 = DiskElement.from_geometry(
-        n=1, material=steel, width=0.07, i_d=0.05, o_d=0.28
-    )
-    disk1 = DiskElement.from_geometry(
-        n=9, material=steel, width=0.07, i_d=0.05, o_d=0.28
-    )
-    disk2 = DiskElement.from_geometry(
-        n=13, material=steel, width=0.07, i_d=0.20, o_d=0.48
-    )
-    disk3 = DiskElement.from_geometry(
-        n=15, material=steel, width=0.07, i_d=0.20, o_d=0.48
-    )
-
-    shaft = [axial_shaft, coaxial_shaft]
-    disks = [disk0, disk1, disk2, disk3]
-
-    stfx = 1e6
-    stfy = 1e6
-    bearing0 = BearingElement(0, kxx=stfx, kyy=stfy, cxx=0)
-    bearing1 = BearingElement(10, kxx=stfx, kyy=stfy, cxx=0)
-    bearing2 = BearingElement(11, kxx=stfx, kyy=stfy, cxx=0)
-    bearing3 = BearingElement(8, n_link=17, kxx=stfx, kyy=stfy, cxx=0)
-    bearings = [bearing0, bearing1, bearing2, bearing3]
-
-    return CoAxialRotor(shaft, disks, bearings)
-
-
-def test_coaxial_rotor_assembly(coaxrotor):
-    # fmt: off
-    assert list(coaxrotor.df["shaft_number"]) == [
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
-    ]
-    assert coaxrotor.nodes_pos == [
-        0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5,
-        0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0
-    ]
-    assert list(coaxrotor.df_shaft["nodes_pos_l"]) == [
-        0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25,
-        0.5, 0.75, 1.0, 1.25, 1.5, 1.75
-    ]
-    assert list(coaxrotor.df_shaft["nodes_pos_r"]) == [
-        0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5,
-        0.75, 1.0, 1.25, 1.5, 1.75, 2.0
-    ]
-    assert list(coaxrotor.df["y_pos"].dropna()) == [
-        0.025, 0.05, 0.025, 0.05, 0.025, 0.15, 0.3, 0.3
-    ]
-    assert list(np.round(coaxrotor.df["y_pos_sup"].dropna(), 3)) == [
-        0.319, 0.125, 0.319, 0.444
-    ]
-    # fmt: on
 
 
 def test_from_section():
@@ -1619,28 +1738,32 @@ def test_plot_mode(rotor7):
 
 def test_unbalance(rotor3):
     unb = rotor3.run_unbalance_response(
-        node=0, unbalance_magnitude=1, unbalance_phase=0, frequency=[50, 100]
+        node=0, unbalance_magnitude=1, unbalance_phase=0, speed_range=[50, 100]
     )
     amplitude_expected = np.array([0.003158927232913641, 0.004620055491206476])
-    data = unb.data_magnitude(probe=[(0, 45)], probe_units="deg")
-    assert_allclose(data["Probe 1 - Node 0"], amplitude_expected, rtol=1e-4)
     data = unb.data_magnitude(probe=[Probe(0, Q_(45, "deg"), tag="Probe 1 - Node 0")])
     assert_allclose(data["Probe 1 - Node 0"], amplitude_expected, rtol=1e-4)
+    data = unb.data_magnitude(probe=[Probe(0, Q_(45, "deg"))])
+    assert_allclose(data["Probe 1 - Node 0 (45°)"], amplitude_expected, rtol=1e-4)
     phase_expected = np.array([0.9096239298802793, 1.0057118170915373])
-    data = unb.data_phase(probe=[(0, 45)], probe_units="deg")
-    assert_allclose(data["Probe 1 - Node 0"], phase_expected, rtol=1e-4)
     data = unb.data_phase(probe=[Probe(0, Q_(45, "deg"), tag="Probe 1 - Node 0")])
     assert_allclose(data["Probe 1 - Node 0"], phase_expected, rtol=1e-4)
     amplitude_expected = np.array([0.0035259958428500164, 0.005518031001232163])
-    data = unb.data_magnitude(probe=[(0, "major")])
-    assert_allclose(data["Probe 1 - Node 0"], amplitude_expected, rtol=1e-4)
     data = unb.data_magnitude(probe=[Probe(0, "major", tag="Probe 1 - Node 0")])
     assert_allclose(data["Probe 1 - Node 0"], amplitude_expected, rtol=1e-4)
     phase_expected = np.array([1.5707963267948966, 1.5707963267948966])
-    data = unb.data_phase(probe=[(0, "major")], probe_units="deg")
-    assert_allclose(data["Probe 1 - Node 0"], phase_expected, rtol=1e-4)
     data = unb.data_phase(probe=[Probe(0, "major", tag="Probe 1 - Node 0")])
     assert_allclose(data["Probe 1 - Node 0"], phase_expected, rtol=1e-4)
+
+
+def test_tuple_probes_are_rejected(rotor3):
+    unb = rotor3.run_unbalance_response(
+        node=0, unbalance_magnitude=1, unbalance_phase=0, speed_range=[50, 100]
+    )
+    with pytest.raises(TypeError, match="ross_2to3"):
+        unb.data_magnitude(probe=[(0, 45)])
+    with pytest.raises(TypeError, match="Probe"):
+        unb.plot_phase(probe=[Probe(0, 0), (3, 0, "tag")])
 
 
 def test_deflected_shape(rotor7):
@@ -1654,7 +1777,7 @@ def test_deflected_shape(rotor7):
     )
 
     forced = rotor7.run_unbalance_response(
-        node=0, unbalance_magnitude=1, unbalance_phase=0, frequency=[50]
+        node=0, unbalance_magnitude=1, unbalance_phase=0, speed_range=[50]
     )
     fig = forced.plot_deflected_shape_3d(speed=50)
     # check major axis
@@ -1683,8 +1806,9 @@ def test_deflected_shape(rotor7):
             4.39217194e-05,
         ]
     )
-    assert_allclose(fig.data[-4]["x"][:8], expected_x, rtol=1e-4)
-    assert_allclose(fig.data[-4]["y"][:8], expected_y, rtol=1e-4)
+    # the rotor length runs on the scene y axis and rotor x on the scene x axis
+    assert_allclose(fig.data[-4]["y"][:8], expected_x, rtol=1e-4)
+    assert_allclose(fig.data[-4]["x"][:8], expected_y, rtol=1e-4)
     assert_allclose(fig.data[-4]["z"][:8], expected_z, rtol=1e-4)
 
 
@@ -1781,6 +1905,101 @@ def test_global_index():
     assert pointmass[1].dof_global_index["x_8"] == 45
     assert pointmass[1].dof_global_index["y_8"] == 46
     assert pointmass[1].dof_global_index["z_8"] == 47
+
+
+def _two_element_supported_rotor(point_mass_elements=None, bearing_elements=None):
+    shafts = [ShaftElement(L=0.5, idl=0, odl=0.05, material=steel) for _ in range(2)]
+    if bearing_elements is None:
+        bearing_elements = [
+            BearingElement(n=0, kxx=1e6, cxx=0),
+            BearingElement(n=2, kxx=1e6, cxx=0),
+        ]
+
+    return Rotor(
+        shafts,
+        bearing_elements=bearing_elements,
+        point_mass_elements=point_mass_elements,
+    )
+
+
+def test_point_mass_on_shaft_reuses_dofs_and_modal_is_regular():
+    rotor_without_mass = _two_element_supported_rotor()
+    rotor = _two_element_supported_rotor([PointMass(n=1, mx=2.0, my=3.0, mz=4.0)])
+
+    assert rotor.ndof == rotor_without_mass.ndof == 18
+    assert rotor.point_mass_elements[0].dof_global_index == {
+        "x_1": 6,
+        "y_1": 7,
+        "z_1": 8,
+    }
+
+    delta_mass = rotor.M(0) - rotor_without_mass.M(0)
+    assert_allclose(np.diag(delta_mass)[[6, 7, 8]], [2.0, 3.0, 4.0])
+    assert np.count_nonzero(delta_mass) == 3
+    assert np.linalg.matrix_rank(rotor.M(0)) == rotor.ndof
+    assert not np.any(~rotor.M(0).any(axis=1))
+
+    modal = rotor.run_modal(speed=0, num_modes=3)
+    assert np.isfinite(modal.wn).all()
+
+
+def test_point_mass_on_shaft_participates_in_static_weight():
+    rotor_without_mass = _two_element_supported_rotor()
+    rotor = _two_element_supported_rotor([PointMass(n=1, m=10.0)])
+
+    static_without_mass = rotor_without_mass.run_static()
+    static_with_mass = rotor.run_static()
+
+    assert (
+        np.max(np.abs(static_with_mass.deformation - static_without_mass.deformation))
+        > 0
+    )
+
+
+def test_point_mass_housing_dofs_are_shared_and_n_link_is_preserved():
+    shaft = ShaftElement(L=0.25, idl=0, odl=0.05, material=steel)
+    bearing = BearingElement(n=0, n_link=2, kxx=1e6, cxx=0)
+    support = BearingElement(n=2, kxx=1e6, cxx=0, tag="Support")
+    point_masses = [
+        PointMass(n=2, mx=1.0, my=1.0, mz=1.0),
+        PointMass(n=2, mx=2.0, my=2.0, mz=2.0),
+    ]
+    rotor = Rotor(
+        [shaft],
+        bearing_elements=[bearing, support],
+        point_mass_elements=point_masses,
+    )
+
+    assert rotor.ndof == 15
+    assert rotor.bearing_elements[0].dof_global_index["x_2"] == 12
+    assert rotor.point_mass_elements[0].dof_global_index == {
+        "x_2": 12,
+        "y_2": 13,
+        "z_2": 14,
+    }
+    assert rotor.point_mass_elements[0].dof_global_index == (
+        rotor.point_mass_elements[1].dof_global_index
+    )
+    assert_allclose(np.diag(rotor.M(0))[[12, 13, 14]], [3.0, 3.0, 3.0])
+    assert np.linalg.matrix_rank(rotor.M(0)) == rotor.ndof
+    assert not np.any(~rotor.M(0).any(axis=1))
+
+
+def test_point_mass_n_link_to_shaft_node_reuses_shaft_dofs():
+    bearing = BearingElement(n=0, n_link=2, kxx=1e6, cxx=0)
+    rotor = _two_element_supported_rotor(
+        bearing_elements=[bearing],
+    )
+
+    assert rotor.ndof == 18
+    assert rotor.bearing_elements[0].dof_global_index["x_2"] == 12
+    assert rotor.bearing_elements[0].dof_global_index["y_2"] == 13
+    assert rotor.bearing_elements[0].dof_global_index["z_2"] == 14
+
+
+def test_point_mass_external_node_requires_n_link_connection():
+    with pytest.raises(ValueError, match="neither a shaft node"):
+        _two_element_supported_rotor([PointMass(n=3, m=1.0)])
 
 
 def test_distinct_dof_elements_error():
@@ -2030,8 +2249,8 @@ def rotor8():
     stfy = [1e7, 1.5e7]
     c = [1e3, 1.5e3]
     frequency = [50, 5000]
-    bearing0 = BearingElement(0, kxx=stfx, kyy=stfy, cxx=c, cyy=c, frequency=frequency)
-    bearing1 = BearingElement(6, kxx=stfx, kyy=stfy, cxx=c, cyy=c, frequency=frequency)
+    bearing0 = BearingElement(0, kxx=stfx, kyy=stfy, cxx=c, cyy=c, speed=frequency)
+    bearing1 = BearingElement(6, kxx=stfx, kyy=stfy, cxx=c, cyy=c, speed=frequency)
 
     return Rotor(shaft_elem, [disk0, disk1], [bearing0, bearing1])
 
@@ -2425,32 +2644,32 @@ def test_ucs_rotor9(rotor9):
     exp_rotor_wn = np.array(
         [
             [
-                89.61923786,
-                350.42266504,
-                662.41928664,
-                694.07268245,
-                695.82331031,
+                90.61008116,
+                345.17288671,
+                591.20944338,
+                612.72970144,
+                613.92598754,
             ],
             [
-                124.81086083,
-                523.02183296,
-                1891.18155397,
-                2108.7448203,
-                2111.56014972,
+                127.25397682,
+                531.88354234,
+                1766.94803190,
+                1865.22123161,
+                1867.21300101,
             ],
             [
-                976.61001489,
-                1046.09648924,
-                2047.58519431,
-                3043.40464892,
-                3113.38540495,
+                872.28266421,
+                957.42871826,
+                1946.16059484,
+                2722.09651022,
+                2770.43740998,
             ],
             [
-                2159.64074905,
-                2162.07931839,
-                2321.68023491,
-                4080.81909788,
-                4317.88700623,
+                1915.66260359,
+                1919.16731459,
+                2240.85389447,
+                3736.46879920,
+                3896.44227642,
             ],
         ]
     )
@@ -2460,37 +2679,49 @@ def test_ucs_rotor9(rotor9):
     exp_rotor_wn = np.array(
         [
             [
-                89.61947056,
-                350.61514002,
-                670.08583401,
-                703.98416314,
-                705.86888929,
+                90.61032940,
+                345.44316646,
+                597.36831502,
+                620.20899285,
+                621.48307900,
             ],
             [
-                126.08902134,
-                528.47472934,
-                1971.00830161,
-                2249.52916259,
-                2251.5657217,
+                128.38432230,
+                536.73858193,
+                1867.03010410,
+                1971.69433222,
+                1973.29458066,
             ],
             [
-                1006.73169597,
-                1078.17877977,
-                2100.24701415,
-                3286.9082896,
-                3385.80171304,
+                895.68699558,
+                982.78228065,
+                1977.12173532,
+                2916.65984646,
+                2982.06951457,
             ],
             [
-                2282.84557629,
-                2284.30991972,
-                2383.54778909,
-                4234.40738673,
-                4549.46314886,
+                2009.14924625,
+                2011.57653196,
+                2269.21955902,
+                3868.20262252,
+                4077.38983434,
             ],
         ]
     )
     ucs_results = rotor9.run_ucs(synchronous=True, num=5)
     assert_allclose(ucs_results.wn, exp_rotor_wn, rtol=1e-6)
+
+
+def test_ucs_bearing_speed_range(rotor8):
+    res = rotor8.run_ucs(bearing_speed_range=(100, 1000), num=5)
+    assert len(res.bearing_speed_range) == 30
+    assert_allclose(res.bearing_speed_range[0], 100)
+    assert_allclose(res.bearing_speed_range[-1], 1000)
+
+    res_units = rotor8.run_ucs(bearing_speed_range=Q_((100, 1000), "rad/s"), num=5)
+    assert len(res_units.bearing_speed_range) == 30
+    assert_allclose(res_units.bearing_speed_range[0], 100)
+    assert_allclose(res_units.bearing_speed_range[-1], 1000)
 
 
 def test_pickle(rotor8):
@@ -2517,6 +2748,100 @@ def test_save_load_json(rotor8):
     rotor8_loaded = Rotor.load(file)
 
     assert rotor8 == rotor8_loaded
+
+
+def _save_with_version(rotor, version, file):
+    import toml
+
+    rotor.save(file)
+    data = toml.load(file)
+    data["ross_version"] = version
+    with open(file, "w") as f:
+        toml.dump(data, f)
+
+
+def test_load_warns_only_on_major_minor_mismatch(rotor8):
+    import ross
+
+    major, minor = ross.__version__.split(".")[:2]
+    file = Path(tempdir) / "rotor8_version.toml"
+
+    _save_with_version(rotor8, f"{major}.{minor}.99.dev0", file)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert Rotor.load(file) == rotor8
+
+    _save_with_version(rotor8, f"{major}.{int(minor) + 1}.0", file)
+    with pytest.warns(UserWarning, match="File was created with ROSS"):
+        Rotor.load(file)
+
+    _save_with_version(rotor8, f"{int(major) + 1}.{minor}.0", file)
+    with pytest.warns(UserWarning, match="File was created with ROSS"):
+        Rotor.load(file)
+
+
+def test_compressor_example_does_not_warn_about_version(tmp_path):
+    import toml
+
+    import ross
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rotor = compressor_example()
+
+    major, minor = ross.__version__.split(".")[:2]
+    older = f"{major}.{int(minor) - 1}.0" if int(minor) > 0 else f"{int(major) - 1}.0.0"
+    bundled = Path(ross.__file__).parent / "data/compressor_example.toml"
+    data = toml.load(bundled)
+    data["ross_version"] = older
+    file = tmp_path / "compressor.toml"
+    with open(file, "w") as f:
+        toml.dump(data, f)
+
+    with pytest.warns(UserWarning, match=f"File was created with ROSS {older}"):
+        loaded = Rotor.load(file)
+    assert loaded == rotor
+
+
+@pytest.mark.parametrize("suffix", [".toml", ".json"])
+def test_save_load_keeps_proportional_damping(suffix):
+    rotor = rotor_example_with_damping()
+    file = Path(tempdir) / f"rotor_proportional_damping{suffix}"
+    rotor.save(file)
+    loaded = Rotor.load(file)
+
+    assert loaded.alpha == rotor.alpha
+    assert loaded.beta == rotor.beta
+    assert loaded == rotor
+    assert_allclose(loaded.C(0), rotor.C(0))
+    assert_allclose(loaded.run_modal(0).log_dec, rotor.run_modal(0).log_dec)
+
+
+@pytest.mark.parametrize("suffix", [".toml", ".json"])
+def test_save_load_keeps_modal_damping(rotor8, suffix):
+    rotor = Rotor(
+        rotor8.shaft_elements,
+        rotor8.disk_elements,
+        rotor8.bearing_elements,
+        modal_damping_ratio=np.array([0.02, 0.03]),
+        default_damping_ratio=0.01,
+    )
+    file = Path(tempdir) / f"rotor_modal_damping{suffix}"
+    rotor.save(file)
+    loaded = Rotor.load(file)
+
+    assert loaded.modal_damping_ratio == [0.02, 0.03]
+    assert loaded.default_damping_ratio == 0.01
+    assert loaded == rotor
+    assert_allclose(loaded.C(0), rotor.C(0))
+
+
+def test_rotor_equality_sees_damping(rotor8):
+    damped = Rotor(
+        rotor8.shaft_elements, rotor8.disk_elements, rotor8.bearing_elements, beta=1e-5
+    )
+
+    assert damped != rotor8
 
 
 def disk_traces(fig, tag):
@@ -2584,18 +2909,27 @@ def test_plot_rotor_shaft_envelope():
     assert_allclose(np.nanmin(radius), 0.15)
 
 
+def toggle_button(fig, label):
+    for menu in fig.layout.updatemenus:
+        if menu.buttons[0].label == label:
+            return menu.buttons[0]
+    raise AssertionError(f"no button labelled {label!r}")
+
+
 def test_plot_rotor_mode_buttons(rotor8):
     fig = rotor8.plot_rotor()
-    buttons = fig.layout.updatemenus[0].buttons
 
-    assert [button.label for button in buttons] == [
-        "Bottom: render",
-        "Bottom: section",
-    ]
+    labels = [menu.buttons[0].label for menu in fig.layout.updatemenus]
+    assert labels == ["Show axes", "Bearings: classic", "Bottom: section"]
 
-    for button in buttons:
-        styles, indices = button.args
+    for menu in fig.layout.updatemenus:
+        # the buttons sit below the plot so they never collide with the legend
+        assert menu.y < 0
+        assert len(menu.buttons) == 1
 
+    button = toggle_button(fig, "Bottom: section")
+
+    for styles, indices in (button.args, button.args2):
         # visibility belongs to the legend, restyling it would bring back
         # traces the user has hidden
         assert "visible" not in styles
@@ -2604,8 +2938,83 @@ def test_plot_rotor_mode_buttons(rotor8):
             assert len(values) == len(indices)
 
     # only traces below the center line are morphed
-    for index in buttons[0].args[1]:
+    for index in button.args[1]:
         assert min(fig.data[index]["y"]) < 0
+
+
+def test_plot_rotor_bearing_style_button(rotor8):
+    fig = rotor8.plot_rotor()
+    button = toggle_button(fig, "Bearings: classic")
+
+    for styles, indices in (button.args, button.args2):
+        assert "visible" not in styles
+        for values in styles.values():
+            assert len(values) == len(indices)
+
+    # the classic drawing is bare lines, the pedestal is refilled on the
+    # way back, and both reach the same support
+    classic, indices = button.args
+    pedestal, _ = button.args2
+    assert {fill for fill in classic["fill"] if fill is not None} == {"none"}
+    assert {fill for fill in pedestal["fill"] if fill is not None} == {"toself"}
+    for fill, index, y_classic in zip(
+        classic["fill"], indices, classic["y"], strict=True
+    ):
+        if fill is None:
+            continue
+        drawn = [y for y in fig.data[index]["y"] if y is not None]
+        assert_allclose(max(y for y in y_classic if y is not None), max(drawn))
+        assert_allclose(min(y for y in y_classic if y is not None), min(drawn))
+
+    # the initial representation can be the classic one, with its button
+    # already active
+    fig = rotor8.plot_rotor(bearing_style="spring_damper")
+    button = toggle_button(fig, "Bearings: classic")
+    (menu,) = [m for m in fig.layout.updatemenus if m.buttons[0] == button]
+    assert menu.active == 0
+    for index, x_classic in zip(button.args[1], button.args[0]["x"], strict=True):
+        assert_allclose(
+            [x for x in fig.data[index]["x"] if x is not None],
+            [x for x in x_classic if x is not None],
+        )
+
+    with pytest.raises(ValueError):
+        rotor8.plot_rotor(bearing_style="springs")
+
+
+def test_plot_rotor_axes_indicator(rotor8):
+    fig = rotor8.plot_rotor()
+
+    # the indicator starts hidden and is pixel sized, leaving the data
+    # ranges and the figure size alone
+    assert len(fig.layout.shapes) > 0
+    assert all(shape.visible is False for shape in fig.layout.shapes)
+    assert all(shape.xsizemode == "pixel" for shape in fig.layout.shapes)
+
+    button = toggle_button(fig, "Show axes")
+    height = fig.layout.height
+    y_range = fig.layout.yaxis.range
+
+    fig.plotly_relayout(dict(button.args[0]))
+    assert all(shape.visible for shape in fig.layout.shapes)
+    assert any(annotation.visible for annotation in fig.layout.annotations)
+
+    # showing the indicator never resizes the figure nor moves the legend
+    assert fig.layout.height == height
+    assert fig.layout.yaxis.range == y_range
+
+    fig.plotly_relayout(dict(button.args2[0]))
+    assert all(shape.visible is False for shape in fig.layout.shapes)
+
+    fig = rotor8.plot_rotor(show_axes_indicator=True)
+    assert all(shape.visible for shape in fig.layout.shapes)
+    assert fig.layout.height == height
+    # the plot shows the z-y plane, so x points into the page: a crossed circle
+    assert [shape.type for shape in fig.layout.shapes].count("line") == 2
+    labels = {a.text for a in fig.layout.annotations if a.text}
+    assert {"<i>x</i>", "<i>y</i>", "<i>z</i>", "<i>ω</i>"} <= labels
+    (menu,) = [m for m in fig.layout.updatemenus if m.buttons[0].label == "Show axes"]
+    assert menu.active == 0
 
 
 def test_plot_rotor_legend_groups(rotor8):
@@ -2978,3 +3387,481 @@ def test_rotor_it(rotor1, rotor3, rotor3a, rotor3b, rotor3c):
         + 51.5252611115262 * (1.0 - rotor3.CG) ** 2
     )
     assert rotor3.It == pytest.approx(It3, rel=tol)
+
+
+@pytest.fixture
+def rotor_2d_seal():
+    steel = Material(name="steel", rho=7810, E=211e9, G_s=81.2e9)
+    shaft = [ShaftElement(0.25, 0, 0.05, material=steel) for _ in range(6)]
+    disks = [
+        DiskElement.from_geometry(n=2, material=steel, width=0.07, i_d=0.05, o_d=0.28),
+        DiskElement.from_geometry(n=4, material=steel, width=0.07, i_d=0.05, o_d=0.35),
+    ]
+    bearings = [
+        BearingElement(0, kxx=1e6, cxx=100),
+        BearingElement(6, kxx=1e6, cxx=100),
+    ]
+    speed = np.array([100.0, 200.0, 300.0])
+    frequency = np.array([50.0, 150.0, 250.0])
+    kxy = np.outer(speed, np.ones(3)) * 1e2 + np.outer(np.ones(3), frequency) * 1e3
+    seal = SealElement(
+        3,
+        kxx=1e4,
+        cxx=10.0,
+        kxy=kxy,
+        kyx=-kxy,
+        speed=speed,
+        frequency=frequency,
+    )
+    return Rotor(shaft, disks, bearings + [seal])
+
+
+def test_rotor_matrices_decoupled_speed(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    seal = [b for b in rotor.bearing_elements if isinstance(b, SealElement)][0]
+    dofs = list(seal.dof_global_index.values())
+
+    K_sync = rotor.K(150.0)
+    assert_allclose(K_sync, rotor.K(150.0, 150.0))
+    assert_allclose(K_sync[dofs[0], dofs[1]], 150.0 * 1e2 + 150.0 * 1e3)
+
+    K_async = rotor.K(frequency=50.0, speed=300.0)
+    assert_allclose(K_async[dofs[0], dofs[1]], 300.0 * 1e2 + 50.0 * 1e3)
+
+    # the state space matrix evaluates the coefficients at (frequency, speed)
+    A = rotor.A(speed=300.0, frequency=50.0)
+    M = rotor.M(50.0, 300.0)
+    assert_allclose(A[rotor.ndof :, : rotor.ndof], la.solve(-M, K_async))
+
+    # a single value keeps the synchronous behavior of A
+    assert_allclose(rotor.A(speed=150.0), rotor.A(speed=150.0, frequency=150.0))
+
+
+def test_transfer_matrix_decoupled_speed(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    speed, frequency = 300.0, 50.0
+    H = rotor.transfer_matrix(speed=speed, frequency=frequency)
+    dynamic_stiffness = (
+        -(frequency**2) * rotor.M(frequency, speed)
+        + 1j * frequency * (rotor.C(frequency, speed) + speed * rotor.G())
+        + rotor.K(frequency, speed)
+    )
+    assert_allclose(H @ dynamic_stiffness, np.eye(rotor.ndof), atol=1e-8)
+
+
+def test_reduced_dof_matrices_accept_speed(rotor_2d_seal):
+    rotor_4dof = convert_6dof_to_4dof(rotor_2d_seal)
+    assert rotor_4dof.K(50.0, 300.0).shape == (rotor_4dof.ndof, rotor_4dof.ndof)
+    assert_allclose(
+        rotor_4dof.M(50.0, 300.0), rotor_4dof.M(frequency=50.0, speed=300.0)
+    )
+    rotor_t = convert_6dof_to_torsional(rotor_2d_seal)
+    assert rotor_t.C(50.0, 300.0).shape == (rotor_t.ndof, rotor_t.ndof)
+
+
+def test_run_modal_fixed_frequency_matches_synchronous(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    speed = 200.0
+    modal_sync = rotor.run_modal(speed, num_modes=8)
+    modal_fixed = rotor.run_modal(speed, num_modes=8, frequency=speed)
+    assert_allclose(modal_fixed.evalues, modal_sync.evalues)
+    assert_allclose(modal_sync.whirl_frequency, speed)
+    assert_allclose(modal_fixed.whirl_frequency, speed)
+
+    modal_other = rotor.run_modal(speed, num_modes=8, frequency=50.0)
+    assert_allclose(modal_other.whirl_frequency, 50.0)
+    assert not np.allclose(modal_other.evalues[:4], modal_sync.evalues[:4])
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        rotor.run_modal(speed, frequency=50.0, matched_whirl=True)
+
+
+def test_run_modal_matched_whirl(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    speed = 200.0
+    modal = rotor.run_modal(speed, num_modes=8, matched_whirl=True)
+
+    assert modal.whirl_frequency.shape == modal.wd.shape
+    assert_allclose(modal.whirl_frequency, modal.wd, rtol=1e-3)
+
+    # each converged mode is an eigenpair of the problem evaluated at its own
+    # whirl frequency (within the fixed-point tolerance)
+    for i in range(4):
+        modal_i = rotor.run_modal(
+            speed, num_modes=8, frequency=modal.whirl_frequency[i]
+        )
+        assert np.min(np.abs(modal_i.evalues - modal.evalues[i])) < 2e-3 * abs(
+            modal.evalues[i]
+        )
+
+    # hand-rolled fixed point on the first mode
+    whirl = rotor.run_modal(speed, num_modes=8).wd[0]
+    for _ in range(20):
+        new_whirl = rotor.run_modal(speed, num_modes=8, frequency=whirl).wd[0]
+        if abs(new_whirl - whirl) <= 1e-3 * whirl:
+            break
+        whirl = new_whirl
+    assert_allclose(modal.whirl_frequency[0], new_whirl, rtol=1e-3)
+
+
+def test_run_modal_matched_whirl_constant_coefficients():
+    rotor = rotor_example()
+    modal_sync = rotor.run_modal(300.0, num_modes=8)
+    modal_matched = rotor.run_modal(300.0, num_modes=8, matched_whirl=True)
+    assert_allclose(modal_matched.evalues, modal_sync.evalues[:4])
+    assert_allclose(modal_matched.wd, modal_sync.wd)
+    assert_allclose(modal_matched.log_dec, modal_sync.log_dec)
+    assert_allclose(modal_matched.whirl_frequency, modal_sync.wd)
+
+
+def test_run_campbell_matched_whirl(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    speed_range = np.array([100.0, 200.0, 300.0])
+    campbell = rotor.run_campbell(speed_range, frequencies=4, matched_whirl=True)
+    for w in speed_range:
+        modal = campbell.modal_results[w]
+        assert_allclose(modal.whirl_frequency, modal.wd, rtol=1e-3)
+    modal_from_closure = campbell.run_modal(200.0)
+    assert_allclose(
+        modal_from_closure.whirl_frequency, modal_from_closure.wd, rtol=1e-3
+    )
+
+    campbell_sync = rotor.run_campbell(speed_range, frequencies=4)
+    assert_allclose(campbell_sync.modal_results[200.0].whirl_frequency, 200.0)
+
+
+def test_freq_response_fixed_speed(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    speed = 250.0
+    frequencies = np.array([50.0, 120.0, 300.0])
+    response = rotor.run_freq_response(speed_range=frequencies, speed=speed)
+    for i, frequency in enumerate(frequencies):
+        expected = rotor.transfer_matrix(speed=speed, frequency=frequency)
+        assert_allclose(response.freq_resp[..., i], expected)
+        assert_allclose(response.velc_resp[..., i], 1j * frequency * expected)
+
+    synchronous = rotor.run_freq_response(speed_range=frequencies)
+    assert_allclose(synchronous.freq_resp[..., 1], rotor.transfer_matrix(speed=120.0))
+    assert not np.allclose(response.freq_resp[..., 0], synchronous.freq_resp[..., 0])
+
+
+def test_forced_response_fixed_speed(rotor_2d_seal):
+    rotor = rotor_2d_seal
+    speed = 250.0
+    frequencies = np.array([50.0, 120.0, 300.0])
+    force = np.zeros((rotor.ndof, len(frequencies)), dtype=complex)
+    force[rotor.number_dof * 3, :] = 10.0
+    response = rotor.run_forced_response(
+        force=force, speed_range=frequencies, speed=speed
+    )
+    freq_resp = rotor.run_freq_response(speed_range=frequencies, speed=speed)
+    for i in range(len(frequencies)):
+        assert_allclose(
+            response.forced_resp[:, i], freq_resp.freq_resp[..., i] @ force[:, i]
+        )
+
+
+@pytest.fixture
+def rotor_tapered_housing():
+    shaft_elements = [
+        ShaftElement(
+            L=0.25,
+            idl=0,
+            odl=0.1,
+            idr=0,
+            odr=0.2,
+            material=steel,
+            alpha=1e-4,
+            beta=1e-5,
+        )
+    ] + [ShaftElement(L=0.25, idl=0, odl=0.2, material=steel) for _ in range(3)]
+    bearing_elements = [
+        BearingElement(n=0, n_link=5, kxx=1e6, cxx=1e3),
+        BearingElement(n=4, kxx=1e6, cxx=1e3),
+        BearingElement(n=5, kxx=1e7, cxx=1e3),
+    ]
+    point_mass_elements = [PointMass(n=5, m=5.0)]
+    return Rotor(
+        shaft_elements,
+        bearing_elements=bearing_elements,
+        point_mass_elements=point_mass_elements,
+    )
+
+
+def test_refine():
+    rotor = rotor_example()
+    refined = rotor.refine([1, 2, 3, 1, 2, 1])
+
+    assert len(refined.shaft_elements) == 10
+    assert [disk.n for disk in refined.disk_elements] == [3, 7]
+    assert [brg.n for brg in refined.bearing_elements] == [0, 10]
+    assert_allclose(refined.nodes_pos[7], rotor.nodes_pos[4])
+    assert_allclose(refined.m, rotor.m)
+    assert_allclose(refined.run_modal(0).wn[:4], rotor.run_modal(0).wn[:4], rtol=1e-4)
+    assert len(rotor.shaft_elements) == 6
+
+
+def test_refine_tapered_and_housing(rotor_tapered_housing):
+    rotor = rotor_tapered_housing
+    refined = rotor.refine(4)
+
+    assert_allclose(refined.m, rotor.m)
+    tapered = refined.shaft_elements[:4]
+    assert_allclose([elm.odl for elm in tapered], [0.1, 0.125, 0.15, 0.175])
+    assert_allclose([elm.odr for elm in tapered], [0.125, 0.15, 0.175, 0.2])
+    assert all(elm.alpha == 1e-4 and elm.beta == 1e-5 for elm in tapered)
+    assert [(brg.n, brg.n_link) for brg in refined.bearing_elements] == [
+        (0, 17),
+        (16, None),
+        (17, None),
+    ]
+    assert [mass.n for mass in refined.point_mass_elements] == [17]
+    assert_allclose(refined.run_modal(0).wn[:4], rotor.run_modal(0).wn[:4], rtol=1e-2)
+
+
+def test_refine_keeps_couplings():
+    coupling = CouplingElement(m_l=10, m_r=10, Ip_l=0.1, Ip_r=0.1, kt_x=1e6, kr_x=1e6)
+    shaft_elements = [
+        ShaftElement(L=0.25, idl=0, odl=0.05, material=steel),
+        coupling,
+        ShaftElement(L=0.25, idl=0, odl=0.05, material=steel),
+    ]
+    bearing_elements = [
+        BearingElement(n=0, kxx=1e6, cxx=1e3),
+        BearingElement(n=3, kxx=1e6, cxx=1e3),
+    ]
+    rotor = Rotor(shaft_elements, bearing_elements=bearing_elements)
+    refined = rotor.refine(3)
+
+    assert len(refined.shaft_elements) == 7
+    assert [type(elm).__name__ for elm in refined.shaft_elements].count(
+        "CouplingElement"
+    ) == 1
+    assert_allclose(refined.m, rotor.m)
+
+
+def test_refine_errors():
+    rotor = rotor_example()
+    with pytest.raises(ValueError, match="one value for each"):
+        rotor.refine([2, 2])
+    with pytest.raises(ValueError, match="greater than zero"):
+        rotor.refine(0)
+    with pytest.raises(ValueError, match="greater than zero"):
+        rotor.refine(1.5)
+
+
+def test_refine_not_available_for_rotor_subclasses():
+    class UserRotor(Rotor):
+        pass
+
+    rotor = rotor_example()
+    user_rotor = UserRotor(
+        rotor.shaft_elements, rotor.disk_elements, rotor.bearing_elements
+    )
+    with pytest.raises(NotImplementedError, match="UserRotor"):
+        user_rotor.refine(2)
+    with pytest.raises(NotImplementedError, match="MultiRotor"):
+        two_shaft_rotor_example().refine(2)
+
+
+def test_refine_renumbers_disks_and_amb_sensors(tmp_path):
+    rotor = rotor_example()
+    refined = rotor.refine(2)
+    assert [(d.n, d.n_l, d.n_r) for d in refined.disk_elements] == [
+        (4, 4, 4),
+        (8, 8, 8),
+    ]
+    refined.save(tmp_path / "refined.toml")
+    assert Rotor.load(tmp_path / "refined.toml") == refined
+
+    amb_rotor = rotor_example_amb_simple()
+    refined_amb = amb_rotor.refine(2)
+    ambs = [
+        (original, new)
+        for original, new in zip(
+            amb_rotor.bearing_elements, refined_amb.bearing_elements, strict=True
+        )
+        if isinstance(original, MagneticBearingElement)
+    ]
+    assert ambs
+    for original, new in ambs:
+        assert_allclose(
+            refined_amb.nodes_pos[new.sensor_node],
+            amb_rotor.nodes_pos[original.sensor_node],
+        )
+        assert new.sensor_node == new.n
+
+
+def _non_collocated_amb_rotor():
+    rotor = rotor_example_amb_simple()
+    bearing_elements = deepcopy(rotor.bearing_elements)
+    bearing_elements[0].sensor_node = bearing_elements[0].n + 2
+    return Rotor(rotor.shaft_elements, rotor.disk_elements, bearing_elements)
+
+
+def _api684_subdivisions(rotor, max_ld=0.5):
+    # One shaft element per interval in the rotors used here.
+    return [
+        int(np.ceil(elm.L / (max_ld * max(elm.odl, elm.odr)) - 1e-9))
+        for elm in rotor.shaft_elements
+    ]
+
+
+def _equal_cuts(rotor, parts):
+    return [
+        left + k * (right - left) / parts
+        for left, right in zip(rotor.nodes_pos[:-1], rotor.nodes_pos[1:], strict=True)
+        for k in range(1, parts)
+    ]
+
+
+def _numbering(rotor):
+    return {
+        "disks": [(elm.n, elm.n_l, elm.n_r) for elm in rotor.disk_elements],
+        "bearings": [
+            (elm.n, elm.n_link, getattr(elm, "sensor_node", None))
+            for elm in rotor.bearing_elements
+        ],
+        "point_masses": [elm.n for elm in rotor.point_mass_elements],
+    }
+
+
+@pytest.mark.parametrize(
+    "rotor_name",
+    [
+        "rotor_example",
+        "rotor_example_amb_simple",
+        "non_collocated_amb",
+        "rotor_tapered_housing",
+    ],
+)
+@pytest.mark.parametrize(
+    "subdivide, reference",
+    [
+        (lambda r: r.refine_mesh(parts=2), lambda r: r.refine(2)),
+        (lambda r: r.refine_mesh(parts=3), lambda r: r.refine(3)),
+        (lambda r: r.refine_mesh(), lambda r: r.refine(_api684_subdivisions(r))),
+        (lambda r: r.add_nodes(_equal_cuts(r, 2)), lambda r: r.refine(2)),
+        (lambda r: r.add_nodes(_equal_cuts(r, 3)), lambda r: r.refine(3)),
+    ],
+    ids=["parts=2", "parts=3", "max_ld=0.5", "add_nodes 2", "add_nodes 3"],
+)
+def test_refine_mesh_and_add_nodes_renumber_as_refine(
+    rotor_name, subdivide, reference, request
+):
+    if rotor_name == "rotor_example":
+        rotor = rotor_example()
+    elif rotor_name == "rotor_example_amb_simple":
+        rotor = rotor_example_amb_simple()
+    elif rotor_name == "non_collocated_amb":
+        rotor = _non_collocated_amb_rotor()
+    else:
+        rotor = request.getfixturevalue(rotor_name)
+    refined = subdivide(rotor)
+    expected = reference(rotor)
+
+    assert_allclose(refined.nodes_pos, expected.nodes_pos, atol=1e-12)
+    assert _numbering(refined) == _numbering(expected)
+    for refined_matrix, expected_matrix in [
+        (refined.M(), expected.M()),
+        (refined.K(0), expected.K(0)),
+        (refined.C(0), expected.C(0)),
+        (refined.G(), expected.G()),
+    ]:
+        assert_allclose(
+            refined_matrix,
+            expected_matrix,
+            rtol=0,
+            atol=1e-12 * max(np.abs(expected_matrix).max(), 1.0),
+        )
+
+
+@pytest.mark.parametrize(
+    "subdivide",
+    [
+        lambda r: r.add_nodes([0.123]),
+        lambda r: r.add_nodes([0.05, 0.123, 0.47, 0.88]),
+        lambda r: r.refine_mesh(parts=2),
+        lambda r: r.refine_mesh(parts=3),
+        lambda r: r.refine_mesh(),
+    ],
+    ids=["one node", "four nodes", "parts=2", "parts=3", "max_ld=0.5"],
+)
+@pytest.mark.parametrize("collocated", [True, False])
+def test_subdividing_keeps_amb_sensors_and_disks_in_place(subdivide, collocated):
+    rotor = rotor_example_amb_simple() if collocated else _non_collocated_amb_rotor()
+    refined = subdivide(rotor)
+
+    ambs = [
+        (original, new)
+        for original, new in zip(
+            rotor.bearing_elements, refined.bearing_elements, strict=True
+        )
+        if isinstance(original, MagneticBearingElement)
+    ]
+    assert len(ambs) == 2
+    for original, new in ambs:
+        assert_allclose(refined.nodes_pos[new.n], rotor.nodes_pos[original.n])
+        assert_allclose(
+            refined.nodes_pos[new.sensor_node], rotor.nodes_pos[original.sensor_node]
+        )
+        assert new.is_non_collocated == original.is_non_collocated
+    assert [amb.is_non_collocated for _, amb in ambs] == [not collocated, False]
+
+    for original, new in zip(rotor.disk_elements, refined.disk_elements, strict=True):
+        assert new.n_l == new.n_r == new.n
+        assert_allclose(refined.nodes_pos[new.n], rotor.nodes_pos[original.n])
+
+
+@pytest.mark.parametrize("collocated", [True, False])
+def test_amb_non_collocation_same_after_refine_mesh_and_refine(collocated):
+    rotor = rotor_example_amb_simple() if collocated else _non_collocated_amb_rotor()
+    refined = rotor.refine(2)
+    results = []
+    for rotor_ in (
+        refined,
+        rotor.refine_mesh(parts=2),
+        rotor.add_nodes(_equal_cuts(rotor, 2)),
+    ):
+        amb = next(
+            elm
+            for elm in rotor_.bearing_elements
+            if isinstance(elm, MagneticBearingElement)
+        )
+        results.append(rotor_.run_amb_non_collocation(amb, modes=[0, 2, 4]))
+
+    expected = results[0]
+    assert expected.sensor_node == expected.actuator_node + (0 if collocated else 4)
+    for result in results[1:]:
+        assert result.actuator_node == expected.actuator_node
+        assert result.sensor_node == expected.sensor_node
+        assert_equal(result.all_sensor_nodes, expected.all_sensor_nodes)
+        assert_allclose(result.natural_frequencies, expected.natural_frequencies)
+        # Residues are normalized to 1; near a modal node the eigenvectors
+        # differ by the eigensolver's round-off.
+        assert_allclose(
+            result.normalized_residues, expected.normalized_residues, atol=1e-6
+        )
+        assert_equal(result.classifications, expected.classifications)
+
+
+def test_refine_add_nodes_and_refine_mesh_keep_the_motor():
+    rotor = rotor_example()
+    motor = motor_example()
+    motor.n = motor.n_l = motor.n_r = 2
+    rotor = Rotor(
+        rotor.shaft_elements,
+        rotor.disk_elements,
+        rotor.bearing_elements,
+        motor_element=motor,
+    )
+    for refined in (
+        rotor.refine(2),
+        rotor.refine_mesh(parts=2),
+        rotor.add_nodes(_equal_cuts(rotor, 2)),
+    ):
+        new_motor = refined.motor_element
+        assert new_motor is not None
+        assert new_motor.n == new_motor.n_l == new_motor.n_r == 4
+        assert_allclose(refined.nodes_pos[new_motor.n], rotor.nodes_pos[2])
+        assert_allclose(refined.m, rotor.m)
