@@ -4,6 +4,18 @@ from plotly.subplots import make_subplots
 
 
 def laplace_variable():
+    """
+    Return the Laplace variable ``s`` as a continuous-time transfer function.
+
+    The ``control`` package is imported on the first call, so importing ROSS
+    does not load it.
+
+    Returns
+    -------
+    control.TransferFunction
+        The transfer function ``s``, used to write controllers as functions
+        of ``s``.
+    """
     import control as ct
 
     return ct.TransferFunction.s
