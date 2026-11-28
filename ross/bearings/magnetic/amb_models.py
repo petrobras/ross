@@ -198,6 +198,10 @@ def rotor_example_amb_complex_controllers(ambs=True):
     s0 = 0.432e-3
     alpha = 0.392
 
+    import control as ct
+
+    s = laplace_variable()
+
     # Controllers of the LMEst rig (MBResearch, MBScope). The control filter
     # is specified in A/um, so 1e6 converts the rotor displacement from m to
     # um. Sensor and amplifier gains are cancelled inside the controller

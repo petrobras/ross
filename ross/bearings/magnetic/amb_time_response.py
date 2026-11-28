@@ -3,7 +3,6 @@ import time
 import numpy as np
 from scipy import signal
 from scipy.linalg import eigh, block_diag, matrix_balance
-import control as ct
 from copy import deepcopy
 
 from ross import MagneticBearingElement
