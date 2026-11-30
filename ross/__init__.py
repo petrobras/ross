@@ -21,6 +21,7 @@ from .multi_rotor.gear_element import *
 from .multi_rotor.mesh import *
 from .bearings.magnetic.amb_models import *
 from ross.bearings.magnetic.amb_utils import *
+from ross.bearings.magnetic.amb_controllers import laplace_variable
 from ross.bearings.lubricants import lubricants_dict
 from ross.bearings.bearing_results import *
 from ross.bearings.fluid_film_bearing import *
