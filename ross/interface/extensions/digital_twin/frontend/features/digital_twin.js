@@ -6,15 +6,15 @@
 // The pre-established models of the Digital Twin app, with their PI data,
 // are kept behind USE_PRE_ESTABLISHED.
 import { openCustomAlert } from '/components/modals.js';
+import { analysesToSave } from '/core/analysis_store.js';
 import { projectForServer } from '/core/api.js';
 import { escapeHtml } from '/core/dom.js';
 import { onLanguageChanged, t } from '/core/i18n.js';
 import { state as interfaceState } from '/core/state.js';
-import { openRotorHub } from '/features/hub.js';
+import { openRotorHub, openRotorWorkspace } from '/features/hub.js';
 import { onScreenShown } from '/features/screens.js';
 import { setStatus } from '../components/status.js';
 import { apiJson } from '../core/api.js';
-import { useModel } from './dt_analyses.js';
 import { useMeasurement } from './measurement.js';
 import { numberSteps, openPanel } from './panels.js';
 
@@ -27,6 +27,7 @@ const state = {
     settings: [],
     hasModel: false,
     build: 0,
+    hubRotor: null,
     balancing: true,
 };
 
@@ -304,9 +305,10 @@ function invalidate() {
 }
 
 function clearModel() {
-    useModel(null, null);
     useMeasurement(null, null);
     state.hasModel = false;
+    state.hubRotor = null;
+    document.getElementById('dt-go-analysis').disabled = true;
     document.getElementById('dt-to-hub').disabled = true;
     document.getElementById('dt-rotor-info').style.opacity = 0;
     document.getElementById('dt-plot').innerHTML =
@@ -407,9 +409,9 @@ function showModel(body) {
     document.getElementById('dt-bearings').textContent = body.components.bearings || '—';
     document.getElementById('dt-labyrinths').textContent = body.components.labyrinths || '—';
     document.getElementById('dt-components-card').style.display = '';
-    useModel(state.sessionId, rotor);
     useMeasurement(state.sessionId, body.measurement);
     state.hasModel = true;
+    document.getElementById('dt-go-analysis').disabled = false;
     document.getElementById('dt-to-hub').disabled = false;
     document.getElementById('dt-components-card').style.display = body.components.bearings ? '' : 'none';
 }
@@ -424,10 +426,47 @@ async function openInHub() {
     const button = document.getElementById('dt-to-hub');
     button.disabled = true;
     try {
-        const body = await apiJson('/api/dt/project', { session: state.sessionId });
-        interfaceState.rotorLibrary.push({ savedAnalyses: [], ...body.projectData });
+        const warnings = await addModelToHub();
         openRotorHub();
-        await openCustomAlert([t('dtOpenedInHub'), ...body.warnings].join('\n\n'));
+        await openCustomAlert([t('dtOpenedInHub'), ...warnings].join('\n\n'));
+    } catch (error) {
+        openCustomAlert(error.message);
+    } finally {
+        button.disabled = !state.hasModel;
+    }
+}
+
+// A pre-established model enters the Hub once per build; the warnings of
+// that conversion are returned.
+async function addModelToHub() {
+    if (interfaceState.rotorLibrary.includes(state.hubRotor)) return [];
+    const body = await apiJson('/api/dt/project', { session: state.sessionId });
+    state.hubRotor = { savedAnalyses: [], ...body.projectData };
+    interfaceState.rotorLibrary.push(state.hubRotor);
+    return body.warnings;
+}
+
+// "Go to Analysis" opens the model in the interface's analysis screen. A rotor
+// of the Hub is the model itself; a pre-established model is added to the Hub
+// first. The cards of the rotor open now are kept with it, as the Hub does.
+export async function goToAnalysis() {
+    if (!state.hasModel) return;
+    const button = document.getElementById('dt-go-analysis');
+    button.disabled = true;
+    try {
+        let index;
+        if (USE_PRE_ESTABLISHED) {
+            const warnings = await addModelToHub();
+            index = interfaceState.rotorLibrary.indexOf(state.hubRotor);
+            if (warnings.length) await openCustomAlert(warnings.join('\n\n'));
+        } else {
+            index = Number(document.getElementById('dt-equipment').value);
+        }
+        const active = interfaceState.activeRotorIndex;
+        if (active !== -1 && interfaceState.rotorLibrary[active]) {
+            interfaceState.rotorLibrary[active].savedAnalyses = analysesToSave();
+        }
+        openRotorWorkspace(index, 'screen-analysis');
     } catch (error) {
         openCustomAlert(error.message);
     } finally {

@@ -10,7 +10,7 @@
                 <img src="assets/ross-logo.svg" alt="Logo" class="logo-img-topbar invert-on-dark" onerror="this.style.display='none'"> <span data-i18n="dtTitle">ROSS - Digital Twin</span>
             </div>
             <div class="topbar-actions">
-                <button class="btn-analysis-go" id="dt-go-analysis" data-action="show-screen" data-screen="screen-dt-analysis" title="Ir para Análises" data-i18n-title="anGo" disabled><span class="btn-text" data-i18n="anGo">Ir para Análises</span> <i class="fas fa-arrow-right"></i></button>
+                <button class="btn-analysis-go" id="dt-go-analysis" data-action="dt-go-analysis" title="Go to Analysis" data-i18n-title="goToAnalysis" disabled><span class="btn-text" data-i18n="goToAnalysis">Go to Analysis</span> <i class="fas fa-arrow-right"></i></button>
                 <button class="btn-about" data-action="about" title="About ROSS" data-i18n-title="about"><i class="fas fa-info-circle"></i></button>
                 <button class="btn-theme" data-action="toggle-theme" title="Switch between the light and dark theme" data-i18n-title="themeToggle"><i class="fas fa-moon"></i></button>
                 <select class="ui-language" data-action="change-language" title="Language" data-i18n-title="language"><option value="en">English</option><option value="pt">Português</option></select>
@@ -204,35 +204,6 @@
                         </div>
                     </div>
                 </div>
-            </div>
-        </div>
-    </div>
-
-    <div id="screen-dt-analysis" class="screen">
-        <div class="topbar">
-            <div class="topbar-left">
-                <button class="btn-back" data-action="show-screen" data-screen="screen-dt" title="Voltar ao Modelo" data-i18n-title="anBackToModel"><i class="fas fa-arrow-left"></i></button>
-                <button class="btn-toggle-sidebar" data-action="dt-toggle-sidebar" data-target="dt-analysis-controls" title="Mostrar/ocultar painel" data-i18n-title="toggleSidebar"><i class="fas fa-bars"></i></button>
-                <button class="btn-help-general" data-action="dt-help" data-help="dt-analyses" title="Como usar" data-i18n-title="howToUse"><i class="fas fa-question-circle"></i></button>
-            </div>
-            <div class="topbar-center">
-                <img src="assets/ross-logo.svg" alt="Logo" class="logo-img-topbar invert-on-dark" onerror="this.style.display='none'"> <span data-i18n="anTitle">ROSS - Digital Twin - Análises</span>
-            </div>
-            <div class="topbar-actions">
-                <button class="btn-about" data-action="about" title="About ROSS" data-i18n-title="about"><i class="fas fa-info-circle"></i></button>
-                <button class="btn-theme" data-action="toggle-theme" title="Switch between the light and dark theme" data-i18n-title="themeToggle"><i class="fas fa-moon"></i></button>
-                <select class="ui-language" data-action="change-language" title="Language" data-i18n-title="language"><option value="en">English</option><option value="pt">Português</option></select>
-                <button class="btn-exit-small" data-action="exit" title="Sair" data-i18n-title="exit"><i class="fas fa-power-off"></i></button>
-            </div>
-        </div>
-
-        <div class="analysis-layout">
-            <div class="analysis-controls-panel" id="dt-analysis-controls">
-                <select id="dt-analysis-type" class="analysis-select"></select>
-                <button type="button" class="btn-analysis-go" id="dt-analysis-add" data-action="dt-add-card" style="width: 100%; margin-top: 15px;"><i class="fas fa-plus"></i> <span data-i18n="anAdd">Adicionar Painel</span></button>
-            </div>
-            <div class="analysis-plot-panel" id="dt-analysis-list">
-                <p class="dashboards-empty" style="color: var(--text-muted); text-align: center; margin-top: 20%;" data-i18n="anWillAppear">Os painéis gerados aparecerão aqui.</p>
             </div>
         </div>
     </div>

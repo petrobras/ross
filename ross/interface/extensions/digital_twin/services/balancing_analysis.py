@@ -15,13 +15,14 @@ so its angle is the estimate's plus 180 degrees, and its mass is the estimate
 divided by the radius of that plane.
 """
 
+import json
+
 from ross.interface.extensions.digital_twin.domain import (
     analysis_parameters,
     rossml_balancing,
     session,
 )
 from ross.interface.extensions.digital_twin.services import measurement
-from ross.interface.extensions.digital_twin.services.analysis.base import figure
 
 HALF_TURN = 180.0
 
@@ -159,7 +160,7 @@ def figure_for(identifier, chart, node=None, sensor=0, positions=None, radii=Non
     return {
         "chart": chart,
         "charts": [
-            {"node": name, "figure": figure(drawn)}
+            {"node": name, "figure": _figure(drawn)}
             for name, drawn in zip(nodes, figures, strict=True)
         ],
     }
@@ -303,3 +304,9 @@ def _whole(name, value, least, most):
     if not least <= number <= most:
         raise ValueError("The %s must be between %d and %d." % (name, least, most))
     return number
+
+
+def _figure(fig):
+    """A Plotly figure as JSON, sized by the screen rather than by ROSS."""
+    fig.update_layout(autosize=True, width=None)
+    return json.loads(fig.to_json())

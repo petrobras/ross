@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analysis registry: one class per analysis, instead of an if/elif.
 
-Importing this package registers the twelve runners. `get_runner(name)` returns
+Importing this package registers the runners. `get_runner(name)` returns
 the runner or raises ValueError listing the known names -- the message used to
 be "Analysis not implemented yet.", which did not say which ones existed.
 
@@ -18,6 +18,7 @@ from . import clearance  # noqa: F401
 from . import freq_response  # noqa: F401
 from . import harmonic_balance  # noqa: F401
 from . import modal  # noqa: F401
+from . import stability  # noqa: F401
 from . import static  # noqa: F401
 from . import transient  # noqa: F401
 from . import ucs  # noqa: F401

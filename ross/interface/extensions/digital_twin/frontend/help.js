@@ -1,4 +1,4 @@
-// The help of each Digital Twin screen and analysis, in both languages. It is
+// The help of each Digital Twin screen, in both languages. It is
 // added to the ROSS interface's help (`addHelp` in /components/help.js) under
 // `dt-<key>` and opened with its `openSectionHelp`, in its modal.
 
@@ -110,79 +110,6 @@ const HELP = {
                     <li><b>Report</b> downloads the Word report of the calculation.</li>
                 </ul>`,
         },
-    },
-
-    analyses: {
-        pt: { title: 'Análises', body: `
-            <h4>Painéis</h4>
-            <ul>
-                <li>Escolha a análise no painel escuro e clique em <b>Adicionar Painel</b>. O painel calcula com os valores padrão assim que aparece.</li>
-                <li>Altere os campos abaixo do gráfico e clique em <b>Atualizar</b> para recalcular.</li>
-                <li>Todas as análises usam o modelo criado na aba Modelo. Criar o modelo de novo apaga os painéis, porque eles passariam a descrever outro rotor.</li>
-            </ul>` },
-        en: { title: 'Analyses', body: `
-            <h4>Dashboards</h4>
-            <ul>
-                <li>Pick the analysis in the dark panel and click <b>Add Dashboard Card</b>. The card computes with the default values as soon as it appears.</li>
-                <li>Change the fields under the chart and click <b>Update</b> to compute again.</li>
-                <li>Every analysis uses the model created in the Model tab. Creating the model again removes the cards, since they would describe another rotor.</li>
-            </ul>` },
-    },
-    campbell: {
-        pt: { title: 'Diagrama de Campbell', body: `
-            <ul>
-                <li>Frequências naturais amortecidas em função da velocidade de rotação, entre a velocidade inicial e a final.</li>
-                <li><b>Harmônicos</b>: linhas de excitação 1x, 2x, ... separadas por vírgula (1 a 15).</li>
-                <li>Clique num ponto do diagrama para ver, ao lado, o modo de forma 3D daquela velocidade e frequência.</li>
-            </ul>` },
-        en: { title: 'Campbell Diagram', body: `
-            <ul>
-                <li>Damped natural frequencies against rotation speed, between the initial and the final speed.</li>
-                <li><b>Harmonics</b>: excitation lines 1x, 2x, ... separated by commas (1 to 15).</li>
-                <li>Click a point on the diagram to see the 3D mode shape at that speed and frequency beside it.</li>
-            </ul>` },
-    },
-    unbalance: {
-        pt: { title: 'Resposta ao Desbalanceamento', body: `
-            <ul>
-                <li>O desbalanceamento residual da API 684, <b>Umax = 6350·W/N</b> [g·mm] (W: massa do rotor em kg; N: velocidade máxima contínua em RPM, limitada a 25000), multiplicado pelo percentual informado, é distribuído entre os discos em proporção à massa de cada um, com fases aleatórias.</li>
-                <li><b>Desbalanceamentos adicionais</b> entram em g·mm, no nó e na fase informados.</li>
-                <li>À esquerda, o diagrama de Bode nos dois probes (amplitude em µm pico a pico). À direita, a deformada 3D na velocidade máxima contínua.</li>
-                <li>A tabela abaixo lista todos os desbalanceamentos aplicados, inclusive as fases sorteadas.</li>
-            </ul>` },
-        en: { title: 'Unbalance Response', body: `
-            <ul>
-                <li>The API 684 residual unbalance, <b>Umax = 6350·W/N</b> [g·mm] (W: rotor mass in kg; N: maximum continuous speed in RPM, capped at 25000), times the given percentage, is spread over the disks in proportion to their mass, at random phases.</li>
-                <li><b>Additional unbalances</b> are entered in g·mm, at the given node and phase.</li>
-                <li>On the left, the Bode plot at both probes (amplitude in µm peak to peak). On the right, the 3D deflected shape at the maximum continuous speed.</li>
-                <li>The table below lists every unbalance applied, drawn phases included.</li>
-            </ul>` },
-    },
-    clearance: {
-        pt: { title: 'Análise de Folgas', body: `
-            <ul>
-                <li>O desbalanceamento residual da API na velocidade informada é aplicado no nó de maior amplitude do primeiro modo com precessão direta (Forward).</li>
-                <li>A resposta nos mancais é escalada para que a maior amplitude seja <b>A1 = 25,4·√(12000/N)</b> µm pico a pico.</li>
-                <li>As barras são a folga radial de cada mancal (vermelho) e 75% dela (azul). O texto sobre a curva é a amplitude como % de 75% da folga / % da folga.</li>
-            </ul>` },
-        en: { title: 'Clearance Analysis', body: `
-            <ul>
-                <li>The API residual unbalance at the given speed is applied at the node of largest amplitude of the first forward mode.</li>
-                <li>The response at the bearings is scaled so the largest amplitude equals <b>A1 = 25.4·√(12000/N)</b> µm peak to peak.</li>
-                <li>The bars are each bearing's radial clearance (red) and 75% of it (blue). The text on the curve is the amplitude as % of 75% of the clearance / % of the clearance.</li>
-            </ul>` },
-    },
-    stability: {
-        pt: { title: 'Análise de Estabilidade', body: `
-            <ul>
-                <li>Direção de precessão, frequência amortecida e decremento logarítmico de cada modo, na velocidade informada, com o modelo de 4 graus de liberdade por nó.</li>
-                <li>Duas tabelas: só rotor e mancais, e rotor com mancais e selos. A diferença entre as duas mostra o efeito dos selos na estabilidade.</li>
-            </ul>` },
-        en: { title: 'Stability Analysis', body: `
-            <ul>
-                <li>Whirl direction, damped frequency and logarithmic decrement of each mode at the given speed, with the 4 degrees of freedom per node model.</li>
-                <li>Two tables: rotor and bearings only, and rotor with bearings and seals. The difference between them shows what the seals do to the stability.</li>
-            </ul>` },
     },
 };
 

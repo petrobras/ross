@@ -10,9 +10,8 @@ import { addHelp, openSectionHelp } from '/components/help.js';
 import { defineActions } from '/core/actions.js';
 import { addTexts } from '/core/i18n.js';
 import { startBalance } from './features/balance.js';
-import { startDigitalTwin } from './features/digital_twin.js';
+import { goToAnalysis, startDigitalTwin } from './features/digital_twin.js';
 import { MEASUREMENT_ACTIONS, startMeasurement } from './features/measurement.js';
-import { addSelectedCard, CARD_ACTIONS, startAnalyses } from './features/dt_analyses.js';
 import { openPanel, toggleCard, toggleSidebarById } from './features/panels.js';
 import { HELP_ENTRIES } from './help.js';
 import { TEXTS } from './texts.js';
@@ -25,8 +24,7 @@ defineActions({
     'dt-toggle-sidebar': element => toggleSidebarById(element.dataset.target),
     'dt-collapse': element => toggleCard(element.dataset.target),
     'dt-help': element => openSectionHelp(element.dataset.help),
-    'dt-add-card': () => addSelectedCard(),
-    ...CARD_ACTIONS,
+    'dt-go-analysis': () => goToAnalysis(),
     ...MEASUREMENT_ACTIONS,
 });
 
@@ -34,5 +32,4 @@ document.addEventListener('DOMContentLoaded', () => {
     startBalance();
     startMeasurement();
     startDigitalTwin();
-    startAnalyses();
 });

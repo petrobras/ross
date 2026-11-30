@@ -37,7 +37,6 @@ class Session:
         self.process_data = None
         self.rotor = None
         self.components = None
-        self.campbell = None
         self.measuring_nodes = []
         self.balancing_planes = []
         self.sensors_plans = {}

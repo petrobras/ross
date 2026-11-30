@@ -314,11 +314,14 @@ def test_every_field_that_points_at_ross_is_accounted_for():
     `speed`, `frequency` and `modes` left the signature (three fewer) and six
     arguments entered it -- `minimum_allowable_speed`, `maximum_continuous_speed`,
     `probes`, `mode`, `num_modes` and `scale_factor_cap` -- each with a field
-    that points at it."""
+    that points at it.
+
+    41 -> 43: the stability analysis came over from the Digital Twin. Its
+    `speed` and `num_modes` point at `run_modal`."""
     pointed_at = sum(
         1 for items in ANALYSES.values() for c in items if "ross_param" in c
     )
-    assert pointed_at == 41, "%d fields point at ROSS, not 41" % pointed_at
+    assert pointed_at == 43, "%d fields point at ROSS, not 43" % pointed_at
 
 
 # --- the catalogue and the screen ---------------------------------------------
@@ -461,7 +464,8 @@ def test_the_frozen_dashboards_still_match_the_catalogue():
         old_one = _without_sliders(json.load(handle))
 
     new = catalog("en")
-    assert set(old_one) == set(new)
+    assert set(new) - set(old_one) == set(ADDED_AFTER_THE_PORT)
+    assert set(old_one) <= set(new)
     for name in old_one:
         if name in CHANGED_ON_PURPOSE:
             continue
@@ -478,6 +482,17 @@ def test_the_frozen_dashboards_still_match_the_catalogue():
                 cleaned_up,
                 old,
             )
+
+
+# The analyses that did not exist when the form was frozen, so the frozen file
+# has nothing to compare them with. The test above requires the catalogue to
+# hold exactly the frozen analyses plus these.
+ADDED_AFTER_THE_PORT = {
+    "stability": (
+        "came over from the Digital Twin extension, whose own analysis screen "
+        "gave way to this one."
+    ),
+}
 
 
 # The analyses whose form we deliberately changed after the port, and why. Read

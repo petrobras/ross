@@ -974,6 +974,35 @@ def _analysis_block(position, analysis):
             ", ".join(plot_args),
         )
 
+    elif kind == "stability":
+        # The rotor without seals is rebuilt from the same elements and given
+        # the conversion `rotor` received (services/analysis/stability.py).
+        py += (
+            "rotor_no_seals_%d = rs.Rotor(rotor.shaft_elements, rotor.disk_elements, "
+            "[b for b in rotor.bearing_elements if not isinstance(b, rs.SealElement)], "
+            "point_mass_elements=rotor.point_mass_elements)\n"
+        ) % position
+        py += (
+            "rotor_no_seals_%d = {4: rs.utils.convert_6dof_to_4dof, "
+            "1: rs.utils.convert_6dof_to_torsional}.get(rotor.number_dof, "
+            "lambda r: r)(rotor_no_seals_%d)\n"
+        ) % (position, position)
+        py += (
+            "for title, model in [('Rotor + Bearings', rotor_no_seals_%d), "
+            "('Rotor + Bearings + Seals', rotor)]:\n"
+        ) % position
+        py += "    modal = model.run_modal(speed=%s, num_modes=%s)\n" % (
+            _py_val(p, "speed", "rad/s"),
+            _js_str(_or(p.get("num_modes"), 12)),
+        )
+        py += "    print(title)\n"
+        py += "    print('Mode  Whirl  Frequency [Hz]  Logarithmic decrement')\n"
+        py += (
+            "    for i, (whirl, wd, log_dec) in enumerate(zip(modal.whirl_direction(), "
+            "Q_(modal.wd, 'rad/s').to('Hz').m, modal.log_dec)):\n"
+        )
+        py += "        print(i + 1, whirl, '%.4f' % wd, '%.4f' % log_dec)\n"
+
     return py
 
 

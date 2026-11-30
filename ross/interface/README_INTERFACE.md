@@ -136,7 +136,7 @@ dist/ross-interface/ross-interface --selftest
 
 On Windows, `dist\ross-interface\ross-interface.exe --selftest`.
 
-It builds a rotor and runs all twelve analyses from inside the bundle. That
+It builds a rotor and runs every analysis of the catalogue from inside the bundle. That
 matters because PyInstaller follows what the code *imports* and not what the
 code *opens*, and this interface reads two files that live inside installed
 packages: plotly's `plotly.min.js` and ROSS's `new_units.txt`. **A build that

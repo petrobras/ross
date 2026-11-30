@@ -8,15 +8,22 @@ from ross.interface.extensions.digital_twin.extension import EXTENSION
 
 def test_page_carries_the_screens_and_the_buttons():
     page = create_app().test_client().get("/").get_data(as_text=True)
-    for screen in ("screen-dt", "screen-dt-analysis", "screen-balance", "screen-cfd"):
+    for screen in ("screen-dt", "screen-balance", "screen-cfd"):
         assert 'id="%s"' % screen in page
         assert 'data-screen="%s"' % screen in page
+    # The model is analysed in the interface's own analysis screen.
+    assert 'id="screen-dt-analysis"' not in page
+    go = page.index('id="dt-go-analysis"', page.index('id="screen-dt"'))
+    button = page[go : page.index("</button>", go)]
+    assert 'data-action="dt-go-analysis"' in button
+    assert 'data-i18n="goToAnalysis"' in button
     home = page.index('id="screen-home"')
     hub = page.index('id="screen-rotor-hub"')
     hub_list = page.index('id="rotor-hub-list"')
     for screen in ("screen-balance", "screen-cfd"):
         assert home < page.index('data-screen="%s"' % screen) < hub
-    assert page.count('data-screen="screen-dt"') == 3
+    # The Rotor Hub header and the analysis screen's top bar.
+    assert page.count('data-screen="screen-dt"') == 2
     dt_button = page.index('data-screen="screen-dt"')
     assert hub < dt_button < hub_list
     analysis = page.index('id="screen-analysis"')
@@ -72,10 +79,11 @@ def test_every_route_of_the_extension_is_registered():
         "/api/dt/balancing-figure",
         "/api/dt/balancing-parameters",
         "/api/dt/project",
-        "/api/dt/analysis",
-        "/api/dt/campbell/mode-shape",
         "/api/balance/calculate",
         "/api/balance/report",
         "/api/balance/save",
         "/api/balance/open",
     } <= rules
+    # The analyses run in the interface's own analysis screen.
+    assert "/api/dt/analysis" not in rules
+    assert "/api/dt/campbell/mode-shape" not in rules

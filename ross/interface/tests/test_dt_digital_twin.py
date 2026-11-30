@@ -54,6 +54,15 @@ def test_lmest_model_is_created_and_saved():
     assert os.path.isfile(os.path.join(current.session_files, "lmest_2discos.toml"))
 
 
+def test_lmest_matrices_accept_the_ross_3_signature():
+    current = session.create()
+    load_process_data(current.id, LMEST, PI_TIME, "clockwise")
+    create_model(current.id)
+    rotor = current.rotor
+    assert rotor.M(None, 0.0, synchronous=True) is rotor.mat_rotor_M
+    assert rotor.K(0.0, 0.0) is rotor.mat_rotor_K
+
+
 def test_model_needs_process_data_first():
     current = session.create()
     try:

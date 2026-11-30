@@ -1,7 +1,5 @@
 // The box that sits over a result while it is being computed: a spinner, a
-// word, and the seconds running. It was written inside the analysis cards
-// (features/dt_analyses.js) and the balancing analysis of step 4 needs the
-// same thing, so it lives here and both call it.
+// word, and the seconds running, used by the balancing analysis of step 4.
 //
 // The seconds matter: a run can take from a few seconds to minutes, depending
 // on the extra iterations, and a spinner alone leaves the user guessing

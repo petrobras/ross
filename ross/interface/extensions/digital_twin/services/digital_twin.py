@@ -68,7 +68,6 @@ def load_process_data(identifier, tag, pi_time, rotation, source="pi"):
     current.process_data = frame
     current.rotor = None
     current.components = None
-    current.campbell = None
     return {
         "session": _summary(current),
         "table": _table(frame),
@@ -109,7 +108,6 @@ def create_model(identifier, settings=None):
     current.rotor = rotor
     current.settings = configured
     measurement.prune(current)
-    current.campbell = None
     current.components = {
         "bearings": _describe(bearings),
         "labyrinths": _describe(labyrinths),
@@ -149,7 +147,6 @@ def create_user_model(identifier, project, name, rotation):
     current.process_data = None
     current.settings = None
     current.rotor = rotor
-    current.campbell = None
     current.components = {
         "bearings": _describe(list(rotor.bearing_elements)),
         "labyrinths": "",

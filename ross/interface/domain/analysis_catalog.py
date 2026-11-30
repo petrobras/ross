@@ -1614,6 +1614,27 @@ ANALYSES = {
             deps_de="plot_type",
         ),
     ],
+    "stability": [
+        A(
+            "speed",
+            "Shaft Speed",
+            "Velocidade do Eixo",
+            "number",
+            0,
+            "compute",
+            default_unit="rad/s",
+            ross_param="speed",
+        ),
+        A(
+            "num_modes",
+            "Nº Modes",
+            "Nº de Modos",
+            "number",
+            12,
+            "compute",
+            ross_param="num_modes",
+        ),
+    ],
 }
 
 
@@ -1634,6 +1655,7 @@ TITLES = {
     "misalignment": {"en": "Misalignment Response", "pt": "Resposta a Desalinhamento"},
     "rubbing": {"en": "Rubbing Response", "pt": "Resposta a Roçamento"},
     "crack": {"en": "Crack Response", "pt": "Resposta a Trinca"},
+    "stability": {"en": "Stability Analysis", "pt": "Análise de Estabilidade"},
 }
 
 
@@ -1676,6 +1698,7 @@ ROSS_METHOD = {
     "misalignment": "run_misalignment",
     "rubbing": "run_rubbing",
     "crack": "run_crack",
+    "stability": "run_modal",
 }
 
 
