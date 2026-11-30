@@ -3844,9 +3844,6 @@ class Rotor(object):
             if Ktq is None or torque is None:
                 K_torque = lambda step: 0.0
             else:
-                if isinstance(Ktq, np.ndarray):
-                    Ktq, torque = [Ktq], [torque]
-
                 Ktq_e, Ktq_l = [reduce_matrix(matrix) for matrix in Ktq]
                 Te, Tl = [np.asarray(values) for values in torque]
 
@@ -5266,10 +5263,10 @@ class Rotor(object):
             Other keyword arguments can also be passed to be used in numerical
             integration (e.g. model_reduction, add_to_RHS).
             See `Rotor.integrate_system` for more details.
-            With an array `speed`, the torque-induced stiffness is added with
-            ``Ktq`` and ``torque``: a matrix of shape ``(ndof, ndof)`` and the
-            torque [N.m] at each instant of `t`, or lists of matrices and of
-            torques, whose products are summed at each instant.
+            With an array `speed`, the stiffness due to the torque is added with
+            ``Ktq=[Ktq_electric, Ktq_load]`` (matrices of shape ``(ndof, ndof)``)
+            and ``torque=[Te, Tl]`` (torques [N.m] at each instant of `t`), as
+            ``Ktq_electric * Te - Ktq_load * Tl``.
 
         Returns
         -------
@@ -5452,8 +5449,9 @@ class Rotor(object):
         reacts on the disks of the load side of ``motor.n_c``, in proportion
         to their polar moments of inertia, or on the end node of the load if
         there are none; the torque transmitted by each shaft element is the
-        electric torque minus the load torque reacted upstream of it. Shaft speed is taken from the motor simulation, so the
-        unbalance force is time-varying.
+        electric torque minus the load torque reacted upstream of it. Shaft
+        speed is taken from the motor simulation, so the unbalance force is
+        time-varying.
 
         Available plotting methods:
             .plot_1d()

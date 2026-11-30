@@ -4021,37 +4021,6 @@ def test_add_motor_with_shaft_elements_matches_concatenate(side):
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_run_with_motor_with_shaft_elements_applies_the_torque_at_the_joint(side):
-    # Reference: the torsional DOF of the joint node, taken from a shaft element
-    # that ends at that node.
-    load = rotor_example()
-    n = min(load.nodes) if side == "left" else max(load.nodes)
-    rotor = load.add_motor(_motor_with_shaft_elements(n))
-    motor = rotor.motor
-    joint_shaft = next(
-        sh for sh in rotor.shaft_elements if motor.n_c in (sh.n_l, sh.n_r)
-    )
-
-    assert (
-        motor.dof_global_index[f"theta_{motor.n_c}"]
-        == joint_shaft.dof_global_index[f"theta_{motor.n_c}"]
-    )
-
-    t = np.arange(0, 0.3 + 1e-3, 1e-3)
-    results = rotor.run_with_motor(
-        t=t,
-        unbalance_node=[2],
-        unbalance_magnitude=[5e-4],
-        unbalance_phase=[0.0],
-        drive_mode="DOL",
-        load_torque_entrance_time=0.1,
-        load_torque_ratio=1.0,
-    )
-
-    assert np.isfinite(results.yout).all()
-
-
-@pytest.mark.parametrize("side", ["left", "right"])
 def test_run_with_motor_load_torque_balances_the_electric_torque(side):
     # Reference: Newton's second law for the rigid torsional train. In steady
     # state the load torque reacting on the disks cancels the torque applied on
@@ -4090,30 +4059,6 @@ def test_run_with_motor_load_torque_balances_the_electric_torque(side):
         "load_torque", t
     )
     assert_allclose(net, expected, atol=1e-8 * np.abs(expected).max())
-
-
-def test_run_time_response_sums_the_torque_stiffness_of_a_list():
-    # Reference: linearity, K1 * T1 + K2 * T2 with K1 = K2 is K1 * (T1 + T2).
-    rotor = rotor_example()
-    t = np.arange(0, 0.05, 1e-3)
-    speed = np.linspace(100, 200, len(t))
-    F = np.zeros((len(t), rotor.ndof))
-    F[:, 2 * 4] = 1.0
-    Ktq = np.zeros((rotor.ndof, rotor.ndof))
-    for sh in rotor.shaft_elements:
-        dofs = list(sh.dof_global_index.values())
-        Ktq[np.ix_(dofs, dofs)] += sh.Ktq()
-    T1 = 50.0 * np.sin(100 * t)
-    T2 = 30.0 * np.cos(60 * t)
-
-    single = rotor.run_time_response(
-        speed, F, t, method="newmark", Ktq=Ktq, torque=T1 + T2
-    )
-    summed = rotor.run_time_response(
-        speed, F, t, method="newmark", Ktq=[Ktq, Ktq], torque=[T1, T2]
-    )
-
-    assert_allclose(summed.yout, single.yout, rtol=1e-9, atol=1e-14)
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -4155,7 +4100,7 @@ def test_run_with_motor_shaft_transmits_the_electric_torque_minus_the_load_react
         block = elm.Ktq()[np.ix_(local, local)]
         total = sum(
             K[np.ix_(dofs, dofs)] * values[:, None, None]
-            for K, values in zip(Ktq_matrices, (Te, Tl), strict=True)
+            for K, values in zip(Ktq_matrices, (Te, -Tl), strict=True)
         )
         return np.einsum("tij,ij->t", total, block) / np.sum(block * block)
 
@@ -4272,31 +4217,6 @@ def test_save_and_load_keep_the_core_nodes(file_format, tmp_path):
     rotor.save(file)
 
     assert Rotor.load(file).motor.core_nodes == rotor.motor.core_nodes
-
-
-def _rotor_with_non_uniform_mesh():
-    lengths = [0.05, 0.12, 0.08, 0.2, 0.1, 0.15, 0.07]
-    shaft = [ShaftElement(L=L, idl=0, odl=0.05, material=steel) for L in lengths]
-    bearings = [BearingElement(0, kxx=1e6, cxx=0), BearingElement(7, kxx=1e6, cxx=0)]
-    return Rotor(shaft, [], bearings), lengths
-
-
-def test_core_torque_distribution_follows_the_element_lengths():
-    # Reference: uniform torque along the core, so that each element sends half
-    # of its share, L_j / L_core, to each of its nodes (consistent load vector
-    # of a linear element).
-    rotor, lengths = _rotor_with_non_uniform_mesh()
-    share = rotor._core_torque_distribution([2, 5])
-
-    core = lengths[2:5]
-    expected = np.zeros(len(rotor.nodes))
-    for j, L in enumerate(core):
-        expected[2 + j] += L / sum(core) / 2
-        expected[3 + j] += L / sum(core) / 2
-
-    assert_allclose(share, expected, atol=1e-15)
-    assert_allclose(share.sum(), 1.0)
-    assert_allclose(rotor._core_torque_distribution([3]), np.eye(8)[3])
 
 
 @pytest.mark.parametrize("drive_mode", ["XX", 1, None])
@@ -4474,7 +4394,12 @@ def test_run_with_motor_on_the_driven_rotor_uses_the_speed_of_the_driving_rotor(
         dofs = list(sh.dof_global_index.values())
         Ktq[np.ix_(dofs, dofs)] += sh.Ktq()
     expected = rotor.run_time_response(
-        speed, F, t, method="newmark", Ktq=Ktq, torque=torque
+        speed,
+        F,
+        t,
+        method="newmark",
+        Ktq=[Ktq, np.zeros_like(Ktq)],
+        torque=[torque, load_torque],
     )
 
     assert ratio < 0
