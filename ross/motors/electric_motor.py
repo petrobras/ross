@@ -81,6 +81,10 @@ class ElectricMotor:
         Bearing elements of the motor rotor. Only with ``shaft_elements``.
     point_mass_elements : list of ross.PointMass, optional
         Point mass elements of the motor rotor. Only with ``shaft_elements``.
+    core_nodes : list of int, optional
+        Nodes of the motor rotor that limit the rotor core, where the
+        electromagnetic torque is generated. Only with ``shaft_elements``. The
+        core goes from the first to the last of these nodes. Default is None.
     frequency_rated : float, optional, pint.Quantity
         Rated frequency [rad/s].
         Default is 60 Hz.
@@ -127,8 +131,10 @@ class ElectricMotor:
     attribute ``n_c`` is the node where the motor is connected to the
     load: ``n`` with the lumped model, and the node of the motor rotor shared
     with the rotor of the load otherwise (None until ``Rotor.add_motor``
-    connects them). It is the default node of the motor torque and of the load
-    torque in :py:meth:`ross.Rotor.run_with_motor`.
+    connects them). The attribute ``core_nodes`` is where
+    the electromagnetic torque is generated: ``[n]`` with the lumped model, and
+    ``[n_c]`` with ``shaft_elements`` unless ``core_nodes`` is given. After
+    ``Rotor.add_motor``, it has the nodes of the rotor that contains the motor.
 
     The node ``n`` is where the motor is placed in the rotor.
     :py:meth:`ross.Rotor.run_with_motor` simulates the motor
@@ -185,6 +191,7 @@ class ElectricMotor:
         disk_elements=None,
         bearing_elements=None,
         point_mass_elements=None,
+        core_nodes=None,
         frequency_rated=None,
         n_poles=4,
         viscosity_coeff=0.0,
@@ -196,6 +203,8 @@ class ElectricMotor:
         scale_factor=1,
         color="#001969",
     ):
+
+        self._core_nodes = None
 
         # Numerical Validation of RATP entries
         self.power_rated = float(power_rated)
@@ -218,6 +227,8 @@ class ElectricMotor:
                     "'disk_elements', 'bearing_elements' and 'point_mass_elements' "
                     "are only used with 'shaft_elements'."
                 )
+            if core_nodes is not None:
+                raise ValueError("'core_nodes' is only used with 'shaft_elements'.")
             if m is None or Ip is None:
                 raise ValueError(
                     "Pass either 'm' and 'Ip' (lumped model) or 'shaft_elements' "
@@ -249,6 +260,16 @@ class ElectricMotor:
             self.m = float(self.mechanical_model.m)
             self.Ip = float(self.mechanical_model.Ip)
             self.n_c = None
+
+            if core_nodes is not None:
+                core_nodes = list(core_nodes)
+                missing = set(core_nodes) - set(self.mechanical_model.nodes)
+                if not core_nodes or missing:
+                    raise ValueError(
+                        "'core_nodes' must be a non-empty list of nodes of the motor "
+                        f"rotor; nodes not found: {sorted(missing)}."
+                    )
+                self.core_nodes = core_nodes
 
         self.viscosity_coeff = float(viscosity_coeff)
 
@@ -830,6 +851,24 @@ class ElectricMotor:
         if self._mechanical_model_type == "lumped":
             self.n_c = value
 
+    @property
+    def core_nodes(self):
+        """Nodes that limit the rotor core, where the electromagnetic torque acts.
+
+        It is ``[n]`` with the lumped model, and ``[n_c]`` with ``shaft_elements``
+        unless the nodes were given. The torque is uniform from the first to the
+        last node.
+        """
+        if self._mechanical_model_type == "lumped":
+            return [self.n]
+        if self._core_nodes is None:
+            return None if self.n_c is None else [self.n_c]
+        return list(self._core_nodes)
+
+    @core_nodes.setter
+    def core_nodes(self, value):
+        self._core_nodes = None if value is None else [int(n) for n in value]
+
     summary = Element.summary
     load = Element.__dict__["load"]
 
@@ -922,6 +961,7 @@ class ElectricMotor:
         data = dict(data)
         structure = data.pop("structure", "lumped")
         n_c = data.pop("n_c", None)
+        core_nodes = data.pop("core_nodes", None)
 
         arguments = set(signature(cls.__init__).parameters).intersection(data)
         motor = cls(**{name: data[name] for name in arguments})
@@ -929,6 +969,7 @@ class ElectricMotor:
         if structure == "fem":
             motor._mechanical_model_type = "fem"
             motor.n_c = n_c
+            motor.core_nodes = core_nodes
 
         return motor
 
