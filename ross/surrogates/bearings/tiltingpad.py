@@ -1,5 +1,6 @@
 """Surrogate model for tilting-pad bearings solved with ``ross.TiltingPad``."""
 
+from ross.bearings.fluid_film_bearing import FluidFilmBearing
 from ross.bearings.tilting_pad import TiltingPad
 from ross.units import check_units
 from ross.surrogates.surrogate_core import CoefficientSurrogate
@@ -102,81 +103,16 @@ class TiltingPadSurrogate(CoefficientSurrogate):
 
     _bearing_class = TiltingPad
 
-    # Arguments forwarded as-is to ross.TiltingPad (frequency is forwarded as speed)
-    _bearing_arguments = (
-        "n",
-        "probes",
-        "total_ex_film",
-        "total_ey_film",
-        "total_ez_film",
-        "total_ey_pad",
-        "bearing_type",
-        "operating_type",
-        "thermal_type",
-        "temp_j_type",
-        "deform_type",
-        "equilibrium_type",
-        "sump_type",
-        "journal_diameter",
-        "radial_clearance",
-        "pad_thickness",
-        "pivot_angle",
-        "pad_arc",
-        "pad_axial_length",
-        "preload",
-        "offset",
-        "taper_depth_le",
-        "taper_arc_le",
-        "taper_depth_te",
-        "taper_arc_te",
-        "pad_convection",
-        "pad_conductivity",
-        "pad_expansion",
-        "pad_density",
-        "pad_E",
-        "pad_poisson",
-        "track_arc",
-        "track_axial_length",
-        "track_depth",
-        "pocket_arc",
-        "pocket_axial_length",
-        "lubricant",
-        "journal_expansion",
-        "shell_expansion",
-        "house_diameter",
-        "pivot_type",
-        "pivot_diameter",
-        "pivot_stiffness",
-        "sump_convect_area",
-        "environment_temperature",
-        "environment_convection",
-        "weight",
-        "fxs_load",
-        "fys_load",
-        "oil_flow_v",
-        "excitation_ratio",
-        "xj",
-        "yj",
-        "ambient_pressure_1",
-        "ambient_pressure_2",
-        "cavitation_pressure",
-        "oil_supply_pressure",
-        "oil_supply_temperature",
-        "reference_temperature",
-        "edges_convection",
-        "crush_fit",
-        "shell_id",
-        "shell_od",
-        "journal_temperature",
-        "starvation_number",
-        "hot_oil_lambda",
-        "relax_pressure",
-        "relax_temperature",
-        "relax_deformation",
-        "relax_pivot",
-        "re_laminar",
-        "re_turbulent",
+    _solver_classes = (TiltingPad, FluidFilmBearing)
+    _excluded_arguments = (
+        "self",
+        "speed",
+        "eccentricity",
+        "attitude_angle",
+        "num_processes",
+        "initial_position",
     )
+    _default_overrides = {"bearing_type": "conventional_tilting_pad"}
 
     @check_units
     def __init__(
@@ -189,90 +125,20 @@ class TiltingPadSurrogate(CoefficientSurrogate):
         num_inital_samples=100,
         step_num_inital_samples=None,
         coef_R2=0.01,
-        n=0,
         frequency=None,
-        probes=None,
-        total_ex_film=30,
-        total_ey_film=30,
-        total_ez_film=30,
-        total_ey_pad=16,
-        bearing_type="conventional_tilting_pad",
-        operating_type="regular_flooded",
-        thermal_type="full",
-        temp_j_type="averaged_film_temperature",
-        deform_type=None,
-        equilibrium_type="match_load",
-        sump_type="supply_temperature",
-        journal_diameter=None,
-        radial_clearance=None,
-        pad_thickness=None,
-        pivot_angle=None,
-        pad_arc=None,
-        pad_axial_length=None,
-        preload=None,
-        offset=None,
-        taper_depth_le=None,
-        taper_arc_le=None,
-        taper_depth_te=None,
-        taper_arc_te=None,
-        pad_convection=735.9030318060636,
-        pad_conductivity=50.0,
-        pad_expansion=1.17e-05,
-        pad_density=7830.0,
-        pad_E=206800000000.0,
-        pad_poisson=0.3,
-        track_arc=None,
-        track_axial_length=None,
-        track_depth=None,
-        pocket_arc=0,
-        pocket_axial_length=0,
-        lubricant=None,
-        journal_expansion=1.17e-05,
-        shell_expansion=1.17e-05,
-        house_diameter=0,
-        pivot_type="user_specified_stiffness",
-        pivot_diameter=0,
-        pivot_stiffness=0,
-        sump_convect_area=0,
-        environment_temperature=294.261,
-        environment_convection=735.9030318060637,
-        weight=0,
-        fxs_load=0,
-        fys_load=0,
-        oil_flow_v=None,
-        excitation_ratio=1,
-        xj=None,
-        yj=None,
-        ambient_pressure_1=0,
-        ambient_pressure_2=0,
-        cavitation_pressure=0,
-        oil_supply_pressure=0,
-        oil_supply_temperature=None,
-        reference_temperature=297.0388888888889,
-        edges_convection=73.59030318060636,
-        crush_fit=0,
-        shell_id=0,
-        shell_od=0,
-        journal_temperature=None,
-        starvation_number=1,
-        hot_oil_lambda=0.8,
-        relax_pressure=0.5,
-        relax_temperature=1,
-        relax_deformation=1,
-        relax_pivot=1,
-        re_laminar=500,
-        re_turbulent=1000,
         print_result=False,
         print_time=False,
+        **bearing_arguments,
     ):
         super().__init__()
-
         try:
-            probes = [(i, j, k.to("m").m) for i, j, k in probes]
-        except (AttributeError, TypeError, ValueError):
+            bearing_arguments["probes"] = [
+                (i, j, k.to("m").m) for i, j, k in bearing_arguments["probes"]
+            ]
+        except (AttributeError, TypeError, ValueError, KeyError):
             pass
+        bearing_arguments = self._complete_bearing_arguments(bearing_arguments)
 
-        _arguments = locals()
         self.input_parameters = {
             "model": "tiltingpad",
             "metamodel": metamodel,
@@ -288,7 +154,7 @@ class TiltingPadSurrogate(CoefficientSurrogate):
             "print_time": print_time,
         }
         for name in self._bearing_arguments:
-            self.input_parameters[name] = _arguments[name]
+            self.input_parameters[name] = bearing_arguments[name]
 
         if input_variable is not None:
             self.run()

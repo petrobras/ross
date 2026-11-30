@@ -113,24 +113,7 @@ class PlainJournalSurrogate(CoefficientSurrogate):
 
     _bearing_class = PlainJournal
 
-    # Arguments forwarded as-is to ross.PlainJournal (frequency is forwarded as speed)
-    _bearing_arguments = (
-        "n",
-        "pad_axial_length",
-        "journal_diameter",
-        "radial_clearance",
-        "n_pads",
-        "pad_arc",
-        "preload",
-        "oil_supply_temperature",
-        "fxs_load",
-        "fys_load",
-        "lubricant",
-        "initial_position",
-        "oil_supply_pressure",
-        "oil_flow_v",
-        "pad_thickness",
-    )
+    _solver_classes = (PlainJournal,)
 
     @check_units
     def __init__(
@@ -143,28 +126,14 @@ class PlainJournalSurrogate(CoefficientSurrogate):
         num_inital_samples=100,
         step_num_inital_samples=None,
         coef_R2=0.01,
-        n=0,
         frequency=None,
-        pad_axial_length=None,
-        journal_diameter=None,
-        radial_clearance=None,
-        n_pads=None,
-        pad_arc=None,
-        preload=0.0,
-        oil_supply_temperature=None,
-        fxs_load=0,
-        fys_load=0,
-        lubricant=None,
-        initial_position=(0.1, -0.1),
-        oil_supply_pressure=0,
-        oil_flow_v=None,
-        pad_thickness=None,
         print_result=False,
         print_time=False,
+        **bearing_arguments,
     ):
         super().__init__()
+        bearing_arguments = self._complete_bearing_arguments(bearing_arguments)
 
-        _arguments = locals()
         self.input_parameters = {
             "model": "plainjournal",
             "metamodel": metamodel,
@@ -180,7 +149,7 @@ class PlainJournalSurrogate(CoefficientSurrogate):
             "print_time": print_time,
         }
         for name in self._bearing_arguments:
-            self.input_parameters[name] = _arguments[name]
+            self.input_parameters[name] = bearing_arguments[name]
 
         if input_variable is not None:
             self.run()

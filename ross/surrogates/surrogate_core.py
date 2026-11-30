@@ -6,6 +6,7 @@ logic shared by every bearing surrogate.
 
 import contextlib
 import copy
+import inspect
 import io
 import pickle
 import lzma
@@ -144,8 +145,9 @@ class CoefficientSurrogate:
     metamodel per coefficient. The trained surrogate predicts the coefficients of a
     new operating point without running the solver again.
 
-    The subclasses define ``_bearing_class`` (the solver), ``_bearing_arguments``
-    (the arguments forwarded to it) and fill ``input_parameters``.
+    The subclasses define ``_bearing_class`` (the solver), ``_solver_classes`` (the
+    classes whose signatures give the arguments forwarded to the solver) and fill
+    ``input_parameters``.
 
     Attributes
     ----------
@@ -162,6 +164,51 @@ class CoefficientSurrogate:
     coef_names = _default_coef_names
 
     _kriging_theta0 = [1e-2]
+
+    # Solver classes whose ``__init__`` signatures define the bearing arguments of the
+    # surrogate (the first one that names an argument provides its default).
+    # ``speed`` is forwarded from ``frequency``.
+    _solver_classes = ()
+    _excluded_arguments = ("self", "speed")
+    # Defaults that the solver applies itself, so its signature does not show them.
+    _default_overrides = {}
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        solver_classes = cls.__dict__.get("_solver_classes")
+        if not solver_classes:
+            return
+
+        parameters = {}
+        for solver in solver_classes:
+            for name, parameter in inspect.signature(
+                solver.__init__
+            ).parameters.items():
+                if name in cls._excluded_arguments or parameter.kind in (
+                    inspect.Parameter.VAR_KEYWORD,
+                    inspect.Parameter.VAR_POSITIONAL,
+                ):
+                    continue
+                parameters.setdefault(name, parameter)
+
+        cls._bearing_arguments = tuple(parameters)
+        cls._bearing_defaults = {
+            name: parameter.default
+            for name, parameter in parameters.items()
+            if parameter.default is not inspect.Parameter.empty
+        }
+        cls._bearing_defaults["n"] = 0
+        cls._bearing_defaults.update(cls._default_overrides)
+
+    def _complete_bearing_arguments(self, bearing_arguments):
+        """Add the solver defaults to the bearing arguments given by the user."""
+        unknown = set(bearing_arguments) - set(self._bearing_arguments)
+        if unknown:
+            raise TypeError(
+                f"Unexpected arguments for {type(self).__name__}: {sorted(unknown)}"
+            )
+        completed = {**self._bearing_defaults, **bearing_arguments}
+        return {name: completed.get(name) for name in self._bearing_arguments}
 
     def _get_coef_names(self):
         inputs = getattr(self, "inputs_model", None) or {}
@@ -325,7 +372,11 @@ class CoefficientSurrogate:
                 with contextlib.redirect_stdout(io.StringIO()):
                     bearing = self._bearing_class(
                         speed=[sample["frequency"]],
-                        **{name: sample[name] for name in self._bearing_arguments},
+                        **{
+                            name: sample[name]
+                            for name in self._bearing_arguments
+                            if sample[name] is not None
+                        },
                     )
                 self.cylidrical_bearing.append(bearing)
 

@@ -117,28 +117,7 @@ class ThrustPadSurrogate(CoefficientSurrogate):
 
     _bearing_class = ThrustPad
 
-    # Arguments forwarded as-is to ross.ThrustPad (frequency is forwarded as speed)
-    _bearing_arguments = (
-        "n",
-        "pad_inner_radius",
-        "pad_outer_radius",
-        "pad_pivot_radius",
-        "pad_arc",
-        "pivot_angle",
-        "oil_supply_temperature",
-        "lubricant",
-        "n_pads",
-        "n_theta",
-        "n_radial",
-        "equilibrium_position_mode",
-        "radial_inclination_angle",
-        "circumferential_inclination_angle",
-        "initial_film_thickness",
-        "tolerance_force_moment",
-        "residual_force_moment",
-        "model_type",
-        "axial_load",
-    )
+    _solver_classes = (ThrustPad,)
 
     @check_units
     def __init__(
@@ -151,32 +130,14 @@ class ThrustPadSurrogate(CoefficientSurrogate):
         num_inital_samples=100,
         step_num_inital_samples=None,
         coef_R2=0.01,
-        n=0,
         frequency=None,
-        pad_inner_radius=None,
-        pad_outer_radius=None,
-        pad_pivot_radius=None,
-        pad_arc=None,
-        pivot_angle=None,
-        oil_supply_temperature=None,
-        lubricant=None,
-        n_pads=None,
-        n_theta=10,
-        n_radial=10,
-        equilibrium_position_mode="calculate",
-        radial_inclination_angle=None,
-        circumferential_inclination_angle=None,
-        initial_film_thickness=None,
-        tolerance_force_moment=0.1,
-        residual_force_moment=50,
-        model_type="thermo_hydro_dynamic",
-        axial_load=None,
         print_result=False,
         print_time=False,
+        **bearing_arguments,
     ):
         super().__init__()
+        bearing_arguments = self._complete_bearing_arguments(bearing_arguments)
 
-        _arguments = locals()
         self.input_parameters = {
             "model": "thrustpad",
             "metamodel": metamodel,
@@ -193,7 +154,7 @@ class ThrustPadSurrogate(CoefficientSurrogate):
             "print_time": print_time,
         }
         for name in self._bearing_arguments:
-            self.input_parameters[name] = _arguments[name]
+            self.input_parameters[name] = bearing_arguments[name]
 
         if input_variable is not None:
             self.run()
