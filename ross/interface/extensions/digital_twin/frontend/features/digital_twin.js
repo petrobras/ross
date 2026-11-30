@@ -446,6 +446,10 @@ async function addModelToHub() {
     return body.warnings;
 }
 
+// The Campbell opens with the 3D mode of the clicked point beside the diagram,
+// as the Digital Twin's own analysis screen showed it.
+const CARD_DEFAULTS = { campbell: { plot_type: 'Mode Shape' } };
+
 // "Go to Analysis" opens the model in the interface's analysis screen. A rotor
 // of the Hub is the model itself; a pre-established model is added to the Hub
 // first. The cards of the rotor open now are kept with it, as the Hub does.
@@ -466,7 +470,7 @@ export async function goToAnalysis() {
         if (active !== -1 && interfaceState.rotorLibrary[active]) {
             interfaceState.rotorLibrary[active].savedAnalyses = analysesToSave();
         }
-        openRotorWorkspace(index, 'screen-analysis');
+        openRotorWorkspace(index, 'screen-analysis', CARD_DEFAULTS);
     } catch (error) {
         openCustomAlert(error.message);
     } finally {

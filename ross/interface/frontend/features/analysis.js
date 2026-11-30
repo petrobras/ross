@@ -445,6 +445,25 @@ export function fillAnalysisTypes() {
     if (picked) selector.value = picked;
 }
 
+// Values a new card starts with in place of the catalogue's, per analysis, for
+// the rotor open now. Opening a rotor replaces them: the Digital Twin opens its
+// model with the Campbell in "Mode Shape", the way its own screen drew it, and
+// the Hub opens every rotor with none. Restored cards keep their own values.
+let cardDefaults = {};
+
+export function setCardDefaults(defaults) {
+    cardDefaults = defaults || {};
+}
+
+export function newCardFields(type) {
+    const config = analysisFieldsFor(type);
+    const values = cardDefaults[type] || {};
+    (config || []).forEach(item => {
+        if (values[item.id] !== undefined) item.val = values[item.id];
+    });
+    return config;
+}
+
 export async function addAnalysis(event) {
     if(event) event.preventDefault();
     await schemaReady();          // the fields come from /api/schema/analyses
@@ -461,8 +480,8 @@ export async function addAnalysis(event) {
     if(list.innerHTML.includes('dashboards-empty')) list.innerHTML = '';
     const title = analysisTitle(type);
     registerAnalysis(uniqueId, type, title, conversionType);
-    const controlsHTML = buildDashboardHTML(uniqueId, type);
-    
+    const controlsHTML = buildDashboardHTML(uniqueId, type, newCardFields(type));
+
     list.insertAdjacentHTML('afterbegin', cardHTML(uniqueId, type,
         `<i class="fas fa-chart-line"></i> ${escapeHtml(title)} ${badge}`, controlsHTML));
     runCardAnalysis(uniqueId, type);

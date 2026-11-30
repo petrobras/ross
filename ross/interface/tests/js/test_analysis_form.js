@@ -17,7 +17,7 @@ globalThis.fetch = async path => {
 };
 
 import { schemaReady, analysisFieldsFor } from '../../frontend/core/schema.js';
-import { buildDashboardHTML } from '../../frontend/features/analysis.js';
+import { buildDashboardHTML, newCardFields, setCardDefaults } from '../../frontend/features/analysis.js';
 
 const FROZEN = JSON.parse(readFileSync(
     new URL('../golden/analysis_dashboards.json', import.meta.url), 'utf8'));
@@ -217,6 +217,26 @@ orphan.dataset = { deps: 'flex', depsDe: 'field_that_does_not_exist' };
 registerSelector('.dash-dep-x2', [orphan]);
 checkDeps('x2');
 check('a dependency on a field that does not exist hides it', orphan.style.display === 'none');
+
+// The values a new card starts with while a rotor is open: the Digital Twin
+// opens its model with the Campbell in "Mode Shape"; the Hub opens with none.
+console.log('\nNew cards start from the open rotor\'s values');
+const plotType = fields => fields.find(field => field.id === 'plot_type').val;
+check('with no values the Campbell starts in the catalogue\'s "Default"',
+          plotType(newCardFields('campbell')) === 'Default');
+setCardDefaults({ campbell: { plot_type: 'Mode Shape' } });
+check('with the Digital Twin\'s it starts in "Mode Shape"',
+          plotType(newCardFields('campbell')) === 'Mode Shape');
+check('and the select of the card comes out with that option chosen',
+          buildDashboardHTML('x3', 'campbell', newCardFields('campbell'))
+              .includes('<option value="Mode Shape" selected>'));
+check('the values reach only the analysis they name',
+          JSON.stringify(newCardFields('modes')) === JSON.stringify(analysisFieldsFor('modes')));
+check('and the catalogue itself is left untouched',
+          plotType(analysisFieldsFor('campbell')) === 'Default');
+setCardDefaults(undefined);
+check('opening another rotor brings "Default" back',
+          plotType(newCardFields('campbell')) === 'Default');
 
 console.log('\n' + ok + ' checks ok, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
