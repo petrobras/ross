@@ -7,9 +7,8 @@ from ross import (
 )
 
 import numpy as np
-import control as ct
 
-from ross.bearings.magnetic.amb_controllers import s
+from ross.bearings.magnetic.amb_controllers import laplace_variable
 
 
 def _amb_test_rig_rotor(bearing_elements=None):
@@ -198,6 +197,10 @@ def rotor_example_amb_complex_controllers(ambs=True):
     i0 = 1.0
     s0 = 0.432e-3
     alpha = 0.392
+
+    import control as ct
+
+    s = laplace_variable()
 
     # Controllers of the LMEst rig (MBResearch, MBScope). The control filter
     # is specified in A/um, so 1e6 converts the rotor displacement from m to
