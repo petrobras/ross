@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Extensions: a package adds screens, files and routes to the interface.
 
-An extension is found through an entry point and brings blueprints, a folder
-of frontend files and two HTML fragments; the ones that ship with the
-interface are listed in `BUILT_IN`. These tests build one in a temporary
+An extension is a package installed in the environment, found through an
+entry point; it brings blueprints, a folder of frontend files and HTML
+fragments. None ships with the interface. These tests build one in a temporary
 folder and check what it gets: its routes behind the same token, its files
 public, its HTML and its script in the page, and nothing at all when no
 extension is installed."""
@@ -143,11 +143,13 @@ def test_missing_folder_is_refused(tmp_path):
         Extension(name="sample", static_dir=str(tmp_path / "missing"))
 
 
-def test_the_digital_twin_ships_as_a_built_in_extension(monkeypatch):
+def test_with_nothing_installed_the_interface_has_only_its_own_screens(monkeypatch):
+    # Without an installed extension, nothing but the interface reaches the page.
     monkeypatch.setattr("ross.interface.api.extensions.entry_points", lambda group: [])
-    assert [extension.name for extension in discover()] == ["dt"]
+    assert discover() == []
     page = create_app().test_client().get("/").get_data(as_text=True)
-    assert 'id="screen-dt"' in page
+    assert "ext/" not in page
+    assert HOME_MARKER in page and SCREENS_MARKER in page
 
 
 def test_entry_point_must_name_an_extension(monkeypatch):
@@ -157,7 +159,6 @@ def test_entry_point_must_name_an_extension(monkeypatch):
         def load(self):
             return object()
 
-    monkeypatch.setattr("ross.interface.api.extensions.BUILT_IN", ())
     monkeypatch.setattr(
         "ross.interface.api.extensions.entry_points", lambda group: [Entry()]
     )
@@ -179,7 +180,6 @@ def test_discovery_returns_the_installed_extensions_by_name(monkeypatch, tmp_pat
         Extension(name="zeta", static_dir=str(tmp_path)),
         Extension(name="alpha", static_dir=str(tmp_path)),
     ]
-    monkeypatch.setattr("ross.interface.api.extensions.BUILT_IN", ())
     monkeypatch.setattr(
         "ross.interface.api.extensions.entry_points",
         lambda group: [entry(extension) for extension in found],

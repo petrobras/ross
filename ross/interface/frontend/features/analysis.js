@@ -446,9 +446,9 @@ export function fillAnalysisTypes() {
 }
 
 // Values a new card starts with in place of the catalogue's, per analysis, for
-// the rotor open now. Opening a rotor replaces them: the Digital Twin opens its
-// model with the Campbell in "Mode Shape", the way its own screen drew it, and
-// the Hub opens every rotor with none. Restored cards keep their own values.
+// the rotor open now. Opening a rotor replaces them: an extension can open a
+// rotor with, say, the Campbell in "Mode Shape", and the Hub opens every rotor
+// with none. Restored cards keep their own values.
 let cardDefaults = {};
 
 export function setCardDefaults(defaults) {

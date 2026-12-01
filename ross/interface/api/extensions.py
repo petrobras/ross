@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """Extensions: packages that add screens and routes to the interface.
 
-An extension lives in `ross/interface/extensions/<name>/` and is listed in
-`BUILT_IN` below. A separate package can add one too, by declaring in its own
-`pyproject.toml`
+An extension is a separate package. The interface only checks which ones are
+installed in the environment: a package declares in its own `pyproject.toml`
 
     [project.entry-points."ross.interface.extensions"]
     my_screens = "my_package.extension:EXTENSION"
 
-Either way the target is an `Extension` instance.
+and the target is an `Extension` instance. With none installed, the interface
+opens with its own screens only.
 
 What an extension brings:
 
@@ -36,15 +36,11 @@ by the interface exactly as its own.
 
 import os
 import re
-from importlib import import_module
 from importlib.metadata import entry_points
 
 from flask import Blueprint, abort, current_app, send_from_directory
 
 GROUP = "ross.interface.extensions"
-
-# The extensions that ship inside the interface, as "module:attribute".
-BUILT_IN = ("ross.interface.extensions.digital_twin.extension:EXTENSION",)
 
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 
@@ -135,18 +131,12 @@ class Extension:
 
 
 def discover():
-    """Load the built-in extensions and the installed ones, sorted by name."""
-    found = [_load(target, import_module) for target in BUILT_IN]
-    for entry in entry_points(group=GROUP):
-        found.append(
-            _checked(entry.load(), "Entry point %s of group %s" % (entry.name, GROUP))
-        )
+    """Load the extensions installed in the environment, sorted by name."""
+    found = [
+        _checked(entry.load(), "Entry point %s of group %s" % (entry.name, GROUP))
+        for entry in entry_points(group=GROUP)
+    ]
     return sorted(found, key=lambda extension: extension.name)
-
-
-def _load(target, importer):
-    module, attribute = target.split(":")
-    return _checked(getattr(importer(module), attribute), target)
 
 
 def _checked(extension, origin):

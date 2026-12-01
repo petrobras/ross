@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """The stability analysis of the analysis screen (services/analysis/stability.py).
 
-It came over from the Digital Twin extension, whose analysis screen gave way to
-the interface's own. The references here are independent of the runner: a
+The references here are independent of the runner: a
 rotor with no seals (where the two tables must coincide) and the rotor rebuilt
 by hand without its seals, run directly through `run_modal`."""
 

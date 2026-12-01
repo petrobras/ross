@@ -391,7 +391,7 @@ const HelpContent = {
             <ul>
                 <li><b>Shaft Speed:</b> speed at which the modes are computed [rad/s].</li>
                 <li><b>Nº Modes:</b> how many modes to compute.</li>
-                <li><b>Rotor Model:</b> "Convert to 4 DoF" gives the lateral modes only, as the Digital Twin computed them.</li>
+                <li><b>Rotor Model:</b> "Convert to 4 DoF" gives the lateral modes only.</li>
             </ul>
         `,
             pt: `
@@ -401,7 +401,7 @@ const HelpContent = {
             <ul>
                 <li><b>Velocidade do eixo:</b> rotação em que os modos são calculados [rad/s].</li>
                 <li><b>Nº de modos:</b> quantos modos calcular.</li>
-                <li><b>Modelo do rotor:</b> "Converter para 4 DoF" dá só os modos laterais, como o Digital Twin calculava.</li>
+                <li><b>Modelo do rotor:</b> "Converter para 4 DoF" dá só os modos laterais.</li>
             </ul>
         `,
         },

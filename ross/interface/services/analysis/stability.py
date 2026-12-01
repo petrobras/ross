@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 """Stability at one speed: whirl, damped frequency and logarithmic decrement.
 
-Two models side by side, as the Digital Twin did it: the rotor on its bearings
-only, and the rotor with bearings and seals. The difference between the two
-tables is what the seals do to the stability. The model without seals is
-rebuilt from the same elements and receives the same degree-of-freedom
-conversion as the one the card asked for.
+Two models side by side: the rotor on its bearings only, and the rotor with
+bearings and seals. The difference between the two tables is what the seals do
+to the stability. The model without seals is rebuilt from the same elements and
+receives the same degree-of-freedom conversion as the one the card asked for.
 """
 
 import plotly.graph_objects as go

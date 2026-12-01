@@ -316,8 +316,8 @@ def test_every_field_that_points_at_ross_is_accounted_for():
     `probes`, `mode`, `num_modes` and `scale_factor_cap` -- each with a field
     that points at it.
 
-    41 -> 43: the stability analysis came over from the Digital Twin. Its
-    `speed` and `num_modes` point at `run_modal`."""
+    41 -> 43: the stability analysis was added after the port. Its `speed`
+    and `num_modes` point at `run_modal`."""
     pointed_at = sum(
         1 for items in ANALYSES.values() for c in items if "ross_param" in c
     )
@@ -489,8 +489,8 @@ def test_the_frozen_dashboards_still_match_the_catalogue():
 # hold exactly the frozen analyses plus these.
 ADDED_AFTER_THE_PORT = {
     "stability": (
-        "came over from the Digital Twin extension, whose own analysis screen "
-        "gave way to this one."
+        "the rotor with and without its seals at one speed: what the seals "
+        "do to the stability."
     ),
 }
 

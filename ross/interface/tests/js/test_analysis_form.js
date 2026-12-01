@@ -218,14 +218,14 @@ registerSelector('.dash-dep-x2', [orphan]);
 checkDeps('x2');
 check('a dependency on a field that does not exist hides it', orphan.style.display === 'none');
 
-// The values a new card starts with while a rotor is open: the Digital Twin
-// opens its model with the Campbell in "Mode Shape"; the Hub opens with none.
+// The values a new card starts with while a rotor is open: an extension can
+// open a rotor with the Campbell in "Mode Shape"; the Hub opens with none.
 console.log('\nNew cards start from the open rotor\'s values');
 const plotType = fields => fields.find(field => field.id === 'plot_type').val;
 check('with no values the Campbell starts in the catalogue\'s "Default"',
           plotType(newCardFields('campbell')) === 'Default');
 setCardDefaults({ campbell: { plot_type: 'Mode Shape' } });
-check('with the Digital Twin\'s it starts in "Mode Shape"',
+check('with "Mode Shape" given it starts in "Mode Shape"',
           plotType(newCardFields('campbell')) === 'Mode Shape');
 check('and the select of the card comes out with that option chosen',
           buildDashboardHTML('x3', 'campbell', newCardFields('campbell'))
