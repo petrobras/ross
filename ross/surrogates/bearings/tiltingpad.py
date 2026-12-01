@@ -24,7 +24,7 @@ class TiltingPadSurrogate(CoefficientSurrogate):
         computed.
     input_variable : list of str
         Variables varied to build the metamodel, at most two. Each one is given as a
-        list [min, max].
+        tuple (min, max).
     distribution : str, optional
         "LHS" (Latin Hypercube sampling) or "FullFactorial" (regular grid). Default is
         "LHS".
@@ -57,7 +57,7 @@ class TiltingPadSurrogate(CoefficientSurrogate):
         names, meaning and SI units. ``eccentricity``, ``attitude_angle`` and
         ``num_processes`` are not available.
 
-    Any of the bearing parameters may be given as [min, max] when it is listed in
+    Any of the bearing parameters may be given as (min, max) when it is listed in
     ``input_variable``.
 
     See Also
@@ -77,7 +77,7 @@ class TiltingPadSurrogate(CoefficientSurrogate):
     ...     equilibrium_type="match_load",
     ...     thermal_type="adiabatic",
     ...     journal_diameter=101.6e-3,
-    ...     radial_clearance=[70e-6, 80e-6],
+    ...     radial_clearance=(70e-6, 80e-6),
     ...     pad_thickness=12.7e-3,
     ...     pivot_angle=Q_([18, 90, 162, 234, 306], "deg"),
     ...     pad_arc=Q_([60] * 5, "deg"),
@@ -85,7 +85,7 @@ class TiltingPadSurrogate(CoefficientSurrogate):
     ...     preload=[0.5] * 5,
     ...     offset=[0.5] * 5,
     ...     lubricant="ISOVG32",
-    ...     oil_supply_temperature=[303.15, 323.15],
+    ...     oil_supply_temperature=(303.15, 323.15),
     ...     oil_flow_v=Q_(10, "l/min"),
     ...     fxs_load=8.8405e02,
     ...     fys_load=-2.6704e03,

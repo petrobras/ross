@@ -22,7 +22,7 @@ class ThrustPadSurrogate(CoefficientSurrogate):
         computed.
     input_variable : list of str
         Variables varied to build the metamodel, at most two. Each one is given as a
-        list [min, max].
+        tuple (min, max).
     distribution : str, optional
         "LHS" (Latin Hypercube sampling) or "FullFactorial" (regular grid). Default is
         "LHS".
@@ -76,7 +76,7 @@ class ThrustPadSurrogate(CoefficientSurrogate):
     axial_load : float, pint.Quantity
         Axial load. Default unit is N.
 
-    Any of the bearing parameters may be given as [min, max] when it is listed in
+    Any of the bearing parameters may be given as (min, max) when it is listed in
     ``input_variable``.
 
     See Also
@@ -100,8 +100,8 @@ class ThrustPadSurrogate(CoefficientSurrogate):
     ...     pivot_angle=Q_(15, "deg"),
     ...     lubricant="ISOVG68",
     ...     n_pads=12,
-    ...     axial_load=[10e6, 16e6],
-    ...     oil_supply_temperature=[308.15, 323.15],
+    ...     axial_load=(10e6, 16e6),
+    ...     oil_supply_temperature=(308.15, 323.15),
     ...     radial_inclination_angle=Q_(-2.75e-4, "rad"),
     ...     circumferential_inclination_angle=Q_(-1.7e-5, "rad"),
     ...     initial_film_thickness=Q_(0.2, "mm"),

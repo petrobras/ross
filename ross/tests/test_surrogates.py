@@ -12,8 +12,8 @@ import ross.surrogates as sg  # noqa: E402
 from ross.surrogates.safe_pickle import loads as safe_loads  # noqa: E402
 from ross.units import Q_  # noqa: E402
 
-CLEARANCE = [1e-4, 2e-4]
-TEMPERATURE = [300.0, 330.0]
+CLEARANCE = (1e-4, 2e-4)
+TEMPERATURE = (300.0, 330.0)
 SPEED = [100.0, 200.0]
 COEFS = ("kxx", "kxy", "kyx", "kyy", "cxx", "cxy", "cyx", "cyy")
 
@@ -238,6 +238,120 @@ def test_predict_verify_limits_warns(journal):
         )
 
 
+@pytest.mark.parametrize(
+    "surrogate_class",
+    [sg.PlainJournalSurrogate, sg.TiltingPadSurrogate, sg.ThrustPadSurrogate],
+)
+def test_solver_arguments_do_not_shadow_surrogate_arguments(surrogate_class):
+    # FluidFilmBearing has a ``frequency`` argument that must not replace the speed
+    # range of the surrogate
+    assert not set(surrogate_class._bearing_arguments) & set(
+        surrogate_class._surrogate_arguments
+    )
+    surrogate = surrogate_class(frequency=Q_((900, 1100), "RPM"))
+    assert_allclose(
+        surrogate.input_parameters["frequency"], [94.24777961, 115.19173063]
+    )
+
+
+@pytest.mark.parametrize(
+    "surrogate_class, name, limits, expected",
+    [
+        (
+            sg.TiltingPadSurrogate,
+            "radial_clearance",
+            Q_((70, 80), "um"),
+            [70e-6, 80e-6],
+        ),
+        (
+            sg.TiltingPadSurrogate,
+            "radial_clearance",
+            (Q_(70, "um"), Q_(0.08, "mm")),
+            [70e-6, 80e-6],
+        ),
+        (
+            sg.PlainJournalSurrogate,
+            "radial_clearance",
+            Q_((0.07, 0.08), "mm"),
+            [7e-5, 8e-5],
+        ),
+        (
+            sg.TiltingPadSurrogate,
+            "oil_supply_temperature",
+            Q_((30, 50), "degC"),
+            [303.15, 323.15],
+        ),
+        (
+            sg.TiltingPadSurrogate,
+            "oil_supply_temperature",
+            (Q_(30, "degC"), Q_(50, "degC")),
+            [303.15, 323.15],
+        ),
+        (
+            sg.PlainJournalSurrogate,
+            "oil_supply_temperature",
+            Q_((86, 122), "degF"),
+            [303.15, 323.15],
+        ),
+        (
+            sg.PlainJournalSurrogate,
+            "oil_supply_temperature",
+            (Q_(86, "degF"), Q_(122, "degF")),
+            [303.15, 323.15],
+        ),
+        (sg.ThrustPadSurrogate, "axial_load", Q_((10, 16), "MN"), [10e6, 16e6]),
+        (
+            sg.ThrustPadSurrogate,
+            "axial_load",
+            (Q_(10, "MN"), Q_(16000, "kN")),
+            [10e6, 16e6],
+        ),
+        (
+            sg.ThrustPadSurrogate,
+            "oil_supply_temperature",
+            (308.15, 323.15),
+            [308.15, 323.15],
+        ),
+    ],
+)
+def test_limits_are_converted_to_si(surrogate_class, name, limits, expected):
+    surrogate = surrogate_class(**{name: limits})
+    assert_allclose(surrogate.input_parameters[name], expected, rtol=1e-12)
+
+
+def test_limits_accept_tuples_with_units():
+    surrogate = build_journal(n_samples=10)
+    assert_allclose(surrogate.input_parameters["radial_clearance"], CLEARANCE)
+
+    from ross.units import Q_
+
+    converted = FakeJournalSurrogate(
+        input_variable=None,
+        frequency=(Q_(100, "rad/s"), Q_(200, "rad/s")),
+        oil_supply_temperature=(Q_(30, "degC"), Q_(40, "degC")),
+    ).input_parameters
+    assert_allclose(converted["frequency"], [100.0, 200.0])
+    assert_allclose(converted["oil_supply_temperature"], [303.15, 313.15])
+
+
+@pytest.mark.parametrize(
+    "limits, message",
+    [
+        (1e-4, r"must be given as \(min, max\)"),
+        ((1e-4, 2e-4, 3e-4), r"must be given as \(min, max\)"),
+        ((2e-4, 1e-4), "min < max"),
+    ],
+)
+def test_input_variable_limits_are_checked(limits, message):
+    with pytest.raises(ValueError, match=message):
+        FakeJournalSurrogate(
+            num_inital_samples=5,
+            input_variable=["radial_clearance"],
+            frequency=SPEED,
+            radial_clearance=limits,
+        )
+
+
 def test_unknown_metamodel_raises():
     with pytest.raises(ValueError, match="metamodel must be"):
         build_journal(metamodel="foo")
@@ -250,7 +364,7 @@ def test_thrust_surrogate_returns_axial_coefficients(tmp_path):
         input_variable=["axial_load"],
         n=1,
         frequency=[80.0, 100.0],
-        axial_load=[10e6, 16e6],
+        axial_load=(10e6, 16e6),
     )
     bearing = surrogate.predict(frequency=90.0, axial_load=13e6)
     assert_allclose(bearing.kzz, [13e6 * 90.0], rtol=0.02)

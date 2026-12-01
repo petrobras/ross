@@ -23,7 +23,7 @@ class PlainJournalSurrogate(CoefficientSurrogate):
         computed.
     input_variable : list of str
         Variables varied to build the metamodel, at most two. Each one is given as a
-        list [min, max].
+        tuple (min, max).
     distribution : str, optional
         "LHS" (Latin Hypercube sampling) or "FullFactorial" (regular grid). Default is
         "LHS".
@@ -77,7 +77,7 @@ class PlainJournalSurrogate(CoefficientSurrogate):
     pad_thickness : float, pint.Quantity, optional
         Radial thickness of the pad. Default unit is m.
 
-    Any of the bearing parameters may be given as [min, max] when it is listed in
+    Any of the bearing parameters may be given as (min, max) when it is listed in
     ``input_variable``.
 
     See Also
@@ -96,10 +96,10 @@ class PlainJournalSurrogate(CoefficientSurrogate):
     ...     frequency=Q_([900, 1100], "RPM"),
     ...     pad_axial_length=0.263144,
     ...     journal_diameter=0.4,
-    ...     radial_clearance=[1.75e-4, 2.05e-4],
+    ...     radial_clearance=(1.75e-4, 2.05e-4),
     ...     n_pads=2,
     ...     pad_arc=Q_(176, "deg"),
-    ...     oil_supply_temperature=Q_([40, 60], "degC"),
+    ...     oil_supply_temperature=Q_((40, 60), "degC"),
     ...     fys_load=-112814.91,
     ...     lubricant="ISOVG32",
     ...     oil_flow_v=Q_(37.86, "l/min"),

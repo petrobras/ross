@@ -21,10 +21,10 @@ surrogate = sg.PlainJournalSurrogate(
     frequency=Q_([900, 1100], "RPM"),  # [min, max] of the trained speed range
     pad_axial_length=0.263144,
     journal_diameter=0.4,
-    radial_clearance=[1.75e-4, 2.05e-4],  # [min, max] because it is an input variable
+    radial_clearance=(1.75e-4, 2.05e-4),  # (min, max) because it is an input variable
     n_pads=2,
     pad_arc=Q_(176, "deg"),
-    oil_supply_temperature=Q_([40, 60], "degC"),  # [min, max]
+    oil_supply_temperature=Q_((40, 60), "degC"),  # (min, max)
     fys_load=-112814.91,
     lubricant="ISOVG32",
     oil_flow_v=Q_(37.86, "l/min"),
@@ -32,7 +32,7 @@ surrogate = sg.PlainJournalSurrogate(
 ```
 
 - The constructor trains the model when `input_variable` is given. It runs the solver once per sample, so it takes as long as `num_inital_samples` solver runs.
-- Every variable listed in `input_variable` is given as `[min, max]`; the other arguments are the fixed arguments of the solver (same names, meaning and SI units as `PlainJournal`, `TiltingPad` or `ThrustPad`).
+- Every variable listed in `input_variable` is given as `(min, max)`; the other arguments are the fixed arguments of the solver (same names, meaning and SI units as `PlainJournal`, `TiltingPad` or `ThrustPad`).
 - `TiltingPadSurrogate` and `ThrustPadSurrogate` take the arguments of `TiltingPad` and `ThrustPad`. `ThrustPadSurrogate` predicts only `kzz` and `czz`.
 - `distribution="LHS"` (default) samples by Latin Hypercube; `"FullFactorial"` uses a regular grid. `corr` is the Kriging correlation (default `"squar_exp"`).
 - `save_sample="samples.csv"` writes each sample as it is computed. If the file exists, its samples are reused and only the missing ones are computed, so an interrupted training can resume.

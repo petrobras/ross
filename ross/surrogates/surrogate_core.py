@@ -170,6 +170,21 @@ class CoefficientSurrogate:
     # ``speed`` is forwarded from ``frequency``.
     _solver_classes = ()
     _excluded_arguments = ("self", "speed")
+    # Arguments of the surrogate itself. A solver argument with one of these names
+    # (e.g. ``frequency`` in FluidFilmBearing) is not forwarded to the solver.
+    _surrogate_arguments = (
+        "metamodel",
+        "save_sample",
+        "input_variable",
+        "distribution",
+        "corr",
+        "num_inital_samples",
+        "step_num_inital_samples",
+        "coef_R2",
+        "frequency",
+        "print_result",
+        "print_time",
+    )
     # Defaults that the solver applies itself, so its signature does not show them.
     _default_overrides = {}
 
@@ -184,10 +199,12 @@ class CoefficientSurrogate:
             for name, parameter in inspect.signature(
                 solver.__init__
             ).parameters.items():
-                if name in cls._excluded_arguments or parameter.kind in (
+                reserved = cls._excluded_arguments + cls._surrogate_arguments
+                variadic = parameter.kind in (
                     inspect.Parameter.VAR_KEYWORD,
                     inspect.Parameter.VAR_POSITIONAL,
-                ):
+                )
+                if name in reserved or variadic:
                     continue
                 parameters.setdefault(name, parameter)
 
@@ -346,6 +363,7 @@ class CoefficientSurrogate:
                 f"metamodel must be 'KGR' or 'gaussian', not {parameters['metamodel']!r}"
             )
 
+        self._check_input_variables(parameters)
         samples = self._size_samples(
             parameters["num_inital_samples"], parameters.copy()
         )
@@ -629,6 +647,25 @@ class CoefficientSurrogate:
                 )
 
         return outside_frequency, outside_inputs
+
+    @staticmethod
+    def _check_input_variables(parameters):
+        """Check that each variable in ``input_variable`` has (min, max) limits."""
+        for name in parameters["input_variable"]:
+            if name not in parameters:
+                raise ValueError(
+                    f"{name!r} in input_variable is not a bearing argument."
+                )
+            limits = np.asarray(parameters[name], dtype=float)
+            if limits.shape != (2,):
+                raise ValueError(
+                    f"{name} is in input_variable, so it must be given as (min, max), "
+                    f"not {parameters[name]!r}."
+                )
+            if not limits[0] < limits[1]:
+                raise ValueError(
+                    f"{name} limits must satisfy min < max, got {tuple(limits)}."
+                )
 
     def _size_samples(self, N=5, inputs=None):
         """Generate samples uniformly from past data."""
