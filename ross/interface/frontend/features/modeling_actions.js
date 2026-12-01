@@ -1,6 +1,5 @@
 // The buttons of the modelling screen: the category tabs, the element list,
-// the form, the node hub and what sits around the rotor figure. Phase 5,
-// slice 13 -- the second stage of moving the page off the `window` bridge
+// the form, the node hub and what sits around the rotor figure, as actions
 // (see core/actions.js).
 //
 // Rows of a list carry their position as `data-index` instead of inside a
@@ -12,14 +11,15 @@ import { fillDefault, handleUnitChange, toggleAdvanced } from '../components/for
 import { openSectionHelp } from '../components/help.js';
 import { pickShape } from '../components/shape_picker.js';
 import {
-    addElementFromNodeHub, closeForm, closeNodeHub, copyItem, copySelected, deleteItem,
+    addElementFromNodeHub, addFirstShaft, closeForm, closeNodeHub, copyItem, copySelected, deleteItem,
     deleteSelected, editItem, openForm, pickTab, saveItem, selectSubType, setRotorView,
     meshItems, setVerticalScale, splitItem, toggleSelectAll, toggleSelected,
 } from './modeling.js';
 import { switchMultiRotorTarget } from './multirotor.js';
 import { clearListFilter, filterBy, toggleListFilter } from './list_filter.js';
 import {
-    frameRotor, toggleBench, toggleCategory3d, toggleDimensions, toggleElement3d, toggleMeasure, togglePan,
+    frameRotor, openViewsMenu, toggleBench, toggleCategory3d, toggleDimensions, toggleElement3d, toggleMeasure,
+    togglePan,
 } from './rotor3d.js';
 import { getActiveData, state } from '../core/state.js';
 
@@ -51,6 +51,7 @@ export const MODELING_ACTIONS = {
 
     // the form
     'add-element': () => openForm(true),
+    'add-first-shaft': () => addFirstShaft(),
     'save-element': () => saveItem(),
     'close-form': () => closeForm(),
     'pick-subtype': element => selectSubType(element.dataset.subtype),
@@ -66,7 +67,8 @@ export const MODELING_ACTIONS = {
     // the figure
     'set-vertical-scale': element => setVerticalScale(element.value),
     'set-rotor-view': element => setRotorView(element.dataset.view),
-    'frame-rotor': () => frameRotor(),
+    'frame-rotor': () => frameRotor(true),
+    'open-views': element => openViewsMenu(element),
     'toggle-bench': () => toggleBench(),
     'toggle-dimensions': () => toggleDimensions(),
     'toggle-measure': () => toggleMeasure(),
