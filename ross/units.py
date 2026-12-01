@@ -116,10 +116,17 @@ def _to_base_unit(value, unit):
     Returns
     -------
     float, array_like or str
-        Magnitude in unit, or value unchanged.
+        Magnitude in unit, or value unchanged. A tuple or list of pint.Quantity is
+        converted item by item and keeps its type.
     """
     if isinstance(value, str):
         return value
+    if (
+        isinstance(value, (tuple, list))
+        and len(value) > 0
+        and all(hasattr(item, "to") for item in value)
+    ):
+        return type(value)(_to_base_unit(item, unit) for item in value)
     # Only the magnitude is returned, since ROSS does not keep Quantities internally.
     try:
         return value.to(unit).m
