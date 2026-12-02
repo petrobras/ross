@@ -29,7 +29,25 @@
 
   function ensurePlotly() {
     if (!plotlyPromise) {
-      plotlyPromise = window.Plotly ? Promise.resolve() : loadScript(PLOTLY_URL);
+      if (window.Plotly) {
+        plotlyPromise = Promise.resolve();
+      } else {
+        // Sphinx loads RequireJS (AMD), which intercepts Plotly's UMD wrapper.
+        // Temporarily disable define.amd so Plotly attaches to window.Plotly.
+        plotlyPromise = new Promise((resolve, reject) => {
+          const savedAmd = window.define && window.define.amd;
+          if (savedAmd) window.define.amd = false;
+          loadScript(PLOTLY_URL)
+            .then(() => {
+              if (savedAmd) window.define.amd = savedAmd;
+              resolve();
+            })
+            .catch((err) => {
+              if (savedAmd) window.define.amd = savedAmd;
+              reject(err);
+            });
+        });
+      }
     }
     return plotlyPromise;
   }
@@ -338,7 +356,18 @@ json.dumps({
     });
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
-    document.querySelectorAll(".py-runner").forEach(wireRunner);
-  });
+  function initAllRunners() {
+    document.querySelectorAll(".py-runner").forEach((el) => {
+      if (!el.dataset.pyWired) {
+        el.dataset.pyWired = "1";
+        wireRunner(el);
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initAllRunners);
+  } else {
+    initAllRunners();
+  }
 })();
