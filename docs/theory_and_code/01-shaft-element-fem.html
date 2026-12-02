@@ -1,0 +1,1705 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ShaftElement &amp; Finite Element Method — ROSS Theory &amp; Implementation</title>
+  <link rel="stylesheet" href="../_static/ross-tokens.css" />
+  <link rel="stylesheet" href="../_static/study-ross.css" />
+  <!-- KaTeX for crisp LaTeX equation rendering -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"
+    onload="renderMathInElement(document.body, {
+      delimiters: [
+        {left: '$$', right: '$$', display: true},
+        {left: '$', right: '$', display: false}
+      ],
+      throwOnError: false
+    });"></script>
+  <script>
+    // Apply saved or OS theme immediately before paint (matches ROSS design_system.md)
+    (function () {
+      const saved = localStorage.getItem("ross-theme");
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const theme = saved || (prefersDark ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="theory_and_code.html">
+        <span class="brand-mark">R</span>
+        <span>← Theory &amp; Implementation</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-sub">01 · ShaftElement FEM</span>
+      </a>
+      <div class="topbar-actions">
+        <span class="pill-badge">ross/shaft_element.py</span>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme">
+          <span id="theme-icon">☾</span>
+          <span id="theme-label">Dark</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell" id="top">
+    <main class="article">
+      <header class="article-header">
+        <p class="eyebrow">ROSS Study Series · Part 01 · Finite Element Theory &amp; Code</p>
+        <h1>Finite Element Modeling of the Shaft (<code>ShaftElement</code>)</h1>
+        <p class="lead">
+          How ROSS discretizes a continuous spinning rotor shaft into 2-node, 12-DOF conical Timoshenko beam elements—from beam kinematics, step-by-step shape function derivation, and consistent mass distribution through Lagrange’s equations to the exact <code>M()</code>, <code>K()</code>, <code>G()</code>, and <code>C()</code> matrices in Python.
+        </p>
+        <div class="meta-row">
+          <span class="meta-chip">ross:ross/shaft_element.py</span>
+          <span class="meta-chip">ross:ross/rotor_assembly.py</span>
+          <span class="meta-chip">Genta &amp; Gugliotta (1988)</span>
+          <span class="meta-chip">Friswell et al. (2010)</span>
+        </div>
+      </header>
+
+      <!-- ================================================================ -->
+      <h2 id="discretization" class="first-section">1. From Continuous Shaft to Finite Elements</h2>
+      <p>
+        A real turbomachinery shaft has stepped diameters, hollow bores, tapers, shrink-fitted impellers, and discrete bearing supports. Closed-form analytical solutions of the partial differential equations of motion exist only for uniform shafts with idealized boundary conditions. The <strong>Finite Element Method (FEM)</strong> overcomes this by slicing the shaft axially along the spin axis $z$ into $N$ connected segments—each represented in ROSS by a <code>ShaftElement</code>.
+      </p>
+      <p>
+        Inside each element of length $L$, the continuous displacement fields $(u_x, u_y, u_z, \alpha, \beta, \theta)$ are approximated by smooth polynomial <em>shape functions</em> interpolated solely from the displacements and rotations at the element’s two end nodes (node $0$ at $z = 0$ and node $1$ at $z = L$). Each node carries <strong>6 degrees of freedom (DOFs)</strong>, giving a <strong>12-DOF element</strong> whose local coordinate vector is:
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\mathbf{q}_e = \begin{bmatrix} x_0 & y_0 & z_0 & \alpha_0 & \beta_0 & \theta_0 & x_1 & y_1 & z_1 & \alpha_1 & \beta_1 & \theta_1 \end{bmatrix}^T$$
+        </div>
+        <span class="eq-num">(1)</span>
+      </div>
+
+      <!-- Figure 1: 2-Node 12-DOF Conical ShaftElement SVG -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 1 · 2-Node, 12-DOF Conical Hollow <code>ShaftElement</code></h3>
+          <span class="pill-badge">shaft_element.py:21–38</span>
+        </div>
+        <div class="figure-body">
+          <svg viewBox="0 0 760 285" width="100%" role="img" aria-label="2-node 12-DOF conical hollow shaft element diagram">
+            <defs>
+              <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-blue)" />
+              </marker>
+              <marker id="arr-orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-orange)" />
+              </marker>
+              <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-green)" />
+              </marker>
+              <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+              </marker>
+            </defs>
+
+            <line x1="70" y1="145" x2="715" y2="145" stroke="var(--text-subtle)" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#arr-muted)" />
+            <text x="722" y="149" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="13" font-weight="600">z</text>
+
+            <polygon points="180,95 570,70 570,115 180,122" fill="var(--surface-tint)" stroke="var(--plot-blue)" stroke-width="1.6" />
+            <polygon points="180,168 570,175 570,220 180,195" fill="var(--surface-tint)" stroke="var(--plot-blue)" stroke-width="1.6" />
+            <polygon points="180,122 570,115 570,175 180,168" fill="var(--surface-sunken)" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="4 3" />
+
+            <ellipse cx="180" cy="145" rx="14" ry="50" fill="none" stroke="var(--plot-blue)" stroke-width="1.5" />
+            <ellipse cx="180" cy="145" rx="7" ry="23" fill="none" stroke="var(--border-strong)" stroke-width="1.2" />
+            <ellipse cx="570" cy="145" rx="18" ry="75" fill="none" stroke="var(--plot-blue)" stroke-width="1.5" />
+            <ellipse cx="570" cy="145" rx="9" ry="30" fill="none" stroke="var(--border-strong)" stroke-width="1.2" />
+
+            <circle cx="180" cy="145" r="5" fill="var(--plot-blue)" />
+            <circle cx="570" cy="145" r="5" fill="var(--plot-blue)" />
+            <text x="155" y="218" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="600">Node 0 (ξ = 0)</text>
+            <text x="535" y="242" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="600">Node 1 (ξ = 1)</text>
+
+            <line x1="180" y1="145" x2="180" y2="48" stroke="var(--plot-blue)" stroke-width="1.8" marker-end="url(#arr-blue)" />
+            <text x="163" y="42" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="12" font-weight="600">y₀</text>
+            <line x1="180" y1="145" x2="122" y2="182" stroke="var(--plot-blue)" stroke-width="1.8" marker-end="url(#arr-blue)" />
+            <text x="102" y="191" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="12" font-weight="600">x₀</text>
+            <line x1="180" y1="145" x2="232" y2="145" stroke="var(--plot-green)" stroke-width="1.8" marker-end="url(#arr-green)" />
+            <text x="236" y="140" fill="var(--plot-green)" font-family="var(--font-mono)" font-size="12" font-weight="600">z₀</text>
+
+            <path d="M 192 64 A 14 7 0 1 1 168 64" fill="none" stroke="var(--plot-orange)" stroke-width="1.5" marker-end="url(#arr-orange)" />
+            <text x="196" y="64" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">β₀</text>
+            <path d="M 136 164 A 11 14 0 1 0 144 185" fill="none" stroke="var(--plot-orange)" stroke-width="1.5" marker-end="url(#arr-orange)" />
+            <text x="116" y="160" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">α₀</text>
+
+            <line x1="570" y1="145" x2="570" y2="30" stroke="var(--plot-blue)" stroke-width="1.8" marker-end="url(#arr-blue)" />
+            <text x="554" y="24" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="12" font-weight="600">y₁</text>
+            <line x1="570" y1="145" x2="512" y2="182" stroke="var(--plot-blue)" stroke-width="1.8" marker-end="url(#arr-blue)" />
+            <text x="492" y="192" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="12" font-weight="600">x₁</text>
+            <line x1="570" y1="145" x2="625" y2="145" stroke="var(--plot-green)" stroke-width="1.8" marker-end="url(#arr-green)" />
+            <text x="628" y="139" fill="var(--plot-green)" font-family="var(--font-mono)" font-size="12" font-weight="600">z₁</text>
+
+            <path d="M 656 122 A 14 25 0 1 1 656 168" fill="none" stroke="var(--plot-orange)" stroke-width="1.8" marker-end="url(#arr-orange)" />
+            <text x="674" y="128" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="12" font-weight="600">Ω, θ</text>
+
+            <line x1="180" y1="262" x2="570" y2="262" stroke="var(--text-muted)" stroke-width="1.2" marker-start="url(#arr-muted)" marker-end="url(#arr-muted)" />
+            <line x1="180" y1="248" x2="180" y2="270" stroke="var(--border-strong)" stroke-width="1" />
+            <line x1="570" y1="248" x2="570" y2="270" stroke="var(--border-strong)" stroke-width="1" />
+            <text x="375" y="256" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="600">L</text>
+
+            <text x="275" y="96" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="11">odl → odr</text>
+            <text x="355" y="150" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="11">bore: idl → idr</text>
+          </svg>
+        </div>
+        <figcaption class="figure-caption">
+          Right-handed coordinate convention in ROSS: $z$ is the spin axis ($\Omega$), $x$ is horizontal, $y$ is vertical. By the right-hand rule, positive rotation $\beta$ (about $y$) produces a positive slope $\partial x / \partial z > 0$, whereas positive rotation $\alpha$ (about $x$) produces a <em>negative</em> slope $\partial y / \partial z < 0$.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Local Index</th>
+              <th>Key in <code>dof_mapping()</code></th>
+              <th>Physical Meaning</th>
+              <th>Subspace / Coupling</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>0, 6</code></td><td><code>x_0, x_1</code></td><td>Horizontal translation ($x$)</td><td>Bending in $xz$-plane (coupled with $\beta$)</td></tr>
+            <tr><td><code>1, 7</code></td><td><code>y_0, y_1</code></td><td>Vertical translation ($y$)</td><td>Bending in $yz$-plane (coupled with $\alpha$)</td></tr>
+            <tr><td><code>2, 8</code></td><td><code>z_0, z_1</code></td><td>Axial translation ($z$)</td><td>Axial bar (uncoupled in linear shaft)</td></tr>
+            <tr><td><code>3, 9</code></td><td><code>alpha_0, alpha_1</code></td><td>Rotation about $x$-axis ($\alpha$)</td><td>Bending in $yz$-plane ($\alpha \approx -\partial y/\partial z$)</td></tr>
+            <tr><td><code>4, 10</code></td><td><code>beta_0, beta_1</code></td><td>Rotation about $y$-axis ($\beta$)</td><td>Bending in $xz$-plane ($\beta \approx +\partial x/\partial z$)</td></tr>
+            <tr><td><code>5, 11</code></td><td><code>theta_0, theta_1</code></td><td>Torsional twist about $z$-axis ($\theta$)</td><td>Torsion bar (uncoupled in linear shaft)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- ================================================================ -->
+      <h2 id="kinematics">2. Timoshenko Beam Kinematics, Shear $\Phi$, and Taper</h2>
+      <p>
+        In classical <strong>Euler–Bernoulli</strong> beam theory, cross-sections remain plane and <em>perpendicular</em> to the deformed centerline, so transverse shear deformation is neglected ($\gamma = 0$). For stubby industrial rotor segments (where $L/d_o$ is small or hollow walls are thick), shear deformation softens the shaft noticeably and rotary inertia lowers higher natural frequencies.
+      </p>
+      <p>
+        ROSS defaults to <strong>Timoshenko beam theory</strong> (<code>shear_effects=True</code>, <code>rotary_inertia=True</code>), where cross-sections remain plane but rotate by an independent angle $(\beta, \alpha)$ that differs from the centerline slope by the transverse shear angle $(\gamma_{xz}, \gamma_{yz})$:
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\frac{\partial u_x}{\partial z} = \beta + \gamma_{xz}, \qquad \frac{\partial u_y}{\partial z} = -\alpha + \gamma_{yz}$$
+        </div>
+        <span class="eq-num">(2)</span>
+      </div>
+
+      <h3>The Dimensionless Shear Parameter $\Phi$</h3>
+      <p>
+        Following Friswell et al. (2010), the relative importance of shear flexibility to bending flexibility is captured by a single dimensionless number $\Phi$ (<code>self.phi</code> in <code>shaft_element.py:303</code>):
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\Phi = \frac{12 E I_e}{\kappa G_s A L^2}$$
+        </div>
+        <span class="eq-num">(3)</span>
+      </div>
+
+      <p>
+        where $E$ is Young’s modulus, $G_s$ is the shear modulus, $A$ and $I_e$ are the mid-element cross-sectional area and second moment of area, $L$ is the element length, and $\kappa$ is the Timoshenko shear correction factor. When <code>shear_effects=False</code>, ROSS sets $\Phi = 0$, recovering Euler–Bernoulli theory cleanly without branching the matrix formulas.
+      </p>
+      <p>
+        For a hollow circular cross-section with diameter ratio $r = d_i / d_o$ and Poisson’s ratio $\nu$, ROSS uses <strong>Cowper’s (1966)</strong> shear factor by default (<code>shear_method_calc="cowper"</code>, <code>shaft_element.py:292–295</code>):
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\kappa_{\text{Cowper}} = \frac{6 (1 + \nu)(1 + r^2)^2}{(7 + 6\nu)(1 + r^2)^2 + (20 + 12\nu)r^2}$$
+        </div>
+        <span class="eq-num">(4)</span>
+      </div>
+
+      <div class="admonition warning">
+        <p class="admonition-title">Implementation Note · Shear Factor Choice</p>
+        <div class="admonition-body">
+          <p>
+            <code>ShaftElement</code> defaults to <code>shear_method_calc="cowper"</code> ($\kappa \approx 0.886$ for solid steel with $\nu = 0.30$), which is recommended for general rotordynamic models. An alternative <code>"hutchinson"</code> option is also implemented in <code>shaft_element.py:281–288</code>.
+          </p>
+        </div>
+      </div>
+
+      <h3>Conical Taper Geometry (Genta &amp; Gugliotta, 1988)</h3>
+      <p>
+        Unlike many codes that approximate tapers as staircases of cylinders, ROSS’s <code>ShaftElement</code> natively models <strong>conical hollow shafts</strong> by allowing left and right diameters $(d_{ol}, d_{il}) \to (d_{or}, d_{ir})$ to vary linearly along $\xi = z/L \in [0, 1]$. Because $A \propto r^2$ and $I \propto r^4$, the exact cross-sectional properties are polynomials in $\xi$ (<code>shaft_element.py:226–250</code>):
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$A(\xi) = A_l \left(1 + a_1 \xi + b_1 \xi^2\right), \qquad I(\xi) = I_l \left(1 + a_2 \xi + b_2 \xi^2 + \gamma \xi^3 + \delta \xi^4\right)$$
+        </div>
+        <span class="eq-num">(5)</span>
+      </div>
+
+      <p>
+        For a uniform cylindrical shaft ($d_{or} = d_{ol}$, $d_{ir} = d_{il}$), all six taper coefficients vanish ($a_1 = b_1 = a_2 = b_2 = \gamma = \delta = 0$), and every element matrix reduces identically to the standard cylindrical Timoshenko element.
+      </p>
+
+      <!-- ================================================================ -->
+      <h2 id="shape-functions">3. Shape Functions $\mathbf{N}(\xi)$ — Where Equation (7) Comes From</h2>
+      <p>
+        A <strong>shape function</strong> answers a very concrete physical question: <em>if we only know the displacements and rotations at the two ends of an element ($\xi = 0$ and $\xi = 1$), what is the deflected shape $u_x(\xi)$ and cross-section rotation $\beta(\xi)$ everywhere in between?</em>
+      </p>
+      <p>
+        In the $xz$-plane, an element has <strong>4 nodal DOFs</strong>: $\mathbf{q}_{xz} = [x_0,\; \beta_0,\; x_1,\; \beta_1]^T$. Because linear beam equations obey superposition, any deformed shape is simply a weighted sum of <strong>4 unit basis shapes</strong>:
+      </p>
+      <div class="eq-block">
+        <div class="eq-body">
+          $$u_x(\xi) = x_0\,\psi_1(\xi) + \beta_0\,\psi_2(\xi) + x_1\,\psi_3(\xi) + \beta_1\,\psi_4(\xi) = \boldsymbol{\psi}(\xi)\,\mathbf{q}_{xz}$$
+          $$\beta(\xi) = x_0\,\varphi_1(\xi) + \beta_0\,\varphi_2(\xi) + x_1\,\varphi_3(\xi) + \beta_1\,\varphi_4(\xi) = \boldsymbol{\varphi}(\xi)\,\mathbf{q}_{xz}$$
+        </div>
+        <span class="eq-num">(6)</span>
+      </div>
+      <p>
+        Each shape function $\psi_k(\xi)$ is literally the deflected curve of the shaft when DOF $k$ is set to $1$ and the other three DOFs are clamped at $0$. Here is the exact 4-step derivation that produces the Timoshenko shape functions from first principles:
+      </p>
+
+      <div class="derivation-step">
+        <div class="derivation-step-head"><span class="step-num">1</span> Start from Static Timoshenko Beam Equilibrium (No Interior Load)</div>
+        <p>
+          Inside a beam element with forces applied only at the nodes (no distributed load between nodes, $p(z) = 0$), the shear force $V$ and bending moment $M$ obey static equilibrium:
+          $\frac{dV}{dz} = 0$ and $\frac{dM}{dz} = V$.
+          Substituting the Timoshenko constitutive laws $M = E I \frac{d\beta}{dz}$ and $V = \kappa G_s A \left(\frac{du_x}{dz} - \beta\right)$ gives two coupled ODEs:
+        </p>
+        <div class="eq-block">
+          <div class="eq-body">
+            $$E I \frac{d^3 \beta}{dz^3} = 0, \qquad \kappa G_s A \left(\frac{du_x}{dz} - \beta\right) = E I \frac{d^2 \beta}{dz^2}$$
+          </div>
+          <span class="eq-num">(6a)</span>
+        </div>
+      </div>
+
+      <div class="derivation-step">
+        <div class="derivation-step-head"><span class="step-num">2</span> Integrate to Polynomials &amp; Link Coefficients Through $\Phi$</div>
+        <p>
+          Integrating $\frac{d^3 \beta}{dz^3} = 0$ three times in the normalized coordinate $\xi = z/L$ shows that $\beta(\xi)$ must be a <strong>quadratic</strong> polynomial with 3 unknown constants $(c_0, c_1, c_2)$:
+        </p>
+        <div class="eq-block">
+          <div class="eq-body">
+            $$\beta(\xi) = c_0 + c_1 \xi + c_2 \xi^2 \quad\Longrightarrow\quad \frac{d^2\beta}{dz^2} = \frac{2 c_2}{L^2}$$
+          </div>
+          <span class="eq-num">(6b)</span>
+        </div>
+        <p>
+          Plug this into the second ODE of (6a) and recognize $\frac{E I}{\kappa G_s A L^2} = \frac{\Phi}{12}$ from Equation (3):
+        </p>
+        <div class="eq-block">
+          <div class="eq-body">
+            $$\frac{1}{L}\frac{du_x}{d\xi} = \beta(\xi) + \frac{E I}{\kappa G_s A}\frac{2 c_2}{L^2} = c_0 + c_1 \xi + c_2 \xi^2 + \frac{\Phi}{6} c_2$$
+          </div>
+          <span class="eq-num">(6c)</span>
+        </div>
+        <p>
+          Integrating once more with respect to $\xi$ adds one integration constant $c_3$ and yields a <strong>cubic</strong> deflection $u_x(\xi)$ that depends on the <em>same four constants</em> $(c_0, c_1, c_2, c_3)$:
+        </p>
+        <div class="eq-block">
+          <div class="eq-body">
+            $$u_x(\xi) = c_3 + L\!\left(c_0 + \frac{\Phi}{6}c_2\right)\!\xi + \frac{L}{2}c_1 \xi^2 + \frac{L}{3}c_2 \xi^3$$
+          </div>
+          <span class="eq-num">(6d)</span>
+        </div>
+      </div>
+
+      <div class="derivation-step">
+        <div class="derivation-step-head"><span class="step-num">3</span> Apply the 4 Nodal Boundary Conditions at $\xi = 0$ and $\xi = 1$</div>
+        <p>
+          Evaluating $u_x$ and $\beta$ at the left node ($\xi = 0$) and right node ($\xi = 1$) gives a $4 \times 4$ linear system for $(c_0, c_1, c_2, c_3)$ in terms of the nodal DOFs $(x_0, \beta_0, x_1, \beta_1)$:
+        </p>
+        <div class="eq-block">
+          <div class="eq-body">
+            $$\begin{aligned}
+              u_x(0) &= c_3 = x_0, & \beta(0) &= c_0 = \beta_0, \\
+              u_x(1) &= c_3 + L\!\left(c_0 + \frac{\Phi}{6}c_2\right) + \frac{L}{2}c_1 + \frac{L}{3}c_2 = x_1, & \beta(1) &= c_0 + c_1 + c_2 = \beta_1
+            \end{aligned}$$
+          </div>
+          <span class="eq-num">(6e)</span>
+        </div>
+        <p>
+          Notice how easy this is to solve! From the first two equations, $c_3 = x_0$ and $c_0 = \beta_0$ immediately. The remaining two equations are just a $2 \times 2$ system for $(c_1, c_2)$ whose determinant produces the factor $(1 + \Phi)$ in the denominator!
+        </p>
+      </div>
+
+      <div class="derivation-step">
+        <div class="derivation-step-head"><span class="step-num">4</span> Solve for $(c_1, c_2)$ &amp; Collect Terms by Nodal DOF → Equations (7) &amp; (8)</div>
+        <p>
+          Solving the $2 \times 2$ system gives:
+          $c_2 = \frac{6}{1+\Phi}\left(\frac{x_0 - x_1}{L} + \frac{\beta_0 + \beta_1}{2}\right)$ and $c_1 = \beta_1 - \beta_0 - c_2$.
+          For example, setting $x_0 = 1$ and $\beta_0 = x_1 = \beta_1 = 0$ yields $c_3 = 1$, $c_0 = 0$, $c_2 = \frac{6}{L(1+\Phi)}$, $c_1 = -\frac{6}{L(1+\Phi)}$. Substituting back into (6d) immediately gives $\psi_1(\xi)$:
+        </p>
+        <div class="eq-block">
+          <div class="eq-body">
+            $$\psi_1(\xi) = 1 + \frac{\Phi}{1+\Phi}\xi - \frac{3}{1+\Phi}\xi^2 + \frac{2}{1+\Phi}\xi^3 = \frac{(1 - 3\xi^2 + 2\xi^3) + \Phi(1 - \xi)}{1 + \Phi}$$
+          </div>
+          <span class="eq-num">(6f)</span>
+        </div>
+        <p>
+          Repeating for the other three unit nodal displacements yields all four Timoshenko deflection shape functions $\psi_1 \dots \psi_4$ and rotation shape functions $\varphi_1 \dots \varphi_4$:
+        </p>
+      </div>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\begin{aligned}
+          \psi_1(\xi) &= \frac{1}{1+\Phi}\Big[(1 - 3\xi^2 + 2\xi^3) + \Phi(1 - \xi)\Big], &
+          \psi_2(\xi) &= \frac{L}{1+\Phi}\Big[(\xi - 2\xi^2 + \xi^3) + \frac{\Phi}{2}(\xi - \xi^2)\Big] \\[6pt]
+          \psi_3(\xi) &= \frac{1}{1+\Phi}\Big[(3\xi^2 - 2\xi^3) + \Phi\xi\Big], &
+          \psi_4(\xi) &= \frac{L}{1+\Phi}\Big[(-\xi^2 + \xi^3) - \frac{\Phi}{2}(\xi - \xi^2)\Big]
+          \end{aligned}$$
+        </div>
+        <span class="eq-num">(7)</span>
+      </div>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\begin{aligned}
+          \varphi_1(\xi) &= \frac{6(\xi^2 - \xi)}{L(1+\Phi)}, &
+          \varphi_2(\xi) &= \frac{1 - 4\xi + 3\xi^2 + \Phi(1 - \xi)}{1+\Phi} \\[6pt]
+          \varphi_3(\xi) &= \frac{6(\xi - \xi^2)}{L(1+\Phi)}, &
+          \varphi_4(\xi) &= \frac{-2\xi + 3\xi^2 + \Phi\xi}{1+\Phi}
+          \end{aligned}$$
+        </div>
+        <span class="eq-num">(8)</span>
+      </div>
+
+      <p>
+        For <strong>axial</strong> ($u_z$) and <strong>torsional</strong> ($\theta$) motion, equilibrium $EA u_z'' = 0$ and $G_s J \theta'' = 0$ integrates directly to linear polynomials, giving the standard 2-node linear Lagrange shape functions:
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$u_z(\xi) = (1-\xi)z_0 + \xi z_1, \qquad \theta(\xi) = (1-\xi)\theta_0 + \xi\theta_1$$
+        </div>
+        <span class="eq-num">(9)</span>
+      </div>
+
+      <!-- NEW Interactive Figure 2: Nodal Displacement Sandbox & Shear Cross-Section Visualizer -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 2 · Interactive Shape Function Sandbox &amp; Cross-Section Shear</h3>
+          <span class="pill-badge">Superposition: u(ξ) = Σ qᵢ ψᵢ(ξ)</span>
+        </div>
+        <div class="figure-body">
+          <div class="preset-row" aria-label="Shape presets">
+            <button class="preset-btn" type="button" data-preset="psi1">Unit x₀ = 1 (ψ₁)</button>
+            <button class="preset-btn" type="button" data-preset="psi2">Unit β₀ = 1 (ψ₂)</button>
+            <button class="preset-btn" type="button" data-preset="psi3">Unit x₁ = 1 (ψ₃)</button>
+            <button class="preset-btn" type="button" data-preset="psi4">Unit β₁ = 1 (ψ₄)</button>
+            <button class="preset-btn" type="button" data-preset="rigid">Rigid Translation</button>
+            <button class="preset-btn" type="button" data-preset="bend">Pure Bending</button>
+            <button class="preset-btn" type="button" data-preset="sbend">S-Bend</button>
+          </div>
+          <div class="slider-grid">
+            <div class="slider-card">
+              <div class="slider-card-head"><span>x₀ (left disp.)</span><strong id="sb-x0-val">1.00</strong></div>
+              <input id="sb-x0" type="range" min="-1" max="1" step="0.05" value="1" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>β₀·L (left rot.)</span><strong id="sb-b0-val">0.00</strong></div>
+              <input id="sb-b0" type="range" min="-2" max="2" step="0.1" value="0" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>x₁ (right disp.)</span><strong id="sb-x1-val">0.00</strong></div>
+              <input id="sb-x1" type="range" min="-1" max="1" step="0.05" value="0" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>β₁·L (right rot.)</span><strong id="sb-b1-val">0.00</strong></div>
+              <input id="sb-b1" type="range" min="-2" max="2" step="0.1" value="0" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>Shear Φ</span><strong id="sb-phi-val">0.00</strong></div>
+              <input id="sb-phi" type="range" min="0" max="4" step="0.1" value="0" />
+            </div>
+          </div>
+          <svg id="sandbox-svg" viewBox="0 0 760 250" width="100%" role="img" aria-label="Interactive deformed Timoshenko beam with rotating cross-sections"></svg>
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-swatch" style="background: var(--plot-blue)"></span> Deformed centerline u<sub>x</sub>(ξ)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background: var(--plot-orange)"></span> Cross-section slice (rotated by β)</span>
+            <span class="legend-item"><span style="border-top: 2px dashed var(--text-subtle); width: 18px; display: inline-block;"></span> Normal to centerline (Euler–Bernoulli)</span>
+          </div>
+        </div>
+        <figcaption class="figure-caption">
+          Click <strong>Unit x₀ = 1 (ψ₁)</strong> and then drag <strong>Shear Φ</strong> from <code>0.0</code> to <code>3.0</code>: watch the orange cross-section slices tilt <em>less</em> than the centerline slope—the gap between the solid orange slice and the dashed normal is the transverse shear angle $\gamma_{xz} = u_x' - \beta$!
+        </figcaption>
+      </figure>
+
+      <!-- Figure 3: Interactive Shape Function Explorer vs L/do -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 3 · How Geometry (<code>L / d<sub>o</sub></code> and <code>d<sub>i</sub> / d<sub>o</sub></code>) Changes $\Phi$ and $\psi_1 \dots \psi_4$</h3>
+          <span class="pill-badge">Cowper κ · Steel (ν = 0.30)</span>
+        </div>
+        <div class="figure-body">
+          <div class="controls-bar">
+            <label class="slider-control">
+              <span>L / d<sub>o</sub> = <strong id="ld-val">1.0</strong></span>
+              <input id="ld-slider" type="range" min="0.4" max="5.0" step="0.1" value="1.0" />
+            </label>
+            <label class="slider-control">
+              <span>r = d<sub>i</sub> / d<sub>o</sub> = <strong id="r-val">0.50</strong></span>
+              <input id="r-slider" type="range" min="0.0" max="0.85" step="0.05" value="0.50" />
+            </label>
+          </div>
+          <svg id="sf-svg" viewBox="0 0 760 240" width="100%" role="img" aria-label="Plot of Timoshenko and Euler-Bernoulli shape functions"></svg>
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-swatch" style="background: var(--plot-blue)"></span> ψ₁(ξ) (x₀)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background: var(--plot-orange)"></span> ψ₂(ξ)/L (β₀)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background: var(--plot-green)"></span> ψ₃(ξ) (x₁)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background: var(--plot-purple)"></span> ψ₄(ξ)/L (β₁)</span>
+            <span class="legend-item"><span style="border-top: 2px dashed var(--text-muted); width: 18px; display: inline-block;"></span> Euler–Bernoulli (Φ = 0)</span>
+          </div>
+          <div class="stat-strip">
+            <div class="stat-box">
+              <div class="stat-label">Cowper κ</div>
+              <div class="stat-val" id="stat-kappa">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Shear Param Φ</div>
+              <div class="stat-val" id="stat-phi">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Slenderness (GAL²/EI)</div>
+              <div class="stat-val" id="stat-sld">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Regime</div>
+              <div class="stat-val" id="stat-regime">—</div>
+            </div>
+          </div>
+        </div>
+        <figcaption class="figure-caption">
+          Drag <code>L / d<sub>o</sub></code> toward <code>0.4</code> (short, stubby element) to see $\Phi$ grow and the Timoshenko shape functions straighten toward linear shear interpolation. Above <code>L / d<sub>o</sub> &gt; 3</code>, solid and dashed curves nearly coincide.
+        </figcaption>
+      </figure>
+
+      <!-- ================================================================ -->
+      <h2 id="mass-distribution">4. How Continuous Properties Distribute to Nodes (Consistent vs. Lumped Mass)</h2>
+      <p>
+        A common question when learning FEM is: <em>“If a shaft element has total mass $m = \rho A L = 10\text{ kg}$, why isn’t its mass matrix simply $5\text{ kg}$ on Node 0 and $5\text{ kg}$ on Node 1?”</em>
+      </p>
+      <p>
+        Splitting $50\% / 50\%$ into two point masses is called <strong>lumped mass</strong>—it gives a diagonal matrix, which is simple, but it ignores how the continuous shaft between the nodes actually moves and rotates. Instead, ROSS uses the <strong>consistent mass matrix</strong>: it computes the <em>exact kinetic energy</em> of the continuous shaft moving according to the shape functions $\mathbf{N}(\xi)$!
+      </p>
+
+      <h3>Warm-Up: The 1D Axial Bar (3 Tiny Integrals)</h3>
+      <p>
+        Consider axial motion $u_z(\xi, t) = (1-\xi)z_0(t) + \xi z_1(t)$ along a uniform shaft of mass $m = \rho A L$. Every slice $dm = \rho A L\,d\xi$ moves at velocity $\dot{u}_z(\xi) = (1-\xi)\dot{z}_0 + \xi\dot{z}_1$, so the total axial kinetic energy is:
+      </p>
+      <div class="eq-block">
+        <div class="eq-body">
+          $$T_{\text{axial}} = \frac{1}{2} m \int_0^1 \Big[(1-\xi)\dot{z}_0 + \xi\dot{z}_1\Big]^2 d\xi = \frac{1}{2}\begin{bmatrix}\dot{z}_0 & \dot{z}_1\end{bmatrix} \underbrace{m \begin{bmatrix} \int_0^1 (1-\xi)^2 d\xi & \int_0^1 \xi(1-\xi) d\xi \\ \int_0^1 \xi(1-\xi) d\xi & \int_0^1 \xi^2 d\xi \end{bmatrix}}_{\mathbf{M}_{am} \;=\; \frac{m}{6}\begin{bmatrix}2 & 1 \\ 1 & 2\end{bmatrix}} \begin{bmatrix}\dot{z}_0 \\ \dot{z}_1\end{bmatrix}$$
+        </div>
+        <span class="eq-num">(10)</span>
+      </div>
+      <p>
+        Look at those numbers: $\frac{2}{6}m = 33.3\%$ on each diagonal, and $\frac{1}{6}m = 16.7\%$ off-diagonal! Why?
+      </p>
+      <ul>
+        <li>If you accelerate Node 0 ($\dot{z}_0 = v$) while holding Node 1 fixed ($\dot{z}_1 = 0$), the velocity tapers linearly from $v$ to $0$, so the kinetic energy is $\frac{1}{2}\left(\frac{m}{3}\right)v^2$—only one-third of the mass moves at full speed!</li>
+        <li>If you accelerate <em>both</em> nodes together in a rigid translation ($\dot{z}_0 = \dot{z}_1 = v$), the off-diagonal coupling adds in: $\frac{m}{6}(2 + 1 + 1 + 2) = m$. <strong>Total mass is conserved identically: $100\%$!</strong></li>
+      </ul>
+
+      <h3>Bending Mass: Where <code>156/420</code> and <code>54/420</code> Come From</h3>
+      <p>
+        Exactly the same principle applies to bending! Because $u_x(\xi) = \sum_i q_i \psi_i(\xi)$, entry $(i,j)$ of the translational mass matrix is literally the overlap integral of shape function $i$ with shape function $j$, weighted by the local mass per unit length $\rho A(\xi)$:
+      </p>
+      <div class="eq-block">
+        <div class="eq-body">
+          $$M_{t,ij} = \int_0^L \rho A(z)\,\psi_i(z)\,\psi_j(z)\,dz = L \int_0^1 \rho A(\xi)\,\psi_i(\xi)\,\psi_j(\xi)\,d\xi$$
+        </div>
+        <span class="eq-num">(11)</span>
+      </div>
+      <p>
+        For a uniform Euler–Bernoulli shaft ($\Phi = 0$, $A(\xi) = A$):
+      </p>
+      <ul>
+        <li>$M_{x_0, x_0} = m \int_0^1 (1 - 3\xi^2 + 2\xi^3)^2 d\xi = \frac{156}{420}\,m \approx \mathbf{37.14\%\,m}$</li>
+        <li>$M_{x_0, x_1} = m \int_0^1 (1 - 3\xi^2 + 2\xi^3)(3\xi^2 - 2\xi^3)\,d\xi = \frac{54}{420}\,m \approx \mathbf{12.86\%\,m}$</li>
+        <li><strong>Row sum / Rigid-body check</strong>: $M_{x_0, x_0} + M_{x_0, x_1} = \frac{156 + 54}{420}\,m = \frac{210}{420}\,m = \mathbf{50.0\%\,m}$ at Node 0, and $50.0\%\,m$ at Node 1—exact mass conservation!</li>
+        <li><strong>Why is $M_{x_0, \beta_0} = \frac{22}{420}mL \neq 0$?</strong> Because rotating Node 0 ($\dot{\beta}_0 > 0$) swings the middle of the shaft laterally in $+x$, creating translational momentum along $x$!</li>
+        <li><strong>What happens when the shaft is conical ($d_{or} > d_{ol}$)?</strong> The weighting function $A(\xi) = A_l(1 + a_1 \xi + b_1 \xi^2)$ is larger near $\xi = 1$, so the integral automatically puts more mass on Node 1 ($M_{x_1, x_1} > M_{x_0, x_0}$) and shifts the element center of gravity toward Node 1.</li>
+      </ul>
+
+      <!-- NEW Interactive Figure 4: Consistent Mass Distribution & Integrand Explorer -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 4 · Interactive Mass Distribution &amp; Integrand Explorer</h3>
+          <div class="seg-group" role="tablist" aria-label="Select mass integral entry">
+            <button class="seg-btn active" data-mint="x0x0" type="button">M[x₀,x₀]</button>
+            <button class="seg-btn" data-mint="x0x1" type="button">M[x₀,x₁]</button>
+            <button class="seg-btn" data-mint="x0b0" type="button">M[x₀,β₀]</button>
+            <button class="seg-btn" data-mint="x1x1" type="button">M[x₁,x₁]</button>
+            <button class="seg-btn" data-mint="z0z0" type="button">M[z₀,z₀]</button>
+            <button class="seg-btn" data-mint="z0z1" type="button">M[z₀,z₁]</button>
+          </div>
+        </div>
+        <div class="figure-body">
+          <div class="controls-bar">
+            <label class="slider-control">
+              <span>Taper d<sub>or</sub> / d<sub>ol</sub> = <strong id="taper-val">1.00</strong></span>
+              <input id="taper-slider" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+            </label>
+            <label class="slider-control">
+              <span>Shear Φ = <strong id="mphi-val">0.00</strong></span>
+              <input id="mphi-slider" type="range" min="0.0" max="2.0" step="0.05" value="0.0" />
+            </label>
+          </div>
+          <svg id="mass-svg" viewBox="0 0 760 275" width="100%" role="img" aria-label="Tapered shaft profile and mass matrix integrand visualization"></svg>
+          <div class="stat-strip">
+            <div class="stat-box">
+              <div class="stat-label" id="mstat-sel-lbl">M[x₀,x₀] / m</div>
+              <div class="stat-val" id="mstat-sel">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label" id="mstat-n0-lbl">Node 0 Row Sum</div>
+              <div class="stat-val" id="mstat-n0">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label" id="mstat-n1-lbl">Node 1 Row Sum</div>
+              <div class="stat-val" id="mstat-n1">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label" id="mstat-coup-lbl">Coupling M[x₀,x₁] / m</div>
+              <div class="stat-val" id="mstat-coup">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Rigid Sum (N0 + N1)</div>
+              <div class="stat-val" id="mstat-sum">100.0%</div>
+            </div>
+          </div>
+        </div>
+        <figcaption class="figure-caption">
+          The shaded area in the bottom plot is literally the integral $\int_0^1 \frac{A(\xi)}{A_{\text{avg}}}\psi_i(\xi)\psi_j(\xi)\,d\xi$ that produces the selected mass matrix entry! Drag <strong>Taper d<sub>or</sub> / d<sub>ol</sub></strong> to <code>1.80</code> and watch the shaded area and Node 1 mass share shift right while the rigid-body sum stays locked at <code>100.0%</code>.
+        </figcaption>
+      </figure>
+
+      <!-- ================================================================ -->
+      <h2 id="lagrange">5. Full Energy Derivation &amp; Lagrange’s Equations</h2>
+      <p>
+        Just as kinetic energy gives the mass matrix, writing the full <strong>kinetic energy</strong> $T$ and <strong>strain/potential energy</strong> $U$ of the spinning element and applying Lagrange’s equations produces <em>every</em> element matrix simultaneously ($\mathbf{M}, \mathbf{G}, \mathbf{K}$).
+      </p>
+
+      <h3>Kinetic Energy $T$</h3>
+      <p>
+        Summing translational inertia, diametral rotary inertia, torsional inertia, and the gyroscopic coupling of a disk slice spinning at constant angular velocity $\Omega$ about $z$ (with polar second moment $J = 2I$ for circular/annular sections):
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$T = \underbrace{\frac{1}{2}\int_0^L \rho A (\dot{u}_x^2 + \dot{u}_y^2 + \dot{u}_z^2)\,dz}_{T_{\text{trans}} + T_{\text{axial}}}
+          + \underbrace{\frac{1}{2}\int_0^L \rho I (\dot{\alpha}^2 + \dot{\beta}^2)\,dz}_{T_{\text{rot}}}
+          + \underbrace{\frac{1}{2}\int_0^L \rho J \dot{\theta}^2\,dz}_{T_{\text{torsion}}}
+          - \underbrace{\Omega \int_0^L \rho J \dot{\beta}\alpha\,dz}_{T_{\text{gyro}}} + \text{const.}$$
+        </div>
+        <span class="eq-num">(12)</span>
+      </div>
+
+      <h3>Potential Energy $U$</h3>
+      <p>
+        Summing bending curvature energy, transverse shear energy, axial bar strain energy, torsional strain energy, and geometric stiffening from an axial force $F_a$ (positive in tension):
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$U = \underbrace{\frac{1}{2}\int_0^L E I \left[(\beta')^2 + (\alpha')^2\right]dz}_{U_{\text{bend}}}
+          + \underbrace{\frac{1}{2}\int_0^L \kappa G_s A \left[(u_x' - \beta)^2 + (u_y' + \alpha)^2\right]dz}_{U_{\text{shear}}}
+          + \underbrace{\frac{1}{2}\int_0^L \left[E A (u_z')^2 + G_s J (\theta')^2\right]dz}_{U_{\text{axial}} + U_{\text{torsion}}}
+          + \underbrace{\frac{F_a}{2}\int_0^L \left[(u_x')^2 + (u_y')^2\right]dz}_{U_{\text{preload}}}$$
+        </div>
+        <span class="eq-num">(13)</span>
+      </div>
+
+      <h3>From Integrals to the Equation of Motion</h3>
+      <p>
+        Substituting Equations (6)–(9) into (12) and (13) converts every integral over $z = L\xi$ into a quadratic form in $\mathbf{q}_e$ and $\dot{\mathbf{q}}_e$. Applying Lagrange’s equations:
+      </p>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\frac{d}{dt}\left(\frac{\partial T}{\partial \dot{\mathbf{q}}_e}\right) - \frac{\partial T}{\partial \mathbf{q}_e} + \frac{\partial U}{\partial \mathbf{q}_e} = \mathbf{Q}_e \quad\Longrightarrow\quad \mathbf{M}_e \ddot{\mathbf{q}}_e + (\Omega \mathbf{G}_e + \mathbf{C}_e)\dot{\mathbf{q}}_e + \mathbf{K}_e \mathbf{q}_e = \mathbf{F}_e$$
+        </div>
+        <span class="eq-num">(14)</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Matrix Term</th>
+              <th>Integral Definition (per plane)</th>
+              <th>Symmetry</th>
+              <th>ROSS Code Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>$\mathbf{M}_t$ (translational)</td>
+              <td>$L \int_0^1 \rho A(\xi)\,\boldsymbol{\psi}^T \boldsymbol{\psi}\,d\xi$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:548–613</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{M}_r$ (rotary inertia)</td>
+              <td>$L \int_0^1 \rho I(\xi)\,\boldsymbol{\varphi}^T \boldsymbol{\varphi}\,d\xi$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:616–670</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{M}_{am}, \mathbf{M}_{ts}$ (axial, torsion)</td>
+              <td>$L \int_0^1 \rho A_e\,\mathbf{N}_a^T \mathbf{N}_a\,d\xi,\;\; L \int_0^1 \rho J_e\,\mathbf{N}_a^T \mathbf{N}_a\,d\xi$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:672–710</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{K}_1$ (bending)</td>
+              <td>$\frac{1}{L}\int_0^1 E I(\xi)\,(\boldsymbol{\varphi}')^T \boldsymbol{\varphi}'\,d\xi$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:778–833</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{K}_2$ (transverse shear)</td>
+              <td>$L \int_0^1 \kappa G_s A(\xi)\,(\frac{1}{L}\boldsymbol{\psi}' - \boldsymbol{\varphi})^T (\frac{1}{L}\boldsymbol{\psi}' - \boldsymbol{\varphi})\,d\xi$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:835–851</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{K}_{af}$ (axial preload)</td>
+              <td>$\frac{F_a}{L} \int_0^1 (\boldsymbol{\psi}')^T \boldsymbol{\psi}'\,d\xi$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:853–874</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{K}_{tq}$ (static torque)</td>
+              <td>$T \cdot \mathbf{K}_{tq}$ (buckling/lateral coupling under torque)</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:714–742, 877</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{K}_{am}, \mathbf{K}_{ts}$ (axial, torsion)</td>
+              <td>$\frac{E A_e}{L}\begin{bmatrix}1 & -1\\ -1 & 1\end{bmatrix},\;\; \frac{G_s J_e}{L}\begin{bmatrix}1 & -1\\ -1 & 1\end{bmatrix}$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:879–917</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{G}$ (gyroscopic)</td>
+              <td>$2 L \int_0^1 \rho I(\xi)\,\boldsymbol{\varphi}_x^T \boldsymbol{\varphi}_y\,d\xi$ (skew-coupled)</td>
+              <td>Skew-symmetric ($\mathbf{G}^T = -\mathbf{G}$)</td>
+              <td><code>shaft_element.py:991–1089</code></td>
+            </tr>
+            <tr>
+              <td>$\mathbf{C}$ (Rayleigh damping)</td>
+              <td>$\alpha \mathbf{M}_e + \beta \mathbf{K}_e$</td>
+              <td>Symmetric</td>
+              <td><code>shaft_element.py:962–989</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- ================================================================ -->
+      <h2 id="matrices">6. How the Equations Become Matrices in ROSS</h2>
+      <p>
+        Evaluating those polynomial integrals analytically in closed form avoids numerical quadrature at runtime—making every call to <code>el.M()</code>, <code>el.K()</code>, and <code>el.G()</code> pure arithmetic. For a cylindrical shaft ($a_1 = b_1 = a_2 = b_2 = \gamma = \delta = 0$), the $4 \times 4$ bending blocks for the $xz$-plane $[x_0, \beta_0, x_1, \beta_1]^T$ are:
+      </p>
+
+      <h3>Bending Stiffness ($\mathbf{K}_1 + \mathbf{K}_2$)</h3>
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\mathbf{K}_{xz}^{\text{cyl}} = \frac{E I}{L^3 (1 + \Phi)} \begin{bmatrix}
+            12 & 6L & -12 & 6L \\
+            6L & (4+\Phi)L^2 & -6L & (2-\Phi)L^2 \\
+            -12 & -6L & 12 & -6L \\
+            6L & (2-\Phi)L^2 & -6L & (4+\Phi)L^2
+          \end{bmatrix}$$
+        </div>
+        <span class="eq-num">(15)</span>
+      </div>
+
+      <h3>Translational &amp; Rotary Mass ($\mathbf{M}_t + \mathbf{M}_r$)</h3>
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\mathbf{M}_{t,xz}^{\text{cyl}} = \frac{\rho A L}{420(1+\Phi)^2}\begin{bmatrix}
+            156 + 294\Phi + 140\Phi^2 & (22 + 38.5\Phi + 17.5\Phi^2)L & 54 + 126\Phi + 70\Phi^2 & -(13 + 31.5\Phi + 17.5\Phi^2)L \\
+            & (4 + 7\Phi + 3.5\Phi^2)L^2 & (13 + 31.5\Phi + 17.5\Phi^2)L & -(3 + 7\Phi + 3.5\Phi^2)L^2 \\
+            & & 156 + 294\Phi + 140\Phi^2 & -(22 + 38.5\Phi + 17.5\Phi^2)L \\
+            \text{sym.} & & & (4 + 7\Phi + 3.5\Phi^2)L^2
+          \end{bmatrix}$$
+        </div>
+        <span class="eq-num">(16)</span>
+      </div>
+
+      <div class="eq-block">
+        <div class="eq-body">
+          $$\mathbf{M}_{r,xz}^{\text{cyl}} = \frac{\rho I}{30 L (1+\Phi)^2}\begin{bmatrix}
+            36 & (3 - 15\Phi)L & -36 & (3 - 15\Phi)L \\
+            & (4 + 5\Phi + 10\Phi^2)L^2 & -(3 - 15\Phi)L & (-1 - 5\Phi + 5\Phi^2)L^2 \\
+            & & 36 & -(3 - 15\Phi)L \\
+            \text{sym.} & & & (4 + 5\Phi + 10\Phi^2)L^2
+          \end{bmatrix}$$
+        </div>
+        <span class="eq-num">(17)</span>
+      </div>
+
+      <h3>Gyroscopic Matrix ($\mathbf{G}$)</h3>
+      <p>
+        Notice that <code>ShaftElement.G()</code> (<code>shaft_element.py:1025–1084</code>) uses the <strong>exact same six scalars</strong> ($g_1 \dots g_6 = m_{11} \dots m_{16}$) as the rotary inertia matrix $\mathbf{M}_r$, multiplied by $2$ (because polar inertia $J = 2I$), but placed in the <em>cross-plane</em> entries $(x \leftrightarrow y, \alpha \leftrightarrow \beta)$ with opposite signs so $\mathbf{G}^T = -\mathbf{G}$. That skew-symmetry is why gyroscopic forces do zero net work and split each critical speed into a rising <em>forward whirl</em> branch and a falling <em>backward whirl</em> branch on the Campbell diagram.
+      </p>
+
+      <!-- Figure 5: Interactive 12x12 Matrix Explorer -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 5 · Interactive 12×12 <code>ShaftElement</code> Matrix Structure Explorer</h3>
+          <div class="seg-group" role="tablist" aria-label="Select element matrix">
+            <button class="seg-btn active" data-mat="M" type="button">M()</button>
+            <button class="seg-btn" data-mat="K" type="button">K()</button>
+            <button class="seg-btn" data-mat="G" type="button">G()</button>
+            <button class="seg-btn" data-mat="C" type="button">C()</button>
+          </div>
+        </div>
+        <div class="figure-body">
+          <div class="matrix-layout">
+            <div>
+              <div id="matrix-grid" class="matrix-grid" aria-label="12 by 12 matrix sparsity grid"></div>
+              <div class="legend-row">
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--surface-tint); border-color: var(--plot-blue)"></span> xz-bending (x, β)</span>
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--info-100); border-color: var(--plot-cyan)"></span> yz-bending (y, α)</span>
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--success-100); border-color: var(--plot-green)"></span> Axial (z)</span>
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--warning-100); border-color: var(--plot-orange)"></span> Torsion (θ)</span>
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--danger-100); border-color: var(--plot-red)"></span> Gyroscopic (x↔y)</span>
+              </div>
+            </div>
+            <div class="matrix-inspector" id="matrix-inspector">
+              <h4>Click any cell to inspect</h4>
+              <p>Explore how the 12 DOFs decouple into four independent blocks in <code>M()</code> and <code>K()</code>, and how <code>G()</code> couples the $xz$ and $yz$ bending planes.</p>
+            </div>
+          </div>
+        </div>
+        <figcaption class="figure-caption">
+          Notice the sign flip between the $xz$-plane ($+m_2, +k_2$ at $(x_0, \beta_0)$) and the $yz$-plane ($-m_2, -k_2$ at $(y_0, \alpha_0)$), directly reflecting $\beta \approx +\partial x/\partial z$ vs. $\alpha \approx -\partial y/\partial z$.
+        </figcaption>
+      </figure>
+
+      <!-- NEW Interactive Figure 6: Live ROSS ShaftElement Numerical Calculator -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 6 · Live <code>ShaftElement</code> Numerical Calculator (Exact ROSS Formulas)</h3>
+          <span class="pill-badge">Steel: ρ=7810 · E=211 GPa · G=81.2 GPa</span>
+        </div>
+        <div class="figure-body">
+          <div class="slider-grid">
+            <div class="slider-card">
+              <div class="slider-card-head"><span>Length L (m)</span><strong id="calc-L-val">0.50</strong></div>
+              <input id="calc-L" type="range" min="0.10" max="1.00" step="0.05" value="0.50" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>odl (m)</span><strong id="calc-odl-val">0.10</strong></div>
+              <input id="calc-odl" type="range" min="0.04" max="0.20" step="0.01" value="0.10" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>odr (m)</span><strong id="calc-odr-val">0.15</strong></div>
+              <input id="calc-odr" type="range" min="0.04" max="0.20" step="0.01" value="0.15" />
+            </div>
+            <div class="slider-card">
+              <div class="slider-card-head"><span>idl = idr (m)</span><strong id="calc-id-val">0.05</strong></div>
+              <input id="calc-id" type="range" min="0.00" max="0.08" step="0.01" value="0.05" />
+            </div>
+          </div>
+          <div class="controls-bar">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="calc-shear" type="checkbox" checked /> <code>shear_effects=True</code>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="calc-rot" type="checkbox" checked /> <code>rotary_inertia=True</code>
+            </label>
+          </div>
+          <div class="stat-strip">
+            <div class="stat-box">
+              <div class="stat-label">Total Mass m</div>
+              <div class="stat-val" id="c-mass">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">M[0,0] (x₀)</div>
+              <div class="stat-val" id="c-m00">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">M[6,6] (x₁)</div>
+              <div class="stat-val" id="c-m66">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">K[0,0] (x₀)</div>
+              <div class="stat-val" id="c-k00">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">G[0,1] (x₀,y₀)</div>
+              <div class="stat-val" id="c-g01">—</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Shear Softening</div>
+              <div class="stat-val" id="c-soft">—</div>
+            </div>
+          </div>
+        </div>
+        <figcaption class="figure-caption">
+          Default slider values (<code>L=0.5, idl=idr=0.05, odl=0.10, odr=0.15</code>) match the docstring example in <code>shaft_element.py:526–537</code> &amp; <code>755–766</code> (<code>M[0,0] = 11.37 kg</code>, <code>K[0,0] = 219.96 MN/m</code>, <code>G[0,1] = 0.3094 kg·m</code>)! Try unchecking <code>shear_effects</code> to see how much stiffer Euler–Bernoulli predicts.
+        </figcaption>
+      </figure>
+
+      <!-- ================================================================ -->
+      <h2 id="assembly">7. Global Assembly in <code>Rotor</code> &amp; ROSS Code</h2>
+      <p>
+        A single <code>ShaftElement</code> gives $12 \times 12$ local matrices. When you pass a list of $N$ shaft elements to <code>ross.Rotor(shaft_elements, ...)</code>, the rotor has $N+1$ nodes and $6(N+1)$ global DOFs. Each element receives a <code>dof_global_index</code> dictionary mapping its local DOFs <code>0..11</code> to global indices <code>[6n .. 6n+11]</code>.
+      </p>
+      <p>
+        In <code>Rotor._build_base_matrices()</code> (<code>ross/rotor_assembly.py:991–1015</code>), ROSS initializes empty global arrays and stamps every element’s local matrices into the global system using NumPy’s <code>np.ix_</code>:
+      </p>
+
+      <div class="code-card">
+        <div class="code-header">
+          <span>ross/rotor_assembly.py · lines 991–1015</span>
+          <button class="copy-btn" type="button" data-copy="code-assembly">Copy</button>
+        </div>
+        <pre id="code-assembly"><code><span class="tok-cm"># Initialize global 6*(N+1) x 6*(N+1) system matrices</span>
+M0 = np.<span class="tok-fn">zeros</span>((self.ndof, self.ndof))
+K0 = np.<span class="tok-fn">zeros</span>((self.ndof, self.ndof))
+C0 = np.<span class="tok-fn">zeros</span>((self.ndof, self.ndof))
+G0 = np.<span class="tok-fn">zeros</span>((self.ndof, self.ndof))
+
+<span class="tok-kw">for</span> elm <span class="tok-kw">in</span> elements:
+    dofs = <span class="tok-fn">list</span>(elm.dof_global_index.<span class="tok-fn">values</span>())
+
+    M0[np.<span class="tok-fn">ix_</span>(dofs, dofs)] += elm.<span class="tok-fn">M</span>()
+    K0[np.<span class="tok-fn">ix_</span>(dofs, dofs)] += elm.<span class="tok-fn">K</span>()
+    C0[np.<span class="tok-fn">ix_</span>(dofs, dofs)] += elm.<span class="tok-fn">C</span>()
+    G0[np.<span class="tok-fn">ix_</span>(dofs, dofs)] += elm.<span class="tok-fn">G</span>()</code></pre>
+      </div>
+
+      <!-- Figure 7: Global Assembly Overlap Diagram -->
+      <figure class="figure-card">
+        <div class="figure-header">
+          <h3 class="figure-title">Figure 7 · Global Matrix Assembly of Two Adjacent Shaft Elements (18×18)</h3>
+          <span class="pill-badge">M0[np.ix_(dofs, dofs)] += elm.M()</span>
+        </div>
+        <div class="figure-body">
+          <svg viewBox="0 0 760 220" width="100%" role="img" aria-label="Global matrix assembly showing overlapping 6x6 node block">
+            <text x="24" y="26" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="11" font-weight="600">FINITE ELEMENT MESH</text>
+            <rect x="30" y="75" width="130" height="44" rx="4" fill="var(--surface-tint)" stroke="var(--plot-blue)" stroke-width="1.6" />
+            <rect x="160" y="75" width="130" height="44" rx="4" fill="var(--info-100)" stroke="var(--plot-cyan)" stroke-width="1.6" />
+            <text x="95" y="101" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="600">Element 0</text>
+            <text x="225" y="101" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="600">Element 1</text>
+
+            <circle cx="30" cy="97" r="6" fill="var(--plot-blue)" />
+            <circle cx="160" cy="97" r="7" fill="var(--plot-orange)" />
+            <circle cx="290" cy="97" r="6" fill="var(--plot-cyan)" />
+
+            <text x="30" y="140" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="11">Node 0</text>
+            <text x="30" y="154" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10">DOFs 0..5</text>
+
+            <text x="160" y="140" text-anchor="middle" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="11" font-weight="600">Node 1 (shared)</text>
+            <text x="160" y="154" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10">DOFs 6..11</text>
+
+            <text x="290" y="140" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="11">Node 2</text>
+            <text x="290" y="154" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10">DOFs 12..17</text>
+
+            <line x1="335" y1="97" x2="395" y2="97" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arr-muted)" />
+            <text x="365" y="88" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10">stamp</text>
+
+            <text x="430" y="26" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="11" font-weight="600">GLOBAL MATRIX M₀, K₀, G₀ (18×18)</text>
+            <rect x="430" y="42" width="162" height="162" rx="4" fill="var(--surface-sunken)" stroke="var(--border-default)" stroke-width="1.2" />
+
+            <rect x="432" y="44" width="106" height="106" rx="3" fill="var(--surface-tint)" stroke="var(--plot-blue)" stroke-width="1.5" />
+            <rect x="486" y="98" width="104" height="104" rx="3" fill="var(--info-100)" stroke="var(--plot-cyan)" stroke-width="1.5" />
+            <rect x="486" y="98" width="52" height="52" rx="3" fill="var(--warning-100)" stroke="var(--plot-orange)" stroke-width="2" />
+
+            <text x="459" y="74" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11">E₀</text>
+            <text x="512" y="74" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10">E₀</text>
+            <text x="459" y="128" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10">E₀</text>
+            <text x="512" y="128" text-anchor="middle" fill="var(--warning-700)" font-family="var(--font-mono)" font-size="11" font-weight="700">E₀+E₁</text>
+            <text x="564" y="128" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10">E₁</text>
+            <text x="512" y="180" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10">E₁</text>
+            <text x="564" y="180" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11">E₁</text>
+
+            <text x="564" y="74" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="11">0</text>
+            <text x="459" y="180" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="11">0</text>
+
+            <text x="608" y="74" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10.5">DOFs 0..5</text>
+            <text x="608" y="128" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">DOFs 6..11 (sum)</text>
+            <text x="608" y="180" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10.5">DOFs 12..17</text>
+          </svg>
+        </div>
+        <figcaption class="figure-caption">
+          Because elements only couple adjacent nodes, global rotor matrices are naturally <strong>block-tridiagonal</strong> (banded with bandwidth 12), reflecting local nodal connectivity along the shaft.
+        </figcaption>
+      </figure>
+
+      <h3>Hands-On Verification in Python (Live in Browser)</h3>
+      <p>
+        Edit the snippet below and click <strong>▶ Run</strong> (or press <code>Ctrl+Enter</code>) to execute real <code>ross</code> code directly in your browser via <strong>Pyodide (WebAssembly)</strong>—including an interactive Plotly rotor plot. First run downloads the WASM runtime and caches it for the session.
+      </p>
+
+      <div class="py-runner" data-title="inspect_shaft_element.py">
+        <textarea>import numpy as np
+import ross as rs
+from ross.materials import steel
+
+# 1. Compare Euler-Bernoulli vs. Timoshenko on a hollow conical steel shaft
+el_eb = rs.ShaftElement(
+    L=0.5,
+    idl=0.05,
+    odl=0.10,
+    idr=0.05,
+    odr=0.15,
+    material=steel,
+    shear_effects=False,
+    rotary_inertia=False,
+)
+el_ti = rs.ShaftElement(
+    L=0.5,
+    idl=0.05,
+    odl=0.10,
+    idr=0.05,
+    odr=0.15,
+    material=steel,
+    shear_effects=True,
+    rotary_inertia=True,
+)
+
+print(
+    f"Euler-Bernoulli phi = {el_eb.phi:.4f},  K[0,0] = {el_eb.K()[0, 0] / 1e6:.2f} MN/m"
+)
+print(
+    f"Timoshenko      phi = {el_ti.phi:.4f},  K[0,0] = {el_ti.K()[0, 0] / 1e6:.2f} MN/m"
+)
+
+# 2. Verify rigid-body mass conservation: v^T M v == el_ti.m
+M, K, G = el_ti.M(), el_ti.K(), el_ti.G()
+v_rigid_x = np.zeros(12)
+v_rigid_x[[0, 6]] = 1.0  # unit rigid translation in x (x0 = x1 = 1)
+assert np.isclose(v_rigid_x @ M @ v_rigid_x, el_ti.m)
+assert np.allclose(M, M.T) and np.allclose(K, K.T) and np.allclose(G, -G.T)
+print(
+    f"Mass conservation OK: v^T M v = {v_rigid_x @ M @ v_rigid_x:.4f} kg == el_ti.m ({el_ti.m:.4f} kg)"
+)
+
+# 3. Assemble a 2-element rotor (3 nodes -> 18 DOFs) and plot it
+el0 = rs.ShaftElement(L=0.25, idl=0.05, odl=0.10, idr=0.05, odr=0.15, material=steel)
+el1 = rs.ShaftElement(L=0.25, idl=0.05, odl=0.15, idr=0.05, odr=0.10, material=steel)
+brg0 = rs.BearingElement(n=0, kxx=1e6, cxx=1e3)
+brg2 = rs.BearingElement(n=2, kxx=1e6, cxx=1e3)
+
+rotor = rs.Rotor([el0, el1], bearing_elements=[brg0, brg2])
+assert np.allclose(rotor.M0[6:12, 6:12], el0.M()[6:12, 6:12] + el1.M()[0:6, 0:6])
+print("Global assembly OK: M0 shape =", rotor.M0.shape)
+
+# Render interactive Plotly rotor geometry inline
+rotor.plot_rotor().show()</textarea>
+      </div>
+
+      <div class="admonition tip">
+        <p class="admonition-title">Practical Modeling Check · Slenderness Ratio</p>
+        <div class="admonition-body">
+          <p>
+            <code>ShaftElement</code> computes <code>self.slenderness_ratio = (G_s * A * L**2) / (E * Ie)</code> (<code>shaft_element.py:261</code>). When you call <code>rotor.plot_rotor(check_sld=True)</code>, ROSS highlights any element with slenderness ratio <code>&lt; 1.6</code> in yellow—warning that the slice is very short relative to its diameter (disk-like rather than beam-like).
+          </p>
+        </div>
+      </div>
+
+      <!-- ================================================================ -->
+      <h2 id="references">8. References</h2>
+      <ul>
+        <li><strong>Genta, G., &amp; Gugliotta, A. (1988).</strong> A conical element for finite element rotor dynamics. <em>Journal of Sound and Vibration</em>, 120(1), 175–182. (Basis of the conical taper matrices in <code>ross/shaft_element.py</code>.)</li>
+        <li><strong>Friswell, M. I., Penny, J. E. T., Garvey, S. D., &amp; Lees, A. W. (2010).</strong> <em>Dynamics of Rotating Machines</em>. Cambridge University Press. (Timoshenko beam shear parameter $\Phi$ and cylindrical shaft matrices.)</li>
+        <li><strong>Cowper, G. R. (1966).</strong> The shear coefficient in Timoshenko’s beam theory. <em>Journal of Applied Mechanics</em>, 33(2), 335–340.</li>
+        <li><strong>Nelson, H. D. (1980).</strong> A finite rotating shaft element using Timoshenko beam theory. <em>Journal of Mechanical Design</em>, 102(4), 793–803.</li>
+      </ul>
+
+      <footer class="article-footer">
+        <span>ROSS Study Series · Part 01 — ShaftElement FEM</span>
+        <span>Built with ROSS Design System tokens (<code>ross-tokens.css</code>)</span>
+      </footer>
+    </main>
+
+    <!-- Sticky On-this-page TOC rail -->
+    <aside class="toc-rail" aria-label="On this page">
+      <p class="toc-title">On this page</p>
+      <ul class="toc-list">
+        <li><a href="#discretization">1. Continuous to Discrete</a></li>
+        <li><a href="#kinematics">2. Kinematics, Φ &amp; Taper</a></li>
+        <li><a href="#shape-functions">3. Shape Functions N(ξ)</a></li>
+        <li><a href="#mass-distribution">4. Mass Distribution to Nodes</a></li>
+        <li><a href="#lagrange">5. Energy &amp; Lagrange</a></li>
+        <li><a href="#matrices">6. Element Matrices in ROSS</a></li>
+        <li><a href="#assembly">7. Global Assembly &amp; Code</a></li>
+        <li><a href="#references">8. References</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <script>
+    // ---------- Shared Timoshenko basis helpers ----------
+    function psiVec(xi, phi) {
+      const d = 1 + phi;
+      return [
+        ((1 - 3 * xi * xi + 2 * xi * xi * xi) + phi * (1 - xi)) / d,
+        ((xi - 2 * xi * xi + xi * xi * xi) + 0.5 * phi * (xi - xi * xi)) / d,
+        ((3 * xi * xi - 2 * xi * xi * xi) + phi * xi) / d,
+        ((-xi * xi + xi * xi * xi) - 0.5 * phi * (xi - xi * xi)) / d,
+      ];
+    }
+
+    function varphiVec(xi, phi) {
+      const d = 1 + phi;
+      return [
+        (6 * (xi * xi - xi)) / d,
+        (1 - 4 * xi + 3 * xi * xi + phi * (1 - xi)) / d,
+        (6 * (xi - xi * xi)) / d,
+        (-2 * xi + 3 * xi * xi + phi * xi) / d,
+      ];
+    }
+
+    function dpsiVec(xi, phi) {
+      const d = 1 + phi;
+      return [
+        ((-6 * xi + 6 * xi * xi) - phi) / d,
+        ((1 - 4 * xi + 3 * xi * xi) + 0.5 * phi * (1 - 2 * xi)) / d,
+        ((6 * xi - 6 * xi * xi) + phi) / d,
+        ((-2 * xi + 3 * xi * xi) - 0.5 * phi * (1 - 2 * xi)) / d,
+      ];
+    }
+
+    // ---------- 1. Light / Dark theme toggle ----------
+    (function () {
+      const btn = document.getElementById("theme-toggle");
+      const icon = document.getElementById("theme-icon");
+      const label = document.getElementById("theme-label");
+      function syncUI() {
+        const dark = document.documentElement.getAttribute("data-theme") === "dark";
+        icon.textContent = dark ? "☀" : "☾";
+        label.textContent = dark ? "Light" : "Dark";
+      }
+      syncUI();
+      btn.addEventListener("click", () => {
+        const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        localStorage.setItem("ross-theme", next);
+        syncUI();
+      });
+    })();
+
+    // ---------- 2. Copy code buttons ----------
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pre = document.getElementById(btn.dataset.copy);
+        if (!pre) return;
+        navigator.clipboard.writeText(pre.innerText).then(() => {
+          const orig = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(() => (btn.textContent = orig), 1400);
+        });
+      });
+    });
+
+    // ---------- 3. Active TOC highlight on scroll ----------
+    (function () {
+      const links = Array.from(document.querySelectorAll(".toc-list a"));
+      const sections = links.map((a) => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const obs = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((e) => {
+            if (e.isIntersecting) {
+              links.forEach((l) => l.classList.toggle("active", l.getAttribute("href") === "#" + e.target.id));
+            }
+          });
+        },
+        { rootMargin: "-20% 0px -70% 0px" }
+      );
+      sections.forEach((s) => obs.observe(s));
+    })();
+
+    // ---------- 4. Figure 2: Interactive Shape Function Sandbox & Shear Cross-Sections ----------
+    (function () {
+      const svg = document.getElementById("sandbox-svg");
+      const sX0 = document.getElementById("sb-x0");
+      const sB0 = document.getElementById("sb-b0");
+      const sX1 = document.getElementById("sb-x1");
+      const sB1 = document.getElementById("sb-b1");
+      const sPhi = document.getElementById("sb-phi");
+
+      const presets = {
+        psi1:  { x0: 1, b0: 0, x1: 0, b1: 0 },
+        psi2:  { x0: 0, b0: 1.5, x1: 0, b1: 0 },
+        psi3:  { x0: 0, b0: 0, x1: 1, b1: 0 },
+        psi4:  { x0: 0, b0: 0, x1: 0, b1: 1.5 },
+        rigid: { x0: 0.7, b0: 0, x1: 0.7, b1: 0 },
+        bend:  { x0: 0, b0: 1.4, x1: 0, b1: -1.4 },
+        sbend: { x0: 0.8, b0: 0, x1: -0.8, b1: 0 },
+      };
+
+      document.querySelectorAll(".preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = presets[btn.dataset.preset];
+          if (!p) return;
+          sX0.value = p.x0; sB0.value = p.b0; sX1.value = p.x1; sB1.value = p.b1;
+          render();
+        });
+      });
+
+      function render() {
+        const q = [parseFloat(sX0.value), parseFloat(sB0.value), parseFloat(sX1.value), parseFloat(sB1.value)];
+        const phi = parseFloat(sPhi.value);
+        document.getElementById("sb-x0-val").textContent = q[0].toFixed(2);
+        document.getElementById("sb-b0-val").textContent = q[1].toFixed(2);
+        document.getElementById("sb-x1-val").textContent = q[2].toFixed(2);
+        document.getElementById("sb-b1-val").textContent = q[3].toFixed(2);
+        document.getElementById("sb-phi-val").textContent = phi.toFixed(2);
+
+        const W = 760, H = 250;
+        const pad = { l: 58, r: 44, t: 24, b: 30 };
+        const pw = W - pad.l - pad.r;
+        const midY = H / 2;
+        const scaleY = 64; // px per unit displacement
+        const sx = (xi) => pad.l + xi * pw;
+        const sy = (u) => midY - u * scaleY;
+
+        let html = "";
+        // Undeformed reference centerline
+        html += `<line x1="${pad.l}" y1="${midY}" x2="${W - pad.r}" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="6 4" />`;
+
+        // Individual weighted basis contributions (faint)
+        const compColors = ["var(--plot-blue)", "var(--plot-orange)", "var(--plot-green)", "var(--plot-purple)"];
+        const N = 64;
+        for (let k = 0; k < 4; k++) {
+          if (Math.abs(q[k]) < 1e-4) continue;
+          let d = "";
+          for (let i = 0; i <= N; i++) {
+            const xi = i / N;
+            const val = q[k] * psiVec(xi, phi)[k];
+            d += `${i === 0 ? "M" : "L"}${sx(xi).toFixed(1)},${sy(val).toFixed(1)} `;
+          }
+          html += `<path d="${d}" fill="none" stroke="${compColors[k]}" stroke-opacity="0.28" stroke-width="1.4" />`;
+        }
+
+        // Shaded shaft band around deformed centerline + main curve
+        let dMain = "";
+        for (let i = 0; i <= N; i++) {
+          const xi = i / N;
+          const p = psiVec(xi, phi);
+          const u = q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] * p[3];
+          dMain += `${i === 0 ? "M" : "L"}${sx(xi).toFixed(1)},${sy(u).toFixed(1)} `;
+        }
+        html += `<path d="${dMain}" fill="none" stroke="var(--plot-blue)" stroke-width="3" />`;
+
+        // Cross-section slices at 7 stations showing rotation beta vs centerline normal du/dz
+        const halfSlice = 28;
+        [0, 1/6, 2/6, 3/6, 4/6, 5/6, 1].forEach((xi) => {
+          const p = psiVec(xi, phi);
+          const vp = varphiVec(xi, phi);
+          const dp = dpsiVec(xi, phi);
+          const u = q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] * p[3];
+          const beta = q[0] * vp[0] + q[1] * vp[1] + q[2] * vp[2] + q[3] * vp[3];
+          const slope = q[0] * dp[0] + q[1] * dp[1] + q[2] * dp[2] + q[3] * dp[3];
+
+          const cx = sx(xi), cy = sy(u);
+          // Convert dimensionless slope/beta to visual screen angle (accounting for aspect scaleY/pw)
+          const aspect = scaleY / pw;
+          const angSlope = Math.atan(slope * aspect);
+          const angBeta = Math.atan(beta * aspect);
+
+          // Dashed Euler-Bernoulli normal (perpendicular to centerline slope)
+          const nx1 = cx - Math.sin(angSlope) * (halfSlice + 6);
+          const ny1 = cy - Math.cos(angSlope) * (halfSlice + 6);
+          const nx2 = cx + Math.sin(angSlope) * (halfSlice + 6);
+          const ny2 = cy + Math.cos(angSlope) * (halfSlice + 6);
+          html += `<line x1="${nx1.toFixed(1)}" y1="${ny1.toFixed(1)}" x2="${nx2.toFixed(1)}" y2="${ny2.toFixed(1)}" stroke="var(--text-subtle)" stroke-width="1.2" stroke-dasharray="3 3" />`;
+
+          // Solid Timoshenko cross-section slice (rotated by beta)
+          const bx1 = cx - Math.sin(angBeta) * halfSlice;
+          const by1 = cy - Math.cos(angBeta) * halfSlice;
+          const bx2 = cx + Math.sin(angBeta) * halfSlice;
+          const by2 = cy + Math.cos(angBeta) * halfSlice;
+          html += `<line x1="${bx1.toFixed(1)}" y1="${by1.toFixed(1)}" x2="${bx2.toFixed(1)}" y2="${by2.toFixed(1)}" stroke="var(--plot-orange)" stroke-width="2.6" stroke-linecap="round" />`;
+        });
+
+        // End node dots
+        const u0 = q[0], u1 = q[2];
+        html += `<circle cx="${sx(0)}" cy="${sy(u0)}" r="5.5" fill="var(--plot-blue)" stroke="var(--surface-card)" stroke-width="1.5" />`;
+        html += `<circle cx="${sx(1)}" cy="${sy(u1)}" r="5.5" fill="var(--plot-blue)" stroke="var(--surface-card)" stroke-width="1.5" />`;
+        html += `<text x="${sx(0)}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="11">Node 0 (ξ=0)</text>`;
+        html += `<text x="${sx(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="11">Node 1 (ξ=1)</text>`;
+
+        svg.innerHTML = html;
+      }
+
+      [sX0, sB0, sX1, sB1, sPhi].forEach((el) => el.addEventListener("input", render));
+      render();
+    })();
+
+    // ---------- 5. Figure 3: Interactive Timoshenko Shape Functions vs L/do ----------
+    (function () {
+      const svg = document.getElementById("sf-svg");
+      const ldSlider = document.getElementById("ld-slider");
+      const rSlider = document.getElementById("r-slider");
+      const ldVal = document.getElementById("ld-val");
+      const rVal = document.getElementById("r-val");
+      const statKappa = document.getElementById("stat-kappa");
+      const statPhi = document.getElementById("stat-phi");
+      const statSld = document.getElementById("stat-sld");
+      const statRegime = document.getElementById("stat-regime");
+
+      const nu = 0.30;
+      const EoverG = 2 * (1 + nu);
+
+      function render() {
+        const ld = parseFloat(ldSlider.value);
+        const r = parseFloat(rSlider.value);
+        ldVal.textContent = ld.toFixed(1);
+        rVal.textContent = r.toFixed(2);
+
+        const r2 = r * r;
+        const r12 = (1 + r2) * (1 + r2);
+        const kappa = (6 * r12 * (1 + nu)) / (r12 * (7 + 6 * nu) + r2 * (20 + 12 * nu));
+        const IoverAL2 = (1 + r2) / (16 * ld * ld);
+        const phi = (12 * EoverG * IoverAL2) / kappa;
+        const sld = 1 / (EoverG * IoverAL2);
+
+        statKappa.textContent = kappa.toFixed(4);
+        statPhi.textContent = phi.toFixed(4);
+        statSld.textContent = sld.toFixed(2);
+        statRegime.textContent = sld < 1.6 ? "Stubby (sld < 1.6)" : phi > 0.15 ? "Shear significant" : "Slender (~EB)";
+
+        const W = 760, H = 240;
+        const pad = { l: 52, r: 24, t: 18, b: 34 };
+        const pw = W - pad.l - pad.r;
+        const ph = H - pad.t - pad.b;
+        const yMin = -0.22, yMax = 1.08;
+        const sx = (x) => pad.l + x * pw;
+        const sy = (y) => pad.t + ((yMax - y) / (yMax - yMin)) * ph;
+
+        const colors = ["var(--plot-blue)", "var(--plot-orange)", "var(--plot-green)", "var(--plot-purple)"];
+        const nPts = 64;
+
+        let html = "";
+        [0, 0.25, 0.5, 0.75, 1.0].forEach((gv) => {
+          const gy = sy(gv);
+          html += `<line x1="${pad.l}" y1="${gy}" x2="${W - pad.r}" y2="${gy}" stroke="${gv === 0 ? "var(--border-strong)" : "var(--grid-line)"}" stroke-width="${gv === 0 ? 1.2 : 1}" />`;
+          html += `<text x="${pad.l - 8}" y="${gy + 4}" text-anchor="end" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10.5">${gv.toFixed(2)}</text>`;
+        });
+        [0, 0.25, 0.5, 0.75, 1.0].forEach((gx) => {
+          const px = sx(gx);
+          html += `<line x1="${px}" y1="${pad.t}" x2="${px}" y2="${H - pad.b}" stroke="var(--grid-line)" stroke-width="1" />`;
+          html += `<text x="${px}" y="${H - 12}" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10.5">ξ=${gx}</text>`;
+        });
+
+        for (let k = 0; k < 4; k++) {
+          let dEB = "", dTi = "";
+          for (let i = 0; i <= nPts; i++) {
+            const xi = i / nPts;
+            const yEB = psiVec(xi, 0)[k];
+            const yTi = psiVec(xi, phi)[k];
+            const cmd = i === 0 ? "M" : "L";
+            dEB += `${cmd}${sx(xi).toFixed(1)},${sy(yEB).toFixed(1)} `;
+            dTi += `${cmd}${sx(xi).toFixed(1)},${sy(yTi).toFixed(1)} `;
+          }
+          html += `<path d="${dEB}" fill="none" stroke="${colors[k]}" stroke-opacity="0.42" stroke-width="1.5" stroke-dasharray="4 4" />`;
+          html += `<path d="${dTi}" fill="none" stroke="${colors[k]}" stroke-width="2.2" />`;
+        }
+        svg.innerHTML = html;
+      }
+
+      ldSlider.addEventListener("input", render);
+      rSlider.addEventListener("input", render);
+      render();
+    })();
+
+    // ---------- 6. Figure 4: Interactive Mass Distribution & Integrand Explorer ----------
+    (function () {
+      const svg = document.getElementById("mass-svg");
+      const taperSlider = document.getElementById("taper-slider");
+      const mphiSlider = document.getElementById("mphi-slider");
+      const btns = document.querySelectorAll(".seg-btn[data-mint]");
+      let activeEntry = "x0x0";
+
+      const entryMeta = {
+        x0x0: { label: "M[x₀,x₀] / m", fn: (xi, phi) => { const p = psiVec(xi, phi); return p[0] * p[0]; }, color: "var(--plot-blue)" },
+        x0x1: { label: "M[x₀,x₁] / m", fn: (xi, phi) => { const p = psiVec(xi, phi); return p[0] * p[2]; }, color: "var(--plot-cyan)" },
+        x0b0: { label: "M[x₀,β₀] / (mL)", fn: (xi, phi) => { const p = psiVec(xi, phi); return p[0] * p[1]; }, color: "var(--plot-orange)" },
+        x1x1: { label: "M[x₁,x₁] / m", fn: (xi, phi) => { const p = psiVec(xi, phi); return p[2] * p[2]; }, color: "var(--plot-purple)" },
+        z0z0: { label: "M[z₀,z₀] / m", fn: (xi) => (1 - xi) * (1 - xi), color: "var(--plot-green)" },
+        z0z1: { label: "M[z₀,z₁] / m", fn: (xi) => (1 - xi) * xi, color: "var(--plot-green)" },
+      };
+
+      // Simpson's rule integration on [0, 1]
+      function integrate(f, n = 100) {
+        let s = f(0) + f(1);
+        for (let i = 1; i < n; i++) s += (i % 2 === 0 ? 2 : 4) * f(i / n);
+        return s / (3 * n);
+      }
+
+      function render() {
+        const tr = parseFloat(taperSlider.value); // odr / odl (solid shaft for clarity)
+        const phi = parseFloat(mphiSlider.value);
+        document.getElementById("taper-val").textContent = tr.toFixed(2);
+        document.getElementById("mphi-val").textContent = phi.toFixed(2);
+
+        // Normalized area A(xi) / A_avg where r(xi) = 1 + (tr - 1)*xi
+        const aAvg = (1 + tr + tr * tr) / 3;
+        const w = (xi) => {
+          const rad = 1 + (tr - 1) * xi;
+          return (rad * rad) / aAvg;
+        };
+        const zCG = integrate((xi) => xi * w(xi));
+
+        const isAxial = activeEntry === "z0z0" || activeEntry === "z0z1";
+        const m00 = isAxial
+          ? integrate((xi) => w(xi) * (1 - xi) ** 2)
+          : integrate((xi) => w(xi) * psiVec(xi, phi)[0] ** 2);
+        const m01 = isAxial
+          ? integrate((xi) => w(xi) * (1 - xi) * xi)
+          : integrate((xi) => w(xi) * psiVec(xi, phi)[0] * psiVec(xi, phi)[2]);
+        const m11 = isAxial
+          ? integrate((xi) => w(xi) * xi ** 2)
+          : integrate((xi) => w(xi) * psiVec(xi, phi)[2] ** 2);
+        const meta = entryMeta[activeEntry];
+        const selVal = integrate((xi) => w(xi) * meta.fn(xi, phi));
+
+        const dofTag = isAxial ? "z" : "x";
+        document.getElementById("mstat-sel-lbl").textContent = meta.label;
+        document.getElementById("mstat-sel").textContent = (selVal * 100).toFixed(2) + "%";
+        document.getElementById("mstat-n0-lbl").textContent = `Node 0 Row Sum (${dofTag}₀+${dofTag}₀${dofTag}₁)`;
+        document.getElementById("mstat-n1-lbl").textContent = `Node 1 Row Sum (${dofTag}₁+${dofTag}₀${dofTag}₁)`;
+        document.getElementById("mstat-coup-lbl").textContent = `Coupling M[${dofTag}₀,${dofTag}₁] / m`;
+        document.getElementById("mstat-n0").textContent = ((m00 + m01) * 100).toFixed(1) + "%";
+        document.getElementById("mstat-n1").textContent = ((m11 + m01) * 100).toFixed(1) + "%";
+        document.getElementById("mstat-coup").textContent = (m01 * 100).toFixed(2) + "%";
+        document.getElementById("mstat-sum").textContent = ((m00 + 2 * m01 + m11) * 100).toFixed(1) + "%";
+
+        const W = 760, H = 275;
+        const pad = { l: 56, r: 28 };
+        const pw = W - pad.l - pad.r;
+        const sx = (xi) => pad.l + xi * pw;
+
+        let html = "";
+        // Top panel: tapered shaft profile + CG marker
+        const topCy = 56;
+        const rL = 16;
+        const rR = Math.min(28, Math.max(8, rL * tr));
+        html += `<text x="${pad.l}" y="16" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">SHAFT MASS DENSITY PROFILE A(ξ) / A_avg   (CG at ξ = ${zCG.toFixed(2)})</text>`;
+        html += `<polygon points="${sx(0)},${topCy - rL} ${sx(1)},${topCy - rR} ${sx(1)},${topCy + rR} ${sx(0)},${topCy + rL}" fill="var(--surface-tint)" stroke="var(--plot-blue)" stroke-width="1.5" />`;
+        html += `<line x1="${sx(0)}" y1="${topCy}" x2="${sx(1)}" y2="${topCy}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="4 3" />`;
+        // CG marker (label cleanly below shaft)
+        const cgX = sx(zCG);
+        html += `<line x1="${cgX.toFixed(1)}" y1="${topCy - 24}" x2="${cgX.toFixed(1)}" y2="${topCy + 24}" stroke="var(--plot-orange)" stroke-width="1.8" stroke-dasharray="3 2" />`;
+        html += `<circle cx="${cgX.toFixed(1)}" cy="${topCy}" r="4.5" fill="var(--plot-orange)" />`;
+        html += `<text x="${cgX.toFixed(1)}" y="${topCy + 36}" text-anchor="middle" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="10" font-weight="600">CG</text>`;
+
+        // Bottom panel: integrand area plot
+        const bTop = 112, bBot = 242;
+        const bH = bBot - bTop;
+        const N = 80;
+        const vals = [];
+        let maxY = 1.05;
+        for (let i = 0; i <= N; i++) {
+          const xi = i / N;
+          const v = w(xi) * meta.fn(xi, phi);
+          vals.push([xi, v]);
+          if (v > maxY) maxY = v * 1.1;
+        }
+        const sy = (v) => bBot - (v / maxY) * bH;
+
+        html += `<text x="${pad.l}" y="${bTop - 8}" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">INTEGRAND: (A(ξ)/A_avg) · Nᵢ(ξ) · Nⱼ(ξ)   →   Shaded Area = ${(selVal * 100).toFixed(2)}%</text>`;
+
+        // Gridlines
+        [0, 0.5, 1.0].forEach((f) => {
+          const v = f * maxY;
+          const gy = sy(v);
+          html += `<line x1="${pad.l}" y1="${gy.toFixed(1)}" x2="${W - pad.r}" y2="${gy.toFixed(1)}" stroke="${f === 0 ? "var(--border-strong)" : "var(--grid-line)"}" stroke-width="1" />`;
+          html += `<text x="${pad.l - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10">${v.toFixed(1)}</text>`;
+        });
+
+        // Filled polygon + stroke
+        let pathArea = `M${sx(0).toFixed(1)},${sy(0).toFixed(1)} `;
+        let pathLine = "";
+        vals.forEach(([xi, v], idx) => {
+          const x = sx(xi).toFixed(1), y = sy(v).toFixed(1);
+          pathArea += `L${x},${y} `;
+          pathLine += `${idx === 0 ? "M" : "L"}${x},${y} `;
+        });
+        pathArea += `L${sx(1).toFixed(1)},${sy(0).toFixed(1)} Z`;
+
+        html += `<path d="${pathArea}" fill="${meta.color}" fill-opacity="0.18" />`;
+        html += `<path d="${pathLine}" fill="none" stroke="${meta.color}" stroke-width="2.4" />`;
+
+        [0, 0.25, 0.5, 0.75, 1].forEach((xi) => {
+          html += `<text x="${sx(xi).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--text-subtle)" font-family="var(--font-mono)" font-size="10.5">ξ=${xi}</text>`;
+        });
+
+        svg.innerHTML = html;
+      }
+
+      btns.forEach((b) => {
+        b.addEventListener("click", () => {
+          btns.forEach((x) => x.classList.remove("active"));
+          b.classList.add("active");
+          activeEntry = b.dataset.mint;
+          render();
+        });
+      });
+      taperSlider.addEventListener("input", render);
+      mphiSlider.addEventListener("input", render);
+      render();
+    })();
+
+    // ---------- 7. Figure 5: Interactive 12x12 Matrix Explorer ----------
+    (function () {
+      const dofs = ["x₀", "y₀", "z₀", "α₀", "β₀", "θ₀", "x₁", "y₁", "z₁", "α₁", "β₁", "θ₁"];
+      const grid = document.getElementById("matrix-grid");
+      const inspector = document.getElementById("matrix-inspector");
+      const buttons = document.querySelectorAll(".seg-btn[data-mat]");
+
+      function getCell(mat, r, c) {
+        if (mat === "M") {
+          const xzMap = {
+            "0,0": ["m₁+m₁₁", "nz-xz", "Translational + rotary inertia for horizontal translation x₀.", "shaft_element.py:601, 656"],
+            "0,4": ["m₂+m₁₂", "nz-xz", "Coupling between x₀ and β₀ (positive because β ≈ +∂x/∂z).", "shaft_element.py:601, 656"],
+            "0,6": ["m₃−m₁₁", "nz-xz", "Off-diagonal coupling between left and right horizontal translations (x₀, x₁).", "shaft_element.py:601, 656"],
+            "0,10": ["−m₄+m₁₃", "nz-xz", "Coupling between x₀ and right-end rotation β₁.", "shaft_element.py:601, 656"],
+            "4,4": ["m₅+m₁₄", "nz-xz", "Rotational inertia associated with slope β₀.", "shaft_element.py:605, 660"],
+            "4,6": ["m₆−m₁₂", "nz-xz", "Coupling between β₀ and right-end translation x₁.", "shaft_element.py:605, 660"],
+            "4,10": ["−m₇−m₁₅", "nz-xz", "Coupling between left and right rotations (β₀, β₁).", "shaft_element.py:605, 660"],
+            "6,6": ["m₈+m₁₁", "nz-xz", "Translational + rotary inertia for x₁ (differs from m₁ when tapered).", "shaft_element.py:607, 662"],
+            "6,10": ["−m₉−m₁₃", "nz-xz", "Coupling between x₁ and β₁.", "shaft_element.py:607, 662"],
+            "10,10": ["m₁₀+m₁₆", "nz-xz", "Rotational inertia for β₁ (differs from m₅ when tapered).", "shaft_element.py:611, 666"],
+          };
+          const yzMap = {
+            "1,1": ["m₁+m₁₁", "nz-yz", "Translational + rotary inertia for vertical translation y₀.", "shaft_element.py:602, 657"],
+            "1,3": ["−m₂−m₁₂", "nz-yz", "Coupling between y₀ and α₀ (negative because α ≈ −∂y/∂z).", "shaft_element.py:602, 657"],
+            "1,7": ["m₃−m₁₁", "nz-yz", "Coupling between y₀ and y₁.", "shaft_element.py:602, 657"],
+            "1,9": ["m₄−m₁₃", "nz-yz", "Coupling between y₀ and right-end rotation α₁.", "shaft_element.py:602, 657"],
+            "3,3": ["m₅+m₁₄", "nz-yz", "Rotational inertia associated with α₀.", "shaft_element.py:604, 659"],
+            "3,7": ["−m₆+m₁₂", "nz-yz", "Coupling between α₀ and y₁.", "shaft_element.py:604, 659"],
+            "3,9": ["−m₇−m₁₅", "nz-yz", "Coupling between α₀ and α₁.", "shaft_element.py:604, 659"],
+            "7,7": ["m₈+m₁₁", "nz-yz", "Translational + rotary inertia for y₁.", "shaft_element.py:608, 663"],
+            "7,9": ["m₉+m₁₃", "nz-yz", "Coupling between y₁ and α₁.", "shaft_element.py:608, 663"],
+            "9,9": ["m₁₀+m₁₆", "nz-yz", "Rotational inertia for α₁.", "shaft_element.py:610, 665"],
+          };
+          const key = r <= c ? `${r},${c}` : `${c},${r}`;
+          if (xzMap[key]) return xzMap[key];
+          if (yzMap[key]) return yzMap[key];
+          if ((r === 2 && c === 2) || (r === 8 && c === 8)) return ["2a", "nz-ax", "Consistent axial bar mass: (ρ Aₑ L / 6) · 2.", "shaft_element.py:675–688"];
+          if ((r === 2 && c === 8) || (r === 8 && c === 2)) return ["1a", "nz-ax", "Consistent axial bar off-diagonal mass: (ρ Aₑ L / 6) · 1.", "shaft_element.py:675–688"];
+          if ((r === 5 && c === 5) || (r === 11 && c === 11)) return ["2J", "nz-tor", "Consistent torsional inertia: (ρ Jₑ L / 6) · 2.", "shaft_element.py:695–708"];
+          if ((r === 5 && c === 11) || (r === 11 && c === 5)) return ["1J", "nz-tor", "Consistent torsional off-diagonal inertia: (ρ Jₑ L / 6) · 1.", "shaft_element.py:695–708"];
+          return null;
+        }
+        if (mat === "K") {
+          const xzMap = {
+            "0,0": ["k₁+k₇", "nz-xz", "Lateral bending + shear stiffness at x₀ (12EI / [L³(1+Φ)] when cylindrical).", "shaft_element.py:821, 836"],
+            "0,4": ["k₂+k₈", "nz-xz", "Shear-bending moment coupling at (x₀, β₀) (+6EI / [L²(1+Φ)] when cylindrical).", "shaft_element.py:821, 836"],
+            "0,6": ["−k₁−k₇", "nz-xz", "Force equilibrium coupling between x₀ and x₁.", "shaft_element.py:821, 836"],
+            "0,10": ["k₃+k₈", "nz-xz", "Coupling between x₀ and right-end rotation β₁.", "shaft_element.py:821, 836"],
+            "4,4": ["k₄+k₉", "nz-xz", "Bending stiffness at β₀ ((4+Φ)EI / [L(1+Φ)] when cylindrical).", "shaft_element.py:825, 840"],
+            "4,6": ["−k₂−k₈", "nz-xz", "Coupling between β₀ and x₁.", "shaft_element.py:825, 840"],
+            "4,10": ["k₅+k₉", "nz-xz", "Carry-over bending stiffness between β₀ and β₁ ((2−Φ)EI / [L(1+Φ)]).", "shaft_element.py:825, 840"],
+            "6,6": ["k₁+k₇", "nz-xz", "Lateral bending + shear stiffness at x₁.", "shaft_element.py:827, 842"],
+            "6,10": ["−k₃−k₈", "nz-xz", "Coupling between x₁ and β₁.", "shaft_element.py:827, 842"],
+            "10,10": ["k₆+k₉", "nz-xz", "Bending stiffness at β₁ (differs from k₄ when tapered).", "shaft_element.py:831, 846"],
+          };
+          const yzMap = {
+            "1,1": ["k₁+k₇", "nz-yz", "Lateral bending + shear stiffness at y₀.", "shaft_element.py:822, 837"],
+            "1,3": ["−k₂−k₈", "nz-yz", "Coupling between y₀ and α₀ (negative sign from α ≈ −∂y/∂z).", "shaft_element.py:822, 837"],
+            "1,7": ["−k₁−k₇", "nz-yz", "Force equilibrium coupling between y₀ and y₁.", "shaft_element.py:822, 837"],
+            "1,9": ["−k₃−k₈", "nz-yz", "Coupling between y₀ and α₁.", "shaft_element.py:822, 837"],
+            "3,3": ["k₄+k₉", "nz-yz", "Bending stiffness at α₀.", "shaft_element.py:824, 839"],
+            "3,7": ["k₂+k₈", "nz-yz", "Coupling between α₀ and y₁.", "shaft_element.py:824, 839"],
+            "3,9": ["k₅+k₉", "nz-yz", "Carry-over bending stiffness between α₀ and α₁.", "shaft_element.py:824, 839"],
+            "7,7": ["k₁+k₇", "nz-yz", "Lateral bending + shear stiffness at y₁.", "shaft_element.py:828, 843"],
+            "7,9": ["k₃+k₈", "nz-yz", "Coupling between y₁ and α₁.", "shaft_element.py:828, 843"],
+            "9,9": ["k₆+k₉", "nz-yz", "Bending stiffness at α₁.", "shaft_element.py:830, 845"],
+          };
+          const key = r <= c ? `${r},${c}` : `${c},${r}`;
+          if (xzMap[key]) return xzMap[key];
+          if (yzMap[key]) return yzMap[key];
+          if ((r === 2 && c === 2) || (r === 8 && c === 8)) return ["+EA", "nz-ax", "Axial bar stiffness: +E Aₑ / L.", "shaft_element.py:882–895"];
+          if ((r === 2 && c === 8) || (r === 8 && c === 2)) return ["−EA", "nz-ax", "Axial bar coupling: −E Aₑ / L.", "shaft_element.py:882–895"];
+          if ((r === 5 && c === 5) || (r === 11 && c === 11)) return ["+GJ", "nz-tor", "Torsional stiffness: +Gₛ Jₑ / L.", "shaft_element.py:902–915"];
+          if ((r === 5 && c === 11) || (r === 11 && c === 5)) return ["−GJ", "nz-tor", "Torsional coupling: −Gₛ Jₑ / L.", "shaft_element.py:902–915"];
+          return null;
+        }
+        if (mat === "G") {
+          const gMap = {
+            "0,1": "+g₁", "0,3": "−g₂", "0,7": "−g₁", "0,9": "−g₃",
+            "1,0": "−g₁", "1,4": "−g₂", "1,6": "+g₁", "1,10": "−g₃",
+            "3,0": "+g₂", "3,4": "+g₄", "3,6": "−g₂", "3,10": "−g₅",
+            "4,1": "+g₂", "4,3": "−g₄", "4,7": "−g₂", "4,9": "+g₅",
+            "6,1": "−g₁", "6,3": "+g₂", "6,7": "+g₁", "6,9": "+g₃",
+            "7,0": "+g₁", "7,4": "+g₂", "7,6": "−g₁", "7,10": "+g₃",
+            "9,0": "+g₃", "9,4": "−g₅", "9,6": "−g₃", "9,10": "+g₆",
+            "10,1": "+g₃", "10,3": "+g₅", "10,7": "−g₃", "10,9": "−g₆",
+          };
+          const sym = gMap[`${r},${c}`];
+          if (sym) {
+            return [sym, "nz-gyro", `Skew-symmetric gyroscopic cross-plane coupling (${dofs[r]} ↔ ${dofs[c]}). Multiplied by 2 ρ Iₗ / [210 L (1+Φ)²] and spin speed Ω.`, "shaft_element.py:1070–1083"];
+          }
+          return null;
+        }
+        if (mat === "C") {
+          const base = getCell("M", r, c);
+          if (!base) return null;
+          return ["αM+βK", base[1], `Rayleigh proportional damping C[${r},${c}] = α·M[${r},${c}] + β·K[${r},${c}].`, "shaft_element.py:987"];
+        }
+        return null;
+      }
+
+      function renderMatrix(mat) {
+        grid.innerHTML = "";
+        const corner = document.createElement("div");
+        corner.className = "mat-hdr";
+        corner.textContent = mat;
+        grid.appendChild(corner);
+        dofs.forEach((d) => {
+          const h = document.createElement("div");
+          h.className = "mat-hdr";
+          h.textContent = d;
+          grid.appendChild(h);
+        });
+        for (let r = 0; r < 12; r++) {
+          const rh = document.createElement("div");
+          rh.className = "mat-hdr";
+          rh.textContent = dofs[r];
+          grid.appendChild(rh);
+          for (let c = 0; c < 12; c++) {
+            const cell = document.createElement("button");
+            cell.type = "button";
+            cell.className = "mat-cell";
+            const info = getCell(mat, r, c);
+            if (info) {
+              cell.classList.add(info[1]);
+              cell.textContent = info[0].length > 5 ? "•" : info[0];
+              cell.title = `${mat}[${r},${c}] (${dofs[r]}, ${dofs[c]}): ${info[0]}`;
+            } else {
+              cell.textContent = "·";
+              cell.title = `${mat}[${r},${c}] = 0`;
+            }
+            cell.addEventListener("click", () => {
+              grid.querySelectorAll(".mat-cell.selected").forEach((el) => el.classList.remove("selected"));
+              cell.classList.add("selected");
+              if (info) {
+                inspector.innerHTML = `
+                  <h4>${mat}[${r}, ${c}] · (${dofs[r]}, ${dofs[c]})</h4>
+                  <p><strong>Term:</strong> <code>${info[0]}</code></p>
+                  <p>${info[2]}</p>
+                  <p><strong>Source:</strong> <code>${info[3]}</code></p>`;
+              } else {
+                inspector.innerHTML = `
+                  <h4>${mat}[${r}, ${c}] · (${dofs[r]}, ${dofs[c]}) = 0</h4>
+                  <p>No linear coupling between <code>${dofs[r]}</code> and <code>${dofs[c]}</code> in <code>ShaftElement.${mat}()</code>.</p>`;
+              }
+            });
+            grid.appendChild(cell);
+          }
+        }
+      }
+
+      buttons.forEach((b) => {
+        b.addEventListener("click", () => {
+          buttons.forEach((x) => x.classList.remove("active"));
+          b.classList.add("active");
+          renderMatrix(b.dataset.mat);
+        });
+      });
+      renderMatrix("M");
+    })();
+
+    // ---------- 8. Figure 6: Live ROSS ShaftElement Numerical Calculator ----------
+    (function () {
+      const sL = document.getElementById("calc-L");
+      const sOdl = document.getElementById("calc-odl");
+      const sOdr = document.getElementById("calc-odr");
+      const sId = document.getElementById("calc-id");
+      const cShear = document.getElementById("calc-shear");
+      const cRot = document.getElementById("calc-rot");
+
+      const rho = 7810.0, E = 2.11e11, G_s = 8.12e10;
+      const nu = E / (2 * G_s) - 1;
+
+      function compute(L, odl, odr, idl, idr, shearOn, rotOn) {
+        const A_l = Math.PI * (odl * odl - idl * idl) / 4;
+        const Ie_l = Math.PI * (odl ** 4 - idl ** 4) / 64;
+        const vol = Math.PI * (L / 12) * ((odl * odl + odl * odr + odr * odr) - (idl * idl + idl * idr + idr * idr));
+        const m = rho * vol;
+
+        const roj = odl / 2, rij = idl / 2, rok = odr / 2, rik = idr / 2;
+        const dro = rok - roj, dri = rik - rij;
+        const a1 = 2 * Math.PI * (roj * dro - rij * dri) / A_l;
+        const a2 = Math.PI * (roj ** 3 * dro - rij ** 3 * dri) / Ie_l;
+        const b1 = Math.PI * (dro ** 2 - dri ** 2) / A_l;
+        const b2 = 3 * Math.PI * (roj ** 2 * dro ** 2 - rij ** 2 * dri ** 2) / (2 * Ie_l);
+        const gama = Math.PI * (roj * dro ** 3 - rij * dri ** 3) / Ie_l;
+        const delta = Math.PI * (dro ** 4 - dri ** 4) / (4 * Ie_l);
+
+        const A = A_l * (1 + 0.5 * a1 + 0.25 * b1);
+        const Ie = Ie_l * (1 + 0.5 * a2 + 0.25 * b2 + 0.125 * gama + 0.0625 * delta);
+
+        let phi = 0;
+        if (shearOn) {
+          const r = ((idl + idr) / 2) / ((odl + odr) / 2);
+          const r2 = r * r, r12 = (1 + r2) ** 2;
+          const kappa = (6 * r12 * (1 + nu)) / (r12 * (7 + 6 * nu) + r2 * (20 + 12 * nu));
+          phi = (12 * E * Ie) / (G_s * kappa * A * L * L);
+        }
+
+        const m1 = (468 + 882 * phi + 420 * phi * phi) + a1 * (108 + 210 * phi + 105 * phi * phi) + b1 * (38 + 78 * phi + 42 * phi * phi);
+        const m8 = (468 + 882 * phi + 420 * phi * phi) + a1 * (360 + 672 * phi + 315 * phi * phi) + b1 * (290 + 540 * phi + 252 * phi * phi);
+        const m11 = 252 + 126 * a2 + 72 * b2 + 45 * gama + 30 * delta;
+
+        const mtFactor = rho * A_l * L / (1260 * (1 + phi) ** 2);
+        const mrFactor = rho * Ie_l / (210 * L * (1 + phi) ** 2);
+
+        const M00 = m1 * mtFactor + (rotOn ? m11 * mrFactor : 0);
+        const M66 = m8 * mtFactor + (rotOn ? m11 * mrFactor : 0);
+
+        const k1 = 1260 + 630 * a2 + 504 * b2 + 441 * gama + 396 * delta;
+        const k7 = 12 + 6 * a1 + 4 * b1;
+        const K00 = (E / (L ** 3 * (1 + phi) ** 2)) * (k1 * Ie_l / 105 + k7 * Ie * phi * A_l / A);
+        const G01 = m11 * (2 * mrFactor);
+
+        return { m, phi, M00, M66, K00, G01 };
+      }
+
+      function render() {
+        const L = parseFloat(sL.value);
+        const odl = parseFloat(sOdl.value);
+        const odr = parseFloat(sOdr.value);
+        let id = parseFloat(sId.value);
+        const maxId = Math.min(odl, odr) - 0.01;
+        if (id > maxId) { id = Math.max(0, maxId); sId.value = id.toFixed(2); }
+
+        document.getElementById("calc-L-val").textContent = L.toFixed(2);
+        document.getElementById("calc-odl-val").textContent = odl.toFixed(2);
+        document.getElementById("calc-odr-val").textContent = odr.toFixed(2);
+        document.getElementById("calc-id-val").textContent = id.toFixed(2);
+
+        const res = compute(L, odl, odr, id, id, cShear.checked, cRot.checked);
+        const resEB = compute(L, odl, odr, id, id, false, cRot.checked);
+        const softPct = ((resEB.K00 - res.K00) / resEB.K00) * 100;
+
+        document.getElementById("c-mass").textContent = res.m.toFixed(2) + " kg";
+        document.getElementById("c-m00").textContent = res.M00.toFixed(3) + " kg";
+        document.getElementById("c-m66").textContent = res.M66.toFixed(3) + " kg";
+        document.getElementById("c-k00").textContent = (res.K00 / 1e6).toFixed(2) + " MN/m";
+        document.getElementById("c-g01").textContent = res.G01.toFixed(4) + " kg·m";
+        document.getElementById("c-soft").textContent = cShear.checked ? `−${softPct.toFixed(1)}% vs EB` : "0.0% (EB)";
+      }
+
+      [sL, sOdl, sOdr, sId, cShear, cRot].forEach((el) => el.addEventListener("input", render));
+      render();
+    })();
+  </script>
+  <script src="../_static/ross-pyodide.js"></script>
+</body>
+</html>
