@@ -18,22 +18,10 @@ These pages are aimed at:
 - **Potential developers** who want to extend, debug, or contribute to ROSS and need to see how
   theory maps onto the implementation.
 
-## Interactive Walkthroughs
-
-::::{grid} 1
-:gutter: 2
-
-:::{grid-item-card} Finite Element Modeling of the Shaft (`ShaftElement`)
-:link: 01-shaft-element-fem.html
-:link-type: url
-Interactive guide pairing Timoshenko conical beam theory, step-by-step shape function derivation, consistent mass distribution, and 12×12 element matrices with live browser-executed ROSS Python code (Pyodide).
-:::
-
-::::
-
 ```{toctree}
 :maxdepth: 1
 :caption: Theory & Implementation
+shaft_element_fem
 labyrinth_seal
 holepattern_seal
 fluid_film_bearings
