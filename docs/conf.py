@@ -272,6 +272,7 @@ def setup(app):
     app.add_css_file("ross-tokens.css")
     app.add_css_file("theme-ross.css")
     app.add_css_file("custom.css")
+    app.add_css_file("study-ross.css")
     if docsearch_enabled:
         app.add_css_file("pydata-docsearch-custom.css", priority=820)
         app.add_css_file("docsearch-ross.css")
