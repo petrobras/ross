@@ -268,6 +268,20 @@ texinfo_documents = [
 ]
 
 
+def _copy_interactive_theory_pages(app, exception):
+    """Copy standalone interactive HTML walkthroughs into the built docs."""
+    if exception is not None or app.builder.format != "html":
+        return
+    import shutil
+    from pathlib import Path
+
+    src_dir = Path(app.srcdir) / "theory_and_code"
+    dst_dir = Path(app.outdir) / "theory_and_code"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for html_file in src_dir.glob("*.html"):
+        shutil.copy2(html_file, dst_dir / html_file.name)
+
+
 def setup(app):
     app.add_css_file("ross-tokens.css")
     app.add_css_file("theme-ross.css")
@@ -279,3 +293,4 @@ def setup(app):
         app.add_js_file("docsearch-amd-on.js", priority=501, loading_method="defer")
     app.add_js_file("custom.js")
     app.add_js_file("plotly-theme-sync.js")
+    app.connect("build-finished", _copy_interactive_theory_pages)
