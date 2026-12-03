@@ -38,15 +38,47 @@ LINE = dict(color="rgba(128, 128, 128, 0.5)")
 
 def without_seals(rotor):
     """The same rotor and conversion, with the seals taken out."""
+    bare = _bare(rotor)
+    convert = CONVERTERS.get(getattr(rotor, "number_dof", 6))
+    return convert(bare) if convert else bare
+
+
+def _bare(rotor):
+    """The 6 DoF rotor rebuilt from its elements, without its seals.
+
+    A MultiRotor's element lists hold both halves renumbered into one line, so
+    a plain `Rotor` cannot be built from them: each half is rebuilt without its
+    seals, and the two are coupled again as the MultiRotor coupled them.
+    """
+    if isinstance(rotor, rs.MultiRotor):
+        return rs.MultiRotor(
+            _bare(rotor.rotors["driving"]),
+            _bare(rotor.rotors["driven"]),
+            coupled_nodes=rotor.coupled_nodes,
+            gear_mesh_stiffness=rotor.gear_mesh_stiffness,
+            update_mesh_stiffness=rotor.update_mesh_stiffness,
+            square_varying_stiffness=rotor.square_varying_stiffness,
+            backlash=rotor.backlash,
+            mesh_damping_ratio=rotor.mesh_damping_ratio,
+            orientation_angle=rotor.orientation_angle,
+            position=rotor.position,
+            min_w=rotor.min_w,
+            max_w=rotor.max_w,
+            rated_w=rotor.rated_w,
+            tag=rotor.tag,
+        )
     bearings = [b for b in rotor.bearing_elements if not isinstance(b, rs.SealElement)]
-    bare = rs.Rotor(
+    return rs.Rotor(
         rotor.shaft_elements,
         rotor.disk_elements,
         bearings,
         point_mass_elements=rotor.point_mass_elements,
+        motor_element=rotor.motor_element,
+        min_w=rotor.min_w,
+        max_w=rotor.max_w,
+        rated_w=rotor.rated_w,
+        tag=rotor.tag,
     )
-    convert = CONVERTERS.get(getattr(rotor, "number_dof", 6))
-    return convert(bare) if convert else bare
 
 
 def modal_rows(modal):

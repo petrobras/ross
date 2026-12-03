@@ -32,13 +32,19 @@ What an extension brings:
 The HTML is inserted into `index.html` by the server, before the page reaches
 the browser, so the `data-i18n` and `data-action` attributes in it are handled
 by the interface exactly as its own.
+
+An extension that cannot be used -- it fails to import, does not point at an
+`Extension`, misses a file it declares, or repeats a name already taken -- is
+left out with the reason in the log, and the interface opens without it.
 """
 
+import logging
 import os
 import re
-from importlib.metadata import entry_points
 
 from flask import Blueprint, abort, current_app, send_from_directory
+
+from ross.interface.services.plugins import load_entry_points
 
 GROUP = "ross.interface.extensions"
 
@@ -56,6 +62,9 @@ FRAGMENTS = {
     "analysis": ANALYSIS_MARKER,
     "screens": SCREENS_MARKER,
 }
+
+# The logger api/errors.py configures.
+logger = logging.getLogger("ross_interface")
 
 
 class Extension:
@@ -112,15 +121,38 @@ class Extension:
         self.hub = hub
         self.analysis = analysis
         self.screens = screens
+        missing = [
+            path for path in self.files() if not os.path.isfile(self._file(path))
+        ]
+        if missing:
+            raise ValueError(
+                "Extension %s: %s not found in %s."
+                % (name, ", ".join(missing), self.static_dir)
+            )
+
+    def files(self):
+        """Every file the extension declares, relative to `static_dir`."""
+        declared = [self.script, *self.styles]
+        declared += [getattr(self, name) for name in FRAGMENTS]
+        return [path for path in declared if path]
 
     def url(self, path):
         return "ext/%s/%s?v=%d" % (self.name, path, self._mtime(path))
 
     def read(self, path):
+        """The file's text; empty, and the reason logged, if it cannot be read.
+
+        The files were there when the extension was made; one removed since
+        must not take the page down with it.
+        """
         if not path:
             return ""
-        with open(self._file(path), encoding="utf-8") as handle:
-            return handle.read()
+        try:
+            with open(self._file(path), encoding="utf-8") as handle:
+                return handle.read()
+        except (OSError, UnicodeDecodeError):
+            logger.exception("Extension %s: %s could not be read.", self.name, path)
+            return ""
 
     def _file(self, path):
         return os.path.join(self.static_dir, *path.split("/"))
@@ -131,11 +163,12 @@ class Extension:
 
 
 def discover():
-    """Load the extensions installed in the environment, sorted by name."""
-    found = [
-        _checked(entry.load(), "Entry point %s of group %s" % (entry.name, GROUP))
-        for entry in entry_points(group=GROUP)
-    ]
+    """Load the extensions installed in the environment, sorted by name.
+
+    One that fails to load is left out, and the reason logged
+    (services/plugins.py).
+    """
+    found = load_entry_points(GROUP, _checked)
     return sorted(found, key=lambda extension: extension.name)
 
 
@@ -146,15 +179,40 @@ def _checked(extension, origin):
 
 
 def register_extensions(app, extensions):
-    """Register the extensions' routes and keep them for the page."""
-    names = [extension.name for extension in extensions]
-    if len(names) != len(set(names)):
-        raise ValueError("Two extensions share a name: %s" % names)
+    """Register the extensions' routes and keep them for the page.
+
+    An extension whose name, or one of whose blueprint names, is already
+    taken is left out whole, and the reason logged: registering part of it
+    would leave buttons on the page with no route behind them.
+    """
+    kept = []
     for extension in extensions:
+        problem = _clash(app, kept, extension)
+        if problem:
+            logger.warning("Extension %s was left out: %s", extension.name, problem)
+            continue
         for blueprint in extension.blueprints:
             app.register_blueprint(blueprint)
-    app.config["ROSS_EXTENSIONS"] = tuple(extensions)
+        kept.append(extension)
+    app.config["ROSS_EXTENSIONS"] = tuple(kept)
     app.register_blueprint(extension_files)
+
+
+def _clash(app, kept, extension):
+    """Why `extension` cannot join the application, or None."""
+    if any(other.name == extension.name for other in kept):
+        return "another extension is already called %s." % extension.name
+    names = [blueprint.name for blueprint in extension.blueprints]
+    taken = sorted(
+        name
+        for name in set(names)
+        if name in app.blueprints or name == extension_files.name
+    )
+    if taken:
+        return "blueprint name already in use: %s." % ", ".join(taken)
+    if len(names) != len(set(names)):
+        return "two of its blueprints share a name."
+    return None
 
 
 def installed(app=None):
