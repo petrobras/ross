@@ -21,6 +21,7 @@ These pages are aimed at:
 ```{toctree}
 :maxdepth: 1
 :caption: Theory & Implementation
+shaft_element_fem
 labyrinth_seal
 holepattern_seal
 fluid_film_bearings
