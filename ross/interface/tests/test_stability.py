@@ -155,10 +155,11 @@ def test_a_multirotor_is_taken_apart_and_coupled_again_without_its_seals():
 
 
 def test_the_exported_script_takes_a_multirotor_apart_too(monkeypatch):
-    import plotly.io as pio
+    from plotly.basedatatypes import BaseFigure
 
-    # The script shows the rotor figure; here it goes to the captured output.
-    monkeypatch.setattr(pio.renderers, "default", "json")
+    # The script shows the rotor figure. Every plotly renderer needs a browser
+    # or IPython, and neither is there when the tests run, so nothing is shown.
+    monkeypatch.setattr(BaseFigure, "show", lambda figure, *args, **kwargs: None)
     project = _multirotor_project([SEAL])
     analyses = [{"type": "stability", "params": {"speed": "100", "num_modes": "8"}}]
     namespace = {}
