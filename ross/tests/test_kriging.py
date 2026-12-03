@@ -41,7 +41,7 @@ def test_likelihood_gradient_matches_finite_differences(corr, data):
     y_norma = (y - y.mean()) / y.std(ddof=1)
     distance = _componentwise_distance(x_norma, x_norma, model.power)
     theta = np.array([0.5, 2.0])
-    step = 1e-6
+    step = 1e-4
 
     analytic = model._fit(theta, distance, y_norma, gradient=True)["gradient"]
     numeric = []
@@ -50,8 +50,13 @@ def test_likelihood_gradient_matches_finite_differences(corr, data):
         below = model._fit(theta - step * direction, distance, y_norma)["likelihood"]
         numeric.append((above - below) / (2 * step))
 
-    # Central differences of a likelihood of order 1e2 with step 1e-6 are accurate
-    # to about 1e-8 in absolute value; 1e-5 is far below the gradient itself.
+    # The likelihood is evaluated through the Cholesky factor of an ill-conditioned
+    # correlation matrix, so its round-off noise (about 1e-10 in absolute value,
+    # different between LAPACK builds) divided by 2 * step dominates the error of a
+    # small step: with step 1e-6 squar_exp reached 7e-6 relative on Windows and
+    # 1.2e-5 on Linux. With step 1e-4 the noise term is about 1e-6 of the gradient
+    # and the truncation error of the central difference about 1e-7, for every
+    # correlation, while a gradient wrong by 1e-4 relative still fails rtol=1e-5.
     assert_allclose(analytic, numeric, rtol=1e-5)
 
 
