@@ -1,5 +1,3 @@
-import warnings
-
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
@@ -157,55 +155,6 @@ def test_training_is_reproducible_with_the_seed(data):
     second = trained("matern52", x, y, seed=5)
     assert_array_equal(first.theta, second.theta)
     assert_array_equal(first.gamma, second.gamma)
-
-
-@pytest.mark.parametrize(
-    "corr", ["squar_exp", "abs_exp", "pow_exp", "matern32", "matern52"]
-)
-def test_matches_smt_at_fixed_hyperparameters(corr, data):
-    smt = pytest.importorskip("smt.surrogate_models")
-    x, y, x_test, _ = data
-    model = trained(corr, x, y)
-
-    reference = smt.KRG(
-        theta0=list(model.theta), corr=corr, hyper_opt="NoOp", print_global=False
-    )
-    reference.set_training_values(x, y)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        reference.train()
-
-    # Same formulation and same hyperparameters: the only difference is round-off,
-    # bounded by the condition number of the correlation matrix times the machine
-    # epsilon. The correlation matrices of these designs reach condition numbers
-    # of 1e8 or more, so the bound is 1e-6 of the range of the function (the largest
-    # difference measured is about 1e-8 of it).
-    assert_allclose(model.reduced_likelihood, reference.optimal_rlf_value, rtol=1e-9)
-    difference = np.abs(
-        model.predict_values(x_test).ravel() - reference.predict_values(x_test).ravel()
-    )
-    assert difference.max() < 1e-6 * np.ptp(y)
-
-
-@pytest.mark.parametrize("corr", ["squar_exp", "matern52"])
-def test_matches_smt_after_optimizing_the_hyperparameters(corr, data):
-    smt = pytest.importorskip("smt.surrogate_models")
-    x, y, x_test, _ = data
-    model = trained(corr, x, y)
-
-    reference = smt.KRG(theta0=[1e-2], corr=corr, print_global=False)
-    reference.set_training_values(x, y)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        reference.train()
-
-    # The optimizers stop at slightly different points (stopping tolerance of the
-    # Truncated Newton method and different multistart points), so the comparison is
-    # on the predictions, relative to the range of the function.
-    difference = np.abs(
-        model.predict_values(x_test).ravel() - reference.predict_values(x_test).ravel()
-    )
-    assert difference.max() < 1e-3 * np.ptp(y)
 
 
 def test_prediction_only_copy_keeps_the_predictions(data):

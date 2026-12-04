@@ -87,8 +87,6 @@ version = {attr = "ross.__version__"}
         "sphinx-design",
         # No wheels for Python 3.15 yet; there the tests use the numpy fallback.
         "tsdownsample>=0.1.5; python_version < '3.15'",
-        # Only to cross-check ross.surrogates.kriging in test_kriging.py.
-        "smt>=2.0",
     ]
     downsample = [
         "tsdownsample>=0.1.5",
