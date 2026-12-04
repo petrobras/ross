@@ -81,8 +81,12 @@
 
 /* ---------- Interactive figure cards ---------- */
 
+/* Beat .bd-article figure { background: var(--white); padding: var(--space-3); }
+   in theme-ross.css so interactive token-styled SVG cards follow dark mode. */
+.bd-article figure.figure-card,
 .figure-card {
   margin: var(--space-6) 0;
+  padding: 0;
   border: var(--border-w) solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--surface-card);
@@ -109,14 +113,17 @@
 
 .figure-body {
   padding: var(--space-5);
+  background: var(--surface-card);
 }
 
+.bd-article figure.figure-card figcaption.figure-caption,
 .figure-caption {
   padding: var(--space-3) var(--space-4);
   border-top: var(--border-w) solid var(--border-subtle);
   background: var(--surface-sunken);
   font-size: var(--fs-xs);
   color: var(--text-muted);
+  text-align: left;
 }
 
 .controls-bar {
