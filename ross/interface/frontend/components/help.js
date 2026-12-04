@@ -376,8 +376,45 @@ const HelpContent = {
         `,
         },
     },
+    stability: {
+        title: {
+            en: `<i class='fas fa-balance-scale-right'></i> Stability Analysis Help`,
+            pt: `<i class='fas fa-balance-scale-right'></i> Ajuda: Análise de Estabilidade`,
+        },
+        body: {
+            en: `
+            <p>Whirl direction, damped natural frequency and logarithmic decrement of each mode at one shaft speed. A mode with a negative logarithmic decrement is unstable.</p>
+            <p>Two tables: the rotor on its bearings only, and the rotor with bearings and seals. The difference between them shows what the seals do to the stability.</p>
+            <h4>Key Parameters:</h4>
+            <ul>
+                <li><b>Shaft Speed:</b> speed at which the modes are computed [rad/s].</li>
+                <li><b>Nº Modes:</b> how many modes to compute.</li>
+                <li><b>Rotor Model:</b> "Convert to 4 DoF" gives the lateral modes only.</li>
+            </ul>
+        `,
+            pt: `
+            <p>Direção de precessão, frequência natural amortecida e decremento logarítmico de cada modo, em uma rotação do eixo. Um modo com decremento logarítmico negativo é instável.</p>
+            <p>Duas tabelas: só o rotor sobre os mancais, e o rotor com mancais e selos. A diferença entre as duas mostra o efeito dos selos na estabilidade.</p>
+            <h4>Parâmetros principais:</h4>
+            <ul>
+                <li><b>Velocidade do eixo:</b> rotação em que os modos são calculados [rad/s].</li>
+                <li><b>Nº de modos:</b> quantos modos calcular.</li>
+                <li><b>Modelo do rotor:</b> "Converter para 4 DoF" dá só os modos laterais.</li>
+            </ul>
+        `,
+        },
+    },
 };
 
+
+// Help an extension brings, as `{ key: { title: { en, pt }, body: { en, pt } } }`,
+// opened with `openSectionHelp(key)`. A key that already exists is refused.
+export function addHelp(entries) {
+    Object.keys(entries).forEach(key => {
+        if (key in HelpContent) throw new Error('help "' + key + '" is defined twice');
+        HelpContent[key] = entries[key];
+    });
+}
 
 // The helpEntry in the current language. A helpEntry that does not exist gives
 // back a title built from the category name, as before.
