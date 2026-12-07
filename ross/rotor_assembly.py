@@ -3840,26 +3840,32 @@ class Rotor(object):
             if not kwargs.pop("elastic_torque", False):
                 K_torque = lambda **curr_state: 0.0
             else:
+                shafts = self.shaft_elements
+                ndof = self.ndof
+                dofs = np.array([list(sh.dof_global_index.values()) for sh in shafts])
+                theta_l = np.array(
+                    [sh.dof_global_index[f"theta_{sh.n_l}"] for sh in shafts]
+                )
+                theta_r = np.array(
+                    [sh.dof_global_index[f"theta_{sh.n_r}"] for sh in shafts]
+                )
+                kt = np.array([sh.kt for sh in shafts])
+                prescribed_torque = np.array([sh.torque for sh in shafts])
+                unit_Ktq = np.array([sh.torque_stiffness(1.0) for sh in shafts])
+                flat_index = (dofs[:, :, None] * ndof + dofs[:, None, :]).ravel()
 
                 def K_torque(**curr_state):
                     disp = reduce_model[2](curr_state.get("disp_resp"))
 
-                    Ktq = np.zeros((self.ndof, self.ndof))
+                    # K1 already holds the prescribed torque of the elements,
+                    # which the elastic torque replaces.
+                    internal_torque = kt * (disp[theta_r] - disp[theta_l])
+                    weights = (
+                        (internal_torque - prescribed_torque)[:, None, None] * unit_Ktq
+                    ).ravel()
+                    Ktq = np.bincount(flat_index, weights, minlength=ndof * ndof)
 
-                    for elm in self.shaft_elements:
-                        index = elm.dof_global_index
-                        twist = (
-                            disp[index[f"theta_{elm.n_r}"]]
-                            - disp[index[f"theta_{elm.n_l}"]]
-                        )
-                        # K1 already holds the prescribed torque of the element,
-                        # which the elastic torque replaces.
-                        dofs = list(index.values())
-                        Ktq[np.ix_(dofs, dofs)] += elm.torque_stiffness(
-                            elm.kt * twist - elm.torque
-                        )
-
-                    return reduce_matrix(Ktq)
+                    return reduce_matrix(Ktq.reshape(ndof, ndof))
 
             brgs_with_var_coeffs = tuple(
                 brg
