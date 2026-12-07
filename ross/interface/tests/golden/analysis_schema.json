@@ -2006,6 +2006,25 @@
     ],
     "deps_de": "plot_type"
    }
+  ],
+  "stability": [
+   {
+    "id": "speed",
+    "label": "Shaft Speed",
+    "type": "number",
+    "val": 0,
+    "role": "compute",
+    "default_unit": "rad/s",
+    "ross_param": "speed"
+   },
+   {
+    "id": "num_modes",
+    "label": "Nº Modes",
+    "type": "number",
+    "val": 12,
+    "role": "compute",
+    "ross_param": "num_modes"
+   }
   ]
  },
  "titles": {
@@ -2020,7 +2039,8 @@
   "clearance": "Clearance Analysis",
   "misalignment": "Misalignment Response",
   "rubbing": "Rubbing Response",
-  "crack": "Crack Response"
+  "crack": "Crack Response",
+  "stability": "Stability Analysis"
  },
  "unsupported": {
   "clearance": {
@@ -2083,6 +2103,12 @@
    "torsional": {
     "failure": "ignored",
     "reason": "This analysis does not go through the reduced matrices: it produced exactly the same chart as the full 6 DoF model. The conversion has no effect, so a chart labelled with the reduced model would be showing 6 DoF numbers."
+   }
+  },
+  "stability": {
+   "torsional": {
+    "failure": "not_validated",
+    "reason": "Stability is read from the whirl direction and the logarithmic decrement of the lateral modes of the 6 DoF rotor model, where the bearings and seals act. The torsional model has no lateral degree of freedom: its modes have no whirl direction and are not damped by the bearings or seals."
    }
   }
  }
