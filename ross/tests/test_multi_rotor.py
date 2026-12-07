@@ -1075,6 +1075,22 @@ def test_three_shaft_unbalance_force(three_shaft_rotors, nest, node, whirl):
     assert_allclose(abs(F0[dof]), 1e-3 * (ratio * 10.0) ** 2)
 
 
+def test_polar_inertia_is_referred_to_the_driving_rotor():
+    # Reference: kinetic energy of the two shafts, with the driven shaft turning
+    # gear_ratio times faster: Ip = Ip_driving + Ip_driven * gear_ratio**2. The
+    # plain sum of the inertias would miss it by a factor of about 3.5.
+    from ross.multi_rotor.multi_rotor import two_shaft_rotor_example
+
+    multi_rotor = two_shaft_rotor_example()
+    driving = multi_rotor.rotors["driving"]
+    driven = multi_rotor.rotors["driven"]
+
+    expected = driving.Ip + driven.Ip * multi_rotor.mesh.gear_ratio**2
+
+    assert multi_rotor.mesh.gear_ratio > 1
+    assert_allclose(multi_rotor.Ip, expected, rtol=1e-12)
+
+
 def test_summary_per_shaft(three_shaft_rotors):
     multi_rotor = nest_driving(*three_shaft_rotors)
     summary = multi_rotor.summary()

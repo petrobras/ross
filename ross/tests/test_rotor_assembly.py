@@ -4020,15 +4020,50 @@ def test_add_motor_with_shaft_elements_matches_concatenate(side):
     assert len(joined.shaft_elements) == len(load.shaft_elements) + 3
 
 
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_run_with_motor_load_torque_balances_the_electric_torque(side):
-    # Reference: Newton's second law for the rigid torsional train. In steady
-    # state the load torque reacting on the disks cancels the torque applied on
-    # the core, so the net torque on the theta DOFs is zero.
+def test_run_with_motor_elastic_torque_replaces_the_prescribed_torque():
+    # Reference: the same rotor without prescribed torque. The torque in each
+    # shaft element comes from its twist, so a prescribed torque must not be
+    # added to it.
     load = rotor_example()
-    n = min(load.nodes) if side == "left" else max(load.nodes)
-    rotor = load.add_motor(_motor_with_shaft_elements(n))
-    t = np.arange(0, 0.6 + 1e-3, 1e-3)
+    rotor = load.add_motor(_motor_with_shaft_elements(min(load.nodes)))
+    load_with_torque = rotor_example()
+    for sh in load_with_torque.shaft_elements:
+        sh.torque = 1e4
+    prescribed = load_with_torque.add_motor(_motor_with_shaft_elements(min(load.nodes)))
+    t = np.arange(0, 0.1 + 5e-4, 1e-3)
+    kwargs = dict(
+        t=t,
+        unbalance_node=[2],
+        unbalance_magnitude=[1e-3],
+        unbalance_phase=[0.0],
+        drive_mode="DOL",
+        load_torque_entrance_time=0.05,
+        steady_state=False,
+    )
+
+    expected = rotor.run_with_motor(**kwargs)
+    results = prescribed.run_with_motor(**kwargs)
+
+    assert not np.allclose(prescribed.K(0), rotor.K(0))
+    assert_allclose(results.yout, expected.yout, rtol=1e-9, atol=1e-15)
+
+
+@pytest.mark.parametrize("structure", ["left", "right", "geared"])
+def test_run_with_motor_applies_the_power_of_the_motor_and_of_the_load(structure):
+    # Reference: conservation of power. The torques applied on the theta DOFs,
+    # each weighted by the speed of its shaft relative to the motor shaft, add up
+    # to the electric torque minus the load torque of the motor simulation. On a
+    # geared train a load torque applied without the speed ratio would miss it
+    # by the gear ratio (about 14).
+    if structure == "geared":
+        motor = motor_example()
+        motor.n = 8
+        rotor = two_shaft_rotor_example().add_motor(motor)
+    else:
+        load = rotor_example()
+        n = min(load.nodes) if structure == "left" else max(load.nodes)
+        rotor = load.add_motor(_motor_with_shaft_elements(n))
+    t = np.arange(0, 0.2, 1e-3)
     captured = {}
     original = rotor.run_time_response
 
@@ -4037,83 +4072,128 @@ def test_run_with_motor_load_torque_balances_the_electric_torque(side):
         return original(speed, F, t, **kwargs)
 
     rotor.run_time_response = spy
-    rotor.run_with_motor(
+    results = rotor.run_with_motor(
         t=t,
         unbalance_node=[2],
         unbalance_magnitude=[0.0],
         unbalance_phase=[0.0],
         drive_mode="DOL",
         load_torque_entrance_time=0.1,
-        load_torque_ratio=1.0,
         steady_state=False,
     )
-    theta_dofs = [rotor.global_dof_mapping[f"theta_{n}"] for n in rotor.nodes]
-    net = captured["F"][:, theta_dofs].sum(axis=1)
-    electric = rotor.motor.run_direct_on_line(
-        t,
-        load_torque_entrance_time=0.1,
-        load_torque_ratio=1.0,
-        Ip_load=rotor.Ip - rotor.motor.Ip,
+
+    motor_ratio = rotor.to_shaft_rotation(1.0, rotor.motor.n_c)
+    net = sum(
+        captured["F"][:, rotor.global_dof_mapping[f"theta_{n}"]]
+        * rotor.to_shaft_rotation(1.0, n)
+        / motor_ratio
+        for n in rotor.nodes
     )
-    expected = electric.sample_at("electric_torque", t) - electric.sample_at(
+    motor_results = results.motor_results
+    expected = motor_results.sample_at("electric_torque", t) - motor_results.sample_at(
         "load_torque", t
     )
+
+    assert np.abs(motor_results.sample_at("load_torque", t)).max() > 0
     assert_allclose(net, expected, atol=1e-8 * np.abs(expected).max())
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_run_with_motor_shaft_transmits_the_electric_torque_minus_the_load_reacted(
+def test_run_with_motor_shaft_transmits_the_torque_that_accelerates_what_is_beyond(
     side,
 ):
-    # Reference: torque equilibrium of a shaft cut. The element after the last
-    # load disk transmits the electric torque minus the whole load torque.
+    # Reference: Newton's second law for the rigid torsional train. Before the load
+    # torque enters, the torque transmitted across a cut accelerates only the
+    # inertia beyond it, T = I_beyond * dw/dt. The torque of each element comes
+    # from its twist, kt * (theta_l - theta_r). The mean over the window removes
+    # the undamped torsional vibration; the rest is the one-step lag of the twist
+    # (dt = 1 ms) and the shaft inertia lumped at the cut, about 0.6 % of the
+    # largest torque, hence the 2 % tolerance. The electric torque, which
+    # accelerates the whole train, would miss by 50 % between the disks and by
+    # 100 % at the free end.
     load = rotor_example()
     n = min(load.nodes) if side == "left" else max(load.nodes)
     rotor = load.add_motor(_motor_with_shaft_elements(n))
-    t = np.arange(0, 0.6 + 1e-3, 1e-3)
-    captured = {}
-    original = rotor.run_time_response
-
-    def spy(speed, F, t, **kwargs):
-        captured.update(kwargs)
-        return original(speed, F, t, **kwargs)
-
-    rotor.run_time_response = spy
-    rotor.run_with_motor(
+    t = np.arange(0, 0.2 + 5e-4, 1e-3)
+    results = rotor.run_with_motor(
         t=t,
         unbalance_node=[2],
         unbalance_magnitude=[0.0],
         unbalance_phase=[0.0],
         drive_mode="DOL",
-        load_torque_entrance_time=0.1,
+        load_torque_entrance_time=0.15,
         steady_state=False,
     )
-    Ktq_matrices, (Te, Tl) = captured["Ktq"], captured["torque"]
-    assert np.abs(Tl).max() > 0
-
-    def transmitted(elm, node):
-        # Only the shaft element ending at the free end of the train contributes
-        # to the DOFs of that node, so its block is read without the neighbors.
-        keys = [k for k in elm.dof_global_index if k.endswith(f"_{node}")]
-        dofs = [elm.dof_global_index[k] for k in keys]
-        local = [list(elm.dof_global_index).index(k) for k in keys]
-        block = elm.Ktq()[np.ix_(local, local)]
-        total = sum(
-            K[np.ix_(dofs, dofs)] * values[:, None, None]
-            for K, values in zip(Ktq_matrices, (Te, -Tl), strict=True)
-        )
-        return np.einsum("tij,ij->t", total, block) / np.sum(block * block)
+    acceleration = np.gradient(results.motor_results.sample_at("speed", t), t)
+    window = (t > 0.05) & (t < 0.15)
 
     sign = 1 if side == "left" else -1
     n_c = rotor.motor.n_c
-    load_elements = sorted(
-        (sh for sh in rotor.shaft_elements if sign * min(sh.n_l, sh.n_r) >= sign * n_c),
-        key=lambda sh: sign * min(sh.n_l, sh.n_r),
-    )
-    last = load_elements[-1]
-    end_node = last.n_r if side == "left" else last.n_l
+    load_elements = [
+        sh
+        for sh in rotor.shaft_elements
+        if min(sign * sh.n_l, sign * sh.n_r) >= sign * n_c
+    ]
+    dofs = rotor.global_dof_mapping
+    transmitted, expected = [], []
+    for cut in load_elements:
+        far = max(sign * cut.n_l, sign * cut.n_r)
+        beyond = 0.5 * cut.Im
+        beyond += sum(
+            sh.Im for sh in load_elements if min(sign * sh.n_l, sign * sh.n_r) >= far
+        )
+        beyond += sum(d.Ip for d in rotor.disk_elements if sign * d.n >= far)
+        twist = (
+            results.yout[:, dofs[f"theta_{cut.n_r}"]]
+            - results.yout[:, dofs[f"theta_{cut.n_l}"]]
+        )
+        Je = cut.Ie_l + cut.Ie_r
+        kt = cut.material.G_s * Je / cut.L
+        transmitted.append(np.mean(-sign * kt * twist[window]))
+        expected.append(np.mean(beyond * acceleration[window]))
 
-    assert_allclose(transmitted(last, end_node), Te - Tl, atol=1e-8 * np.abs(Te).max())
+    assert_allclose(transmitted, expected, atol=2e-2 * max(expected))
+
+
+def test_elastic_torque_stiffness_of_a_uniformly_twisted_shaft():
+    # Reference: a shaft twisted by equal and opposite torques T at its ends
+    # carries T in every element, so the stiffness added by the elastic torque
+    # is the sum of the torque stiffness of the elements under -T (the twist
+    # decreases along +z). A rigid rotation adds no torque.
+    rotor = rotor_example_6dof()
+    T = 250.0
+    disp = np.zeros(rotor.ndof)
+    theta = 0.0
+    for sh in rotor.shaft_elements:
+        Je = sh.Ie_l + sh.Ie_r
+        kt = sh.material.G_s * Je / sh.L
+        theta -= T / kt
+        disp[rotor.global_dof_mapping[f"theta_{sh.n_r}"]] = theta
+    expected = np.zeros((rotor.ndof, rotor.ndof))
+    for sh in rotor.shaft_elements:
+        dofs = list(sh.dof_global_index.values())
+        expected[np.ix_(dofs, dofs)] += sh.torque_stiffness(-T)
+
+    t = np.array([0.0, 1e-3])
+    identity = (lambda A: A, lambda f: f, lambda y: y)
+    no_force = lambda step, **state: np.zeros(rotor.ndof)
+
+    def stiffness(disp, elastic_torque):
+        system, _ = rotor._rotor_system_for_integrate(
+            rotor,
+            np.array([10.0, 10.0]),
+            t,
+            identity,
+            no_force,
+            elastic_torque=elastic_torque,
+        )
+        return system(1, disp_resp=disp)[2]
+
+    added = stiffness(disp, True) - stiffness(disp, False)
+    rigid = stiffness(disp + 0.3, True) - stiffness(disp, False)
+
+    assert_allclose(added, expected, atol=1e-12 * np.abs(expected).max())
+    assert_allclose(rigid, expected, atol=1e-12 * np.abs(expected).max())
 
 
 @pytest.mark.parametrize("structure", ["lumped", "fem-left", "fem-right"])
@@ -4355,11 +4435,44 @@ def test_run_with_motor_with_a_disconnected_torsional_train_raises():
 
 
 def test_run_with_motor_on_the_driven_rotor_uses_the_speed_of_the_driving_rotor():
-    # Reference: the same response integrated by hand with the driving-rotor
-    # speed, which is the motor speed divided by the signed speed ratio of the
-    # shaft that holds the motor (negative: meshed gears turn in opposite
-    # directions). Without the division, the driving rotor would turn at the
-    # speed of the motor, 14 times faster than the gear ratio allows.
+    # Reference: the speed of the driving rotor is the motor speed divided by the
+    # signed speed ratio of the shaft that holds the motor (negative: meshed
+    # gears turn in opposite directions). Without the division, the driving rotor
+    # would turn at the speed of the motor, 14 times faster than the gear ratio
+    # allows.
+    motor = motor_example()
+    motor.n = 8
+    rotor = two_shaft_rotor_example().add_motor(motor)
+    t = np.arange(0, 0.2, 1e-3)
+    captured = {}
+    original = rotor.run_time_response
+
+    def spy(speed, F, t, **kwargs):
+        captured["speed"] = np.array(speed)
+        return original(speed, F, t, **kwargs)
+
+    rotor.run_time_response = spy
+    results = rotor.run_with_motor(
+        t=t,
+        unbalance_node=[2],
+        unbalance_magnitude=[1e-3],
+        unbalance_phase=[0.0],
+        drive_mode="DOL",
+        load_torque_entrance_time=0.1,
+        steady_state=False,
+    )
+
+    ratio = rotor.to_shaft_rotation(1.0, rotor.motor.n_c)
+    expected = results.motor_results.sample_at("speed", t) / ratio
+
+    assert ratio < 0
+    assert_allclose(captured["speed"], expected, rtol=1e-12)
+
+
+def test_run_with_motor_reflects_the_inertia_of_a_geared_rotor_to_the_motor_shaft():
+    # Reference: the motor simulated alone with the load inertia seen from its shaft,
+    # the sum of Ip * r**2 over the elements, with r the speed of each shaft divided
+    # by the speed of the motor shaft (kinetic energy is conserved through the mesh).
     motor = motor_example()
     motor.n = 8
     rotor = two_shaft_rotor_example().add_motor(motor)
@@ -4375,35 +4488,23 @@ def test_run_with_motor_on_the_driven_rotor_uses_the_speed_of_the_driving_rotor(
         steady_state=False,
     )
 
-    motor_results = results.motor_results
     ratio = rotor.to_shaft_rotation(1.0, rotor.motor.n_c)
-    speed = motor_results.sample_at("speed", t) / ratio
-    torque = motor_results.sample_at("electric_torque", t)
-    load_torque = motor_results.sample_at("load_torque", t)
 
-    F = rotor.unbalance_force_over_time([2], [1e-3], [0.0], speed, t).T
-    F[:, rotor.motor.dof_global_index[f"theta_{rotor.motor.n_c}"]] += torque
-    load_disks = [d for d in rotor.disk_elements if d.n < rotor.motor.n_c]
-    total_Ip = sum(d.Ip for d in load_disks)
-    for disk in load_disks:
-        F[:, rotor.global_dof_mapping[f"theta_{disk.n}"]] -= (
-            disk.Ip / total_Ip * load_torque
-        )
-    Ktq = np.zeros((rotor.ndof, rotor.ndof))
-    for sh in rotor.shaft_elements:
-        dofs = list(sh.dof_global_index.values())
-        Ktq[np.ix_(dofs, dofs)] += sh.Ktq()
-    expected = rotor.run_time_response(
-        speed,
-        F,
+    def reflected(inertia, node):
+        return inertia * (rotor.to_shaft_rotation(1.0, node) / ratio) ** 2
+
+    total_Ip = sum(reflected(sh.Im, sh.n_l) for sh in rotor.shaft_elements)
+    total_Ip += sum(reflected(disk.Ip, disk.n) for disk in rotor.disk_elements)
+    expected = rotor.motor.run_direct_on_line(
         t,
-        method="newmark",
-        Ktq=[Ktq, np.zeros_like(Ktq)],
-        torque=[torque, load_torque],
+        load_torque_entrance_time=0.1,
+        Ip_load=total_Ip - rotor.motor.Ip,
     )
 
-    assert ratio < 0
-    assert_allclose(results.yout, expected.yout, rtol=1e-6, atol=1e-12)
+    unreflected_Ip = sum(sh.Im for sh in rotor.shaft_elements)
+    unreflected_Ip += sum(disk.Ip for disk in rotor.disk_elements)
+    assert abs(total_Ip - unreflected_Ip) > 0.5 * unreflected_Ip
+    assert_allclose(results.motor_results.speed, expected.speed, rtol=1e-9, atol=1e-12)
 
 
 def _rotor_with_motor(structure):
