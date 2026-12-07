@@ -310,22 +310,6 @@ class ShaftElement(Element):
         self.dof_global_index = None
 
         self.kt = self.material.G_s * self.Je / self.L
-        # fmt: off
-        self._base_torque_stiffness = np.array([
-            [ 0,  0,  0,    1,    0,  0,  0,  0,  0,   -1,    0,  0],
-            [ 0,  0,  0,    0,    1,  0,  0,  0,  0,    0,   -1,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-            [ 1,  0,  0,    0, -L/2,  0, -1,  0,  0,    0,  L/2,  0],
-            [ 0,  1,  0,  L/2,    0,  0,  0, -1,  0, -L/2,    0,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-            [ 0,  0,  0,   -1,    0,  0,  0,  0,  0,    1,    0,  0],
-            [ 0,  0,  0,    0,   -1,  0,  0,  0,  0,    0,    1,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-            [-1,  0,  0,    0, -L/2,  0,  1,  0,  0,    0,  L/2,  0],
-            [ 0, -1,  0,  L/2,    0,  0,  0,  1,  0, -L/2,    0,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-        ]) / L
-        # fmt: on
 
     def __eq__(self, other):
         """Equality method for comparisons.
@@ -920,7 +904,25 @@ class ShaftElement(Element):
         Ktq : np.ndarray
             Stiffness matrix (12x12) due to the torque.
         """
-        return self._base_torque_stiffness * internal_torque
+        L = self.L
+        # fmt: off
+        Ktq = np.array([
+            [ 0,  0,  0,    1,    0,  0,  0,  0,  0,   -1,    0,  0],
+            [ 0,  0,  0,    0,    1,  0,  0,  0,  0,    0,   -1,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+            [ 1,  0,  0,    0, -L/2,  0, -1,  0,  0,    0,  L/2,  0],
+            [ 0,  1,  0,  L/2,    0,  0,  0, -1,  0, -L/2,    0,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+            [ 0,  0,  0,   -1,    0,  0,  0,  0,  0,    1,    0,  0],
+            [ 0,  0,  0,    0,   -1,  0,  0,  0,  0,    0,    1,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+            [-1,  0,  0,    0, -L/2,  0,  1,  0,  0,    0,  L/2,  0],
+            [ 0, -1,  0,  L/2,    0,  0,  0,  1,  0, -L/2,    0,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+        ]) * internal_torque / L
+        # fmt: on
+
+        return Ktq
 
     def Kst(self):
         """Dynamic stiffness matrix for an instance of a shaft element.

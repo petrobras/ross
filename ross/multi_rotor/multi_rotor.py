@@ -343,6 +343,9 @@ class MultiRotor(Rotor):
             self.add_coupling_damping = self.C_mesh
 
         self._gear_ratio = self._node_gear_ratio(self.driven_nodes[0])
+        self.Ip = (
+            self.rotors["driving"].Ip + self.rotors["driven"].Ip * self._gear_ratio**2
+        )
 
     def split_elements(self, elements, node_scale=1):
         """Split elements into driving and driven rotor elements.

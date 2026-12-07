@@ -5630,7 +5630,12 @@ class Rotor(object):
                     f"and was ignored for drive_mode='{drive_mode}'."
                 )
 
-        Ip_load = self.Ip - motor.Ip
+        motor_ratio = self.to_shaft_rotation(1.0, core_nodes[0])
+        relative_ratio = lambda node: self.to_shaft_rotation(1.0, node) / motor_ratio
+
+        # Ip is referred to the driving rotor; kinetic energy is conserved through
+        # the gear mesh, so the inertia seen from the motor shaft is Ip / r**2.
+        Ip_load = self.Ip / motor_ratio**2 - motor.Ip
 
         if load_torque_entrance_time is None:
             load_torque_entrance_time = t[len(t) // 2]
@@ -5700,7 +5705,7 @@ class Rotor(object):
         Tl = motor_results.sample_at("load_torque", t)
 
         speed = motor_results.sample_at("speed", t)
-        speed = speed / self.to_shaft_rotation(1.0, core_nodes[0])
+        speed = speed / motor_ratio
 
         F += self.unbalance_force_over_time(
             unbalance_node, unbalance_magnitude, unbalance_phase, speed, t
@@ -5735,15 +5740,22 @@ class Rotor(object):
             if direction * disk.n > direction * motor.n_c
             and not isinstance(disk, GearElement)
         ]
-        Ip_dload = sum(disk.Ip for disk in load_disks)
+        reflected_Ip = [
+            (disk.n, disk.Ip * relative_ratio(disk.n) ** 2) for disk in load_disks
+        ]
+        Ip_dload = sum(Ip for _, Ip in reflected_Ip)
 
+        # Power is conserved through the gear mesh, so the load torque on a disk
+        # is its share of Tl divided by its speed ratio to the motor shaft.
         if Ip_dload > 0:
-            for disk in load_disks:
-                share = disk.Ip / Ip_dload
-                F[:, disk.dof_global_index[f"theta_{disk.n}"]] -= share * Tl
+            for node, Ip in reflected_Ip:
+                share = Ip / Ip_dload
+                F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
+                    share * Tl / relative_ratio(node)
+                )
         else:
             node = (max if direction == 1 else min)(self.nodes)
-            F[:, self.global_dof_mapping[f"theta_{node}"]] -= Tl
+            F[:, self.global_dof_mapping[f"theta_{node}"]] -= Tl / relative_ratio(node)
 
         kwargs["elastic_torque"] = True
 
