@@ -3837,15 +3837,22 @@ class Rotor(object):
         if speed_is_array:
             accel = np.gradient(speed, t)
 
-            Ktq = kwargs.pop("Ktq", None)
-            torque = kwargs.pop("torque", None)
-            if Ktq is None or torque is None:
-                K_torque = lambda step: 0.0
+            if not kwargs.pop("elastic_torque", False):
+                K_torque = lambda **curr_state: 0.0
             else:
-                Ktq_e, Ktq_l = [reduce_matrix(matrix) for matrix in Ktq]
-                Te, Tl = [np.asarray(values) for values in torque]
 
-                K_torque = lambda step: Ktq_e * Te[step] - Ktq_l * Tl[step]
+                def K_torque(**curr_state):
+                    disp = reduce_model[2](curr_state.get("disp_resp"))
+
+                    Ktq = np.zeros((self.ndof, self.ndof))
+
+                    for elm in self.shaft_elements:
+                        dofs = list(elm.dof_global_index.values())
+                        Ktq[np.ix_(dofs, dofs)] += elm.torque_stiffness_by_displacement(
+                            disp
+                        )
+
+                    return reduce_matrix(Ktq)
 
             brgs_with_var_coeffs = tuple(
                 brg
@@ -3866,7 +3873,7 @@ class Rotor(object):
                     return (
                         M,
                         C1 + C2 * speed[step],
-                        K1 + K2 * accel[step] + K_torque(step),
+                        K1 + K2 * accel[step] + K_torque(**current_state),
                         forces(step, **current_state),
                     )
 
@@ -3877,7 +3884,7 @@ class Rotor(object):
                 rotor_system = lambda step, **current_state: (
                     M,
                     C1 + C2 * speed[step],
-                    K1 + K2 * accel[step] + K_torque(step),
+                    K1 + K2 * accel[step] + K_torque(**current_state),
                     forces(step, **current_state),
                 )
 
@@ -5261,10 +5268,9 @@ class Rotor(object):
             Other keyword arguments can also be passed to be used in numerical
             integration (e.g. model_reduction, add_to_RHS).
             See `Rotor.integrate_system` for more details.
-            With an array `speed`, the stiffness due to the torque is added with
-            ``Ktq=[Ktq_electric, Ktq_load]`` (matrices of shape ``(ndof, ndof)``)
-            and ``torque=[Te, Tl]`` (torques [N.m] at each instant of `t`), as
-            ``Ktq_electric * Te - Ktq_load * Tl``.
+            With an array `speed`, ``elastic_torque=True`` adds the stiffness due
+            to the torque in each shaft element, with the torque computed from the
+            twist of the element at the previous time step.
 
         Returns
         -------
@@ -5682,6 +5688,7 @@ class Rotor(object):
             F = F[j:, :]
 
         Te = motor_results.sample_at("electric_torque", t)
+        Tl = motor_results.sample_at("load_torque", t)
 
         speed = motor_results.sample_at("speed", t)
         speed = speed / self.to_shaft_rotation(1.0, core_nodes[0])
@@ -5692,61 +5699,44 @@ class Rotor(object):
 
         direction = 1 if motor.n == min(self.nodes) else -1
 
-        def span(elm):
-            return sorted((direction * elm.n_l, direction * elm.n_r))
-
         core_start = min(direction * n for n in core_nodes)
         core_end = max(direction * n for n in core_nodes)
-        in_core = lambda elm: core_start <= span(elm)[0] and span(elm)[1] <= core_end
-        L_core = sum(elm.L for elm in self.shaft_elements if in_core(elm))
 
-        if L_core == 0:
-            F[:, self.global_dof_mapping[f"theta_{direction * core_start}"]] += Te
+        span = lambda elm: sorted((direction * elm.n_l, direction * elm.n_r))
 
-        Tl = motor_results.sample_at("load_torque", t)
+        core_shafts = [
+            elm
+            for elm in self.shaft_elements
+            if core_start <= span(elm)[0] and span(elm)[1] <= core_end
+        ]
+        L_core = sum(elm.L for elm in core_shafts)
+
+        if L_core > 0:
+            for elm in sorted(core_shafts, key=lambda elm: span(elm)[0]):
+                share = elm.L / L_core
+                F[:, elm.dof_global_index[f"theta_{elm.n_l}"]] += 0.5 * share * Te
+                F[:, elm.dof_global_index[f"theta_{elm.n_r}"]] += 0.5 * share * Te
+        else:
+            node = direction * core_start
+            F[:, self.global_dof_mapping[f"theta_{node}"]] += Te
 
         load_disks = [
             disk
             for disk in self.disk_elements
             if direction * disk.n > direction * motor.n_c
+            and not isinstance(disk, GearElement)
         ]
-        if sum(disk.Ip for disk in load_disks) > 0:
-            load_weights = {
-                disk.n: disk.Ip / sum(d.Ip for d in load_disks) for disk in load_disks
-            }
+        Ip_dload = sum(disk.Ip for disk in load_disks)
+
+        if Ip_dload > 0:
+            for disk in load_disks:
+                share = disk.Ip / Ip_dload
+                F[:, disk.dof_global_index[f"theta_{disk.n}"]] -= share * Tl
         else:
-            load_weights = {(max if direction == 1 else min)(self.nodes): 1.0}
+            node = (max if direction == 1 else min)(self.nodes)
+            F[:, self.global_dof_mapping[f"theta_{node}"]] -= Tl
 
-        for node, weight in load_weights.items():
-            F[:, self.global_dof_mapping[f"theta_{node}"]] -= weight * Tl
-
-        Ktq_e = np.zeros((self.ndof, self.ndof))
-        Ktq_l = np.zeros((self.ndof, self.ndof))
-
-        generated = 0.0
-        for elm in sorted(self.shaft_elements, key=lambda elm: span(elm)[0]):
-            share = elm.L / L_core if in_core(elm) else 0.0
-            if in_core(elm):
-                alpha_e = generated + 0.5 * share
-            else:
-                alpha_e = float(span(elm)[0] >= core_end)
-            generated += share
-
-            weight_upstream = sum(
-                weight
-                for node, weight in load_weights.items()
-                if direction * node <= span(elm)[0]
-            )
-
-            F[:, elm.dof_global_index[f"theta_{elm.n_l}"]] += 0.5 * share * Te
-            F[:, elm.dof_global_index[f"theta_{elm.n_r}"]] += 0.5 * share * Te
-
-            dofs = list(elm.dof_global_index.values())
-            Ktq_e[np.ix_(dofs, dofs)] += elm.Ktq() * alpha_e
-            Ktq_l[np.ix_(dofs, dofs)] += elm.Ktq() * weight_upstream
-
-        kwargs["Ktq"] = [Ktq_e, Ktq_l]
-        kwargs["torque"] = [Te, Tl]
+        kwargs["elastic_torque"] = True
 
         if verbose:
             print("[2/3] Integrating rotor response... ", end="", flush=True)

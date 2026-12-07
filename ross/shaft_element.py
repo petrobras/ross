@@ -61,7 +61,8 @@ class ShaftElement(Element):
     axial_force : float, optional
         Axial force (N).
     torque : float, optional
-        Torque (N*m).
+        Internal torque (N*m), positive when its vector points to +z
+        (right-hand rule about the shaft axis).
     shear_effects : bool, optional
         Determine if shear effects are taken into account.
         Default is True.
@@ -306,6 +307,23 @@ class ShaftElement(Element):
 
         self.phi = phi
         self.dof_global_index = None
+
+        # fmt: off
+        self._base_torque_stiffness = np.array([
+            [ 0,  0,  0,    1,    0,  0,  0,  0,  0,   -1,    0,  0],
+            [ 0,  0,  0,    0,    1,  0,  0,  0,  0,    0,   -1,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+            [ 1,  0,  0,    0, -L/2,  0, -1,  0,  0,    0,  L/2,  0],
+            [ 0,  1,  0,  L/2,    0,  0,  0, -1,  0, -L/2,    0,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+            [ 0,  0,  0,   -1,    0,  0,  0,  0,  0,    1,    0,  0],
+            [ 0,  0,  0,    0,   -1,  0,  0,  0,  0,    0,    1,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+            [-1,  0,  0,    0, -L/2,  0,  1,  0,  0,    0,  L/2,  0],
+            [ 0, -1,  0,  L/2,    0,  0,  0,  1,  0, -L/2,    0,  0],
+            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
+        ]) / L
+        # fmt: on
 
     def __eq__(self, other):
         """Equality method for comparisons.
@@ -711,36 +729,6 @@ class ShaftElement(Element):
 
         return M
 
-    def Ktq(self):
-        """Stiffness matrix for an instance of a shaft element due to torque.
-
-        It needs to be multiplied by the torque when considered in time dependent analyses.
-
-        Returns
-        -------
-        Ktq : np.ndarray
-            Stiffness matrix for the shaft element.
-        """
-        L = self.L
-        # fmt: off
-        Ktq = np.array([
-            [ 0,  0,  0,    1,    0,  0,  0,  0,  0,   -1,    0,  0],
-            [ 0,  0,  0,    0,    1,  0,  0,  0,  0,    0,   -1,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-            [ 1,  0,  0,    0, -L/2,  0, -1,  0,  0,    0,  L/2,  0],
-            [ 0,  1,  0,  L/2,    0,  0,  0, -1,  0, -L/2,    0,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-            [ 0,  0,  0,   -1,    0,  0,  0,  0,  0,    1,    0,  0],
-            [ 0,  0,  0,    0,   -1,  0,  0,  0,  0,    0,    1,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-            [-1,  0,  0,    0, -L/2,  0,  1,  0,  0,    0,  L/2,  0],
-            [ 0, -1,  0,  L/2,    0,  0,  0,  1,  0, -L/2,    0,  0],
-            [ 0,  0,  0,    0,    0,  0,  0,  0,  0,    0,    0,  0],
-        ]) / L
-        # fmt: on
-
-        return Ktq
-
     def K(self):
         """Stiffness matrix for an instance of a shaft element.
 
@@ -874,7 +862,7 @@ class ShaftElement(Element):
         K += Kaf
 
         # torque
-        K += self.Ktq() * self.torque
+        K += self.torque_stiffness(self.torque)
 
         # axial motion
         Ae = (self.A_l + self.A_r) / 2
@@ -917,6 +905,48 @@ class ShaftElement(Element):
         K += Kts
 
         return K
+
+    def torque_stiffness(self, internal_torque):
+        """Return the stiffness matrix due to the internal torque of the element.
+
+        Parameters
+        ----------
+        internal_torque : float
+            Internal torque (N*m), positive when its vector points to +z
+            (right-hand rule about the shaft axis).
+
+        Returns
+        -------
+        Ktq : np.ndarray
+            Stiffness matrix (12x12) due to the torque.
+        """
+        return self._base_torque_stiffness * internal_torque
+
+    def torque_stiffness_by_displacement(self, disp_resp):
+        """Return the stiffness matrix due to the torque from the element twist.
+
+        The internal torque is the elastic torque of the element,
+        ``kt * (theta_r - theta_l)``, which is positive when its vector points
+        to +z (right-hand rule about the shaft axis).
+
+        Parameters
+        ----------
+        disp_resp : np.ndarray
+            Displacement vector of the whole rotor, indexed by the global DOFs.
+
+        Returns
+        -------
+        Ktq : np.ndarray
+            Stiffness matrix (12x12) due to the torque.
+        """
+        Je = 2 * (self.Ie_l + self.Ie_r) / 2
+        kt = self.material.G_s * Je / self.L
+
+        theta_l = disp_resp[self.dof_global_index[f"theta_{self.n_l}"]]
+        theta_r = disp_resp[self.dof_global_index[f"theta_{self.n_r}"]]
+        internal_torque = kt * (theta_r - theta_l)
+
+        return self._base_torque_stiffness * internal_torque
 
     def Kst(self):
         """Dynamic stiffness matrix for an instance of a shaft element.
