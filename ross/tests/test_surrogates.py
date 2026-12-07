@@ -5,6 +5,7 @@ import zipfile
 
 import numpy as np
 import pandas as pd
+import pint
 import pytest
 from numpy.testing import assert_allclose
 
@@ -68,6 +69,28 @@ def build_journal(metamodel="KGR", n_samples=30, **kwargs):
     )
 
 
+class FakeTiltingSurrogate(sg.TiltingPadSurrogate):
+    _bearing_class = FakeSolver
+
+
+@pytest.mark.parametrize(
+    "radius, expected", [(Q_(3, "mm"), 3e-3), (Q_(0.3, "cm"), 3e-3), (2e-3, 2e-3)]
+)
+def test_tilting_pad_probes_are_converted_to_meters(radius, expected):
+    surrogate = FakeTiltingSurrogate(probes=[(1, 50, radius)])
+    assert surrogate.input_parameters["probes"] == [(1, 50, pytest.approx(expected))]
+
+
+def test_tilting_pad_probes_with_a_wrong_unit_raise():
+    with pytest.raises(pint.DimensionalityError):
+        FakeTiltingSurrogate(probes=[(1, 50, Q_(3, "s"))])
+
+
+def test_tilting_pad_probes_with_a_wrong_format_raise():
+    with pytest.raises(ValueError):
+        FakeTiltingSurrogate(probes=[(1, 50)])
+
+
 @pytest.fixture(scope="module")
 def journal():
     return build_journal()
@@ -101,7 +124,7 @@ def test_predict_accepts_units(journal):
 
 
 def test_training_data_and_bearings(journal):
-    assert len(journal.cylidrical_bearing) == 30
+    assert len(journal.cylindrical_bearing) == 30
     frequency = np.asarray(journal.inputs_model["frequency"])
     assert frequency.min() >= SPEED[0] and frequency.max() <= SPEED[1]
     clearance = np.asarray(journal.inputs_model["radial_clearance"])

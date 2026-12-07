@@ -151,7 +151,7 @@ class CoefficientSurrogate:
 
     Attributes
     ----------
-    cylidrical_bearing : list
+    cylindrical_bearing : list
         Bearings computed to build the training samples.
     inputs_model : dict
         Inputs of the trained model, with the sampled values of ``frequency`` and
@@ -232,7 +232,7 @@ class CoefficientSurrogate:
         return list(inputs.get("coef_names", self._default_coef_names))
 
     def __init__(self):
-        self.cylidrical_bearing = []
+        self.cylindrical_bearing = []
 
     def _set_model(self, inputs=None, coefs=None):
         """Train one metamodel per coefficient.
@@ -396,7 +396,7 @@ class CoefficientSurrogate:
                             if sample[name] is not None
                         },
                     )
-                self.cylidrical_bearing.append(bearing)
+                self.cylindrical_bearing.append(bearing)
 
                 for coef in coef_names:
                     out_coefs[coef].append(getattr(bearing, coef))
@@ -424,7 +424,7 @@ class CoefficientSurrogate:
             elapsed = (time.time() - start_time) / 60.0
             print(f"Overall time of {type(self).__name__}: {elapsed:.2f} min")
 
-        return self.cylidrical_bearing
+        return self.cylindrical_bearing
 
     def save(self, file):
         """Save the trained metamodels in a .zip file.

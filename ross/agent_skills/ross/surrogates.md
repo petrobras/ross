@@ -2,7 +2,7 @@
 
 Source: `docs/user_guide/tutorial_surrogates.ipynb`
 
-A surrogate replaces a slow bearing solver (`PlainJournal`, `TiltingPad`, `ThrustPad`) by a metamodel of its stiffness and damping coefficients. The solver runs once per training sample; after that, `predict` returns a `BearingElement` in milliseconds. Use it when the same bearing is evaluated many times (sweeps, optimization, stochastic analysis).
+A surrogate replaces a slow bearing solver (`PlainJournal`, `TiltingPad`, `ThrustPad`) with a metamodel of its stiffness and damping coefficients. The solver runs once per training sample; after that, `predict` returns a `BearingElement` in milliseconds. Use it when the same bearing is evaluated many times (sweeps, optimization, stochastic analysis).
 
 The surrogates need no extra install: their dependencies (scikit-learn, json_tricks, tqdm) come with ROSS.
 
@@ -36,7 +36,7 @@ surrogate = sg.PlainJournalSurrogate(
 - `TiltingPadSurrogate` and `ThrustPadSurrogate` take the arguments of `TiltingPad` and `ThrustPad`. `ThrustPadSurrogate` predicts only `kzz` and `czz`.
 - `distribution="LHS"` (default) samples by Latin Hypercube; `"FullFactorial"` uses a regular grid. `corr` is the Kriging correlation (default `"squar_exp"`).
 - `save_sample="samples.csv"` writes each sample as it is computed. If the file exists, its samples are reused and only the missing ones are computed, so an interrupted training can resume.
-- `surrogate.cylidrical_bearing` holds the solver bearings of the training samples.
+- `surrogate.cylindrical_bearing` holds the solver bearings of the training samples.
 
 ## Predict
 
@@ -49,7 +49,7 @@ bearing = surrogate.predict(
 bearing.kxx  # a BearingElement at node n, usable in rs.Rotor
 ```
 
-`predict` extrapolates silently. Pass `verify_limits=True` to get a `UserWarning` when the speed or an input is outside the trained range, or call `surrogate.verify_limits_predict(frequency, args)` to get the values outside the range.
+`predict` extrapolates silently. Pass `verify_limits=True` to get a `UserWarning` when the speed or an input is outside the trained range, or call `surrogate.verify_limits_predict(frequency, args)` to get the speeds and the input values that fall outside the trained range.
 
 ## Use the bearing in a rotor
 
@@ -67,7 +67,7 @@ surrogate.save("journal_surrogate")  # writes journal_surrogate.zip
 surrogate = sg.PlainJournalSurrogate.load("journal_surrogate")
 ```
 
-The file holds only what `predict` needs (a few MB, not the training matrices). `load` unpickles with an allowlist of modules; load only files you trust.
+The file holds only what `predict` needs (a few MB, not the training matrices). `load` unpickles only classes from an allowlist of modules; load only files you trust.
 
 ## Gotchas
 

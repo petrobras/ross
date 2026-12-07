@@ -2,7 +2,7 @@
 
 from ross.bearings.fluid_film_bearing import FluidFilmBearing
 from ross.bearings.tilting_pad import TiltingPad
-from ross.units import check_units
+from ross.units import Q_, check_units
 from ross.surrogates.surrogate_core import CoefficientSurrogate
 
 
@@ -131,12 +131,11 @@ class TiltingPadSurrogate(CoefficientSurrogate):
         **bearing_arguments,
     ):
         super().__init__()
-        try:
+        if bearing_arguments.get("probes") is not None:
             bearing_arguments["probes"] = [
-                (i, j, k.to("m").m) for i, j, k in bearing_arguments["probes"]
+                (pad, theta, radius.to("m").m if isinstance(radius, Q_) else radius)
+                for pad, theta, radius in bearing_arguments["probes"]
             ]
-        except (AttributeError, TypeError, ValueError, KeyError):
-            pass
         bearing_arguments = self._complete_bearing_arguments(bearing_arguments)
 
         self.input_parameters = {

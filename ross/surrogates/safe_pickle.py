@@ -61,6 +61,35 @@ class RestrictedUnpickler(pickle.Unpickler):
     """Unpickler that rejects globals outside the allowlist."""
 
     def find_class(self, module, name):
+        """Return the class or function ``module.name`` if it is allowed.
+
+        A pickle can call any importable function while it is loaded, so a file
+        from an untrusted source could run arbitrary code (CWE-502). Every global
+        the pickle asks for goes through this method, which only resolves the
+        modules in ``_ALLOWED_MODULE_PREFIXES`` and the types in
+        ``_ALLOWED_BUILTINS``. Anything else, such as ``os.system`` or
+        ``builtins.eval``, raises ``pickle.UnpicklingError``. Add a module to the
+        allowlist only if its classes cannot run code when they are rebuilt.
+
+        Parameters
+        ----------
+        module : str
+            Module that defines the global. Module paths of the standalone
+            ``rossml`` package are mapped to their ROSS location.
+        name : str
+            Name of the class or function in the module.
+
+        Returns
+        -------
+        object
+            The class or function.
+
+        Raises
+        ------
+        pickle.UnpicklingError
+            If the global is not in the allowlist, or if it belongs to the SMT
+            package, whose Kriging models were saved by previous versions.
+        """
         module = _MODULE_ALIASES.get(module, module)
         if module == "smt" or module.startswith("smt."):
             raise pickle.UnpicklingError(
