@@ -78,7 +78,9 @@ check('the row the form would write: mm, no unit, the material by name',
 check('with no material, the default steel', S.shaftRow(250, { odl: 100, idl: 0 }).material === 'Default (Steel)');
 check('a typed 12,5 mm length is 12.5 in the row', S.shaftRow(S.typedLength('12,5'), { odl: 10, idl: 0 }).L === '12.5');
 
-check('the first shaft starts on z = 0 and grows +z', JSON.stringify(S.firstFace()) === JSON.stringify({ z: 0, sense: 1, diameter: 0 }));
+const firstOne = S.firstFace();
+check('the first shaft starts on z = 0 and grows +z, sketched from the front view', firstOne.z === 0 && firstOne.sense === 1
+    && firstOne.diameter === 0 && JSON.stringify(firstOne.look) === JSON.stringify([0, 0, -1]));
 check('the sketch spans three radii of the face, 150 mm with none', near(S.sketchExtent(100), 0.15) && near(S.sketchExtent(0), 0.15));
 check('a grid of about thirty round steps', [0.15, 0.03, 0.9].every(e => {
     const step = S.gridSpacing(e) * 1000;
@@ -88,6 +90,86 @@ check('a grid of about thirty round steps', [0.15, 0.03, 0.9].every(e => {
 }));
 const box = S.extrusionBounds({ z: 0.5, sense: -1 }, 200, { odl: 100, idl: 0 });
 check('the box of the extrusion, growing -z from z = 0.5', near(box.min[2], 0.3) && near(box.max[2], 0.5) && near(box.max[0], 0.05));
+
+// --- a tapered element ---------------------------------------------------------------------
+console.log('\nA tapered element');
+
+const sketched = { odl: 100, idl: 40 };
+const far0 = S.farOf(sketched);
+check('turned on, the far face starts as the sketched one', far0.od === 100 && far0.id === 40);
+check('which is not yet a taper', !S.isTapered(sketched, far0) && !S.isTapered(sketched, null));
+check('a different outside or bore is', S.isTapered(sketched, { od: 60, id: 40 }) && S.isTapered(sketched, { od: 100, id: 20 }));
+check('the far face needs an outside', S.taperProblem({ od: 0, id: 0 }) === 'extrudeFarNeedsOuter');
+check('wider than its bore', S.taperProblem({ od: 40, id: 40 }) === 'extrudeFarBore' && S.taperProblem({ od: 40, id: 50 }) === 'extrudeFarBore');
+check('a straight element and a good taper pass', S.taperProblem(null) === null && S.taperProblem({ od: 60, id: 0 }) === null);
+check('the handle: twice the distance from the axis, rounded', S.handleDiameter(0.03, 0.04, 0) === 100
+    && S.handleDiameter(0.0237, 0, 0) === 47);
+check('free with Shift', S.handleDiameter(0.0237, 0, 0, true) === 47.4);
+check('never down to the bore', S.handleDiameter(0.001, 0, 40) > 40);
+const tapered = S.slenderness(100, { odl: 50, idl: 0 }, { od: 100, id: 0 });
+check('L/D by the larger end, as ROSS refine_mesh takes it', near(tapered.ratio, 1, 1e-12));
+const growing = S.shaftRow(200, { odl: 100, idl: 40 }, 'Steel', { od: 60, id: 20 }, 1);
+check('growing +z from the face: the sketch is the left end, the far face the right',
+    JSON.stringify(growing) === JSON.stringify({ element_type: 'BASIC', L: '200', idl: '40', odl: '100', idr: '20', odr: '60', material: 'Steel' }));
+const backwards = S.shaftRow(200, { odl: 100, idl: 40 }, 'Steel', { od: 60, id: 20 }, -1);
+check('growing -z from a start face: the far face is the left end',
+    backwards.odl === '60' && backwards.idl === '20' && backwards.odr === '100' && backwards.idr === '40');
+check('a far face like the near one writes a straight row', !('odr' in S.shaftRow(200, sketched, 'Steel', S.farOf(sketched), 1)));
+const wide = S.extrusionBounds({ z: 0, sense: 1 }, 200, { odl: 50, idl: 0 }, 0, { od: 120, id: 0 });
+check('the box takes the wider end', Math.abs(wide.max[0] - 0.06) < 1e-12);
+
+// --- the faces of a shaft ----------------------------------------------------------------
+console.log('\nThe faces a sketch can be drawn on');
+
+// Two shafts of a line, 0..0.25 and 0.25..0.5, the second tapered 60 -> 40 mm
+// with a 20 mm bore, and a coupling 0.5..0.6 after it.
+const first = { kind: 'shaft', half: null, index: 0, z0: 0, z1: 0.25, entry: { n: 0 },
+    profile: { odl: 0.05, odr: 0.05, idl: 0, idr: 0 } };
+const second = { kind: 'shaft', half: null, index: 1, z0: 0.25, z1: 0.5, entry: { n: 1 },
+    profile: { odl: 0.06, odr: 0.04, idl: 0.02, idr: 0.02 } };
+const coupling = { kind: 'coupling', half: null, index: 0, z0: 0.5, z1: 0.6 };
+const disk = { kind: 'disk', half: null, index: 0, z0: 0.49, z1: 0.51 };
+const line = [first, second, coupling, disk];
+const startOfFirst = S.shaftFace(first, 'start', line);
+check('the start face of the first shaft: z = 0, growing -z, node 0, free',
+    startOfFirst.z === 0 && startOfFirst.sense === -1 && startOfFirst.node === 0 && startOfFirst.free && startOfFirst.side === 'start');
+check('seen from outside it, the side it grows into', JSON.stringify(startOfFirst.look) === JSON.stringify([0, 0, -1]));
+const endOfFirst = S.shaftFace(first, 'end', line);
+check('its end face: z = 0.25, growing +z, node 1 -- the next shaft goes on from it',
+    endOfFirst.z === 0.25 && endOfFirst.sense === 1 && endOfFirst.node === 1 && !endOfFirst.free);
+const startOfSecond = S.shaftFace(second, 'start', line);
+check('the start face of the second: the diameters of its left end, in mm',
+    near(startOfSecond.diameter, 60) && near(startOfSecond.inner, 20) && !startOfSecond.free && startOfSecond.index === 1);
+const endOfSecond = S.shaftFace(second, 'end', line);
+check('its end face: those of its right end', near(endOfSecond.diameter, 40) && endOfSecond.node === 2);
+check('a coupling going on from it is the line going on; a disk is not', !endOfSecond.free
+    && S.shaftFace(second, 'end', [first, second, disk]).free);
+check('the other half of a MultiRotor is another line', S.shaftFace(second, 'end', [first, second, { ...coupling, half: 'driven' }]).free);
+check('not the first shaft of a project', !endOfSecond.first && S.firstFace().first);
+check('a single rotor sketches on its own axis', JSON.stringify(endOfSecond.origin) === '[0,0,0]' && endOfSecond.half === null
+    && JSON.stringify(S.firstFace().origin) === '[0,0,0]');
+
+// The driven rotor of a MultiRotor, drawn above the driving one: its faces are
+// along its own axis, and say where that axis is.
+const above = { x: 0, y: 0.3, z: 0.1 };
+const drivenShaft = { ...first, half: 'driven', offset: above };
+const drivenEnd = S.shaftFace(drivenShaft, 'end', [drivenShaft]);
+check('a face of the driven rotor: its z along that rotor, its half, and where its axis is',
+    drivenEnd.z === 0.25 && drivenEnd.half === 'driven' && JSON.stringify(drivenEnd.origin) === '[0,0.3,0.1]');
+
+// --- the face at a node --------------------------------------------------------------------
+console.log('\nThe face at a node');
+
+const atJoint = S.faceAtNode(1, null, line);
+check('at a joint: the end face of the shaft that ends there', atJoint.index === 0 && atJoint.side === 'end' && atJoint.node === 1);
+const atFirst = S.faceAtNode(0, null, line);
+check('at the first node: the start face of the shaft that starts there', atFirst.index === 0 && atFirst.side === 'start' && atFirst.free);
+const atLast = S.faceAtNode(2, null, line);
+check('at the last node of the shafts: the end face of the last', atLast.index === 1 && atLast.side === 'end' && atLast.node === 2);
+check('none on a node no shaft touches', S.faceAtNode(7, null, line) === null);
+check('none on a node of the other rotor of a MultiRotor', S.faceAtNode(1, 'driven', line) === null);
+const drivenAtNode = S.faceAtNode(1, 'driven', [first, drivenShaft]);
+check('and the driven rotor\'s own, on it', drivenAtNode.half === 'driven' && drivenAtNode.side === 'end' && drivenAtNode.origin[1] === 0.3);
 
 // --- what is drawn ----------------------------------------------------------------------
 console.log('\nWhat is drawn');
@@ -137,6 +219,21 @@ check('growing -z, the other way from its face', near(body.geometry.boundingBox.
     && near(body.geometry.boundingBox.max.z + 0.5, 0.5, 1e-6));
 const back = new THREE.Vector3(0, 1, 0).applyQuaternion(extrusion.arrow.quaternion);
 check('and the arrow with it', near(back.z, -1, 1e-9));
+
+// A taper: the far face with its own section, and the bead on its rim.
+extrusion.set({ z: 0.1, sense: 1 }, 250, { odl: 100, idl: 40 }, { od: 60, id: 20 });
+body.geometry.computeBoundingBox();
+const farRing = [];
+const p2 = body.geometry.attributes.position.array;
+for (let i = 0; i < p2.length; i += 3) if (Math.abs(p2[i + 2] - 0.25) < 1e-6) farRing.push(Math.hypot(p2[i], p2[i + 1]));
+check('the far face: its outside and its bore', near(Math.max(...farRing), 0.03, 1e-6) && near(Math.min(...farRing), 0.01, 1e-6));
+check('the near face still the sketch', near(bodyBox.max.x, 0.05, 1e-3));
+extrusion.object.updateMatrixWorld(true);
+const bead = new THREE.Vector3();
+extrusion.handle.getWorldPosition(bead);
+check('the bead on the rim of the far face', extrusion.handle.visible && near(bead.z, 0.35, 1e-9) && near(bead.y, 0.03, 1e-9));
+extrusion.set({ z: 0.1, sense: 1 }, 250, { odl: 100, idl: 40 });
+check('no bead on a straight element', !extrusion.handle.visible);
 
 // Everything made is freed.
 const freed = new Set();
