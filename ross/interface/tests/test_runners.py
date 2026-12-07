@@ -154,6 +154,7 @@ PARAMS = {
         "unbalances": [{"node": 1, "mag": 5e-4, "phase": 0}],
     },
     "static": {},
+    "stability": {"speed": "100", "num_modes": "12"},
     "harmonic_balance": {
         "t_initial": "0",
         "t_final": "0.5",

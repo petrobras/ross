@@ -6,7 +6,7 @@ import { escapeHtml } from '../core/dom.js';
 import { ensureUIDs, openProjectHistory, state, syncMultiRotors } from '../core/state.js';
 import { saveState } from '../core/persistence.js';
 import { CATEGORIES } from '../core/project_file.js';
-import { emptyListNotice, restoreAnalysesFromMemory } from './analysis.js';
+import { emptyListNotice, restoreAnalysesFromMemory, setCardDefaults } from './analysis.js';
 import { generatePythonFile } from './export.js';
 import { buildRotorLive, closeForm } from './modeling.js';
 import { switchScreen } from './screens.js';
@@ -125,11 +125,14 @@ export function copyRotorInHub(index) {
     renderRotorHub();
 }
 
-// Opens the selected rotor in the Modeling or Analysis environment
+// Opens the selected rotor in the Modeling or Analysis environment.
+// cardDefaults: the values new analysis cards start with while this rotor is
+// open, {analysis: {field: value}}; none by default.
 
-export function openRotorWorkspace(index, targetScreen) {
+export function openRotorWorkspace(index, targetScreen, cardDefaults) {
     ensureUIDs();
     syncMultiRotors();
+    setCardDefaults(cardDefaults);
 
     state.activeRotorIndex = index;
     state.projectData = state.rotorLibrary[index]; 
@@ -151,7 +154,7 @@ export function openRotorWorkspace(index, targetScreen) {
     // Filters are the last rotor's: its materials and fields, not this one's.
     forgetFilters();
     document.getElementById('element-list').innerHTML = '';
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('#screen-modeling .tab-btn').forEach(b => b.classList.remove('active'));
     
     if (targetScreen === 'screen-modeling') {
         state.multiRotorEditTarget = 'driving';
