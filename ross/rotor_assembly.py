@@ -3847,9 +3847,16 @@ class Rotor(object):
                     Ktq = np.zeros((self.ndof, self.ndof))
 
                     for elm in self.shaft_elements:
-                        dofs = list(elm.dof_global_index.values())
-                        Ktq[np.ix_(dofs, dofs)] += elm.torque_stiffness_by_displacement(
-                            disp
+                        index = elm.dof_global_index
+                        twist = (
+                            disp[index[f"theta_{elm.n_r}"]]
+                            - disp[index[f"theta_{elm.n_l}"]]
+                        )
+                        # K1 already holds the prescribed torque of the element,
+                        # which the elastic torque replaces.
+                        dofs = list(index.values())
+                        Ktq[np.ix_(dofs, dofs)] += elm.torque_stiffness(
+                            elm.kt * twist - elm.torque
                         )
 
                     return reduce_matrix(Ktq)
@@ -5270,7 +5277,9 @@ class Rotor(object):
             See `Rotor.integrate_system` for more details.
             With an array `speed`, ``elastic_torque=True`` adds the stiffness due
             to the torque in each shaft element, with the torque computed from the
-            twist of the element at the previous time step.
+            twist of the element at the previous time step. This elastic torque
+            replaces the `torque` of the shaft elements, which is subtracted from
+            the stiffness matrix (also from a `K` passed as an argument).
 
         Returns
         -------
