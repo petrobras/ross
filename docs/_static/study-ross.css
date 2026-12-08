@@ -1,0 +1,582 @@
+/* ROSS Interactive Walkthrough widgets — scoped styles built strictly on
+   ross-tokens.css so they integrate cleanly inside Sphinx Book Theme
+   (theme-ross.css) in both light and dark modes with zero global overrides. */
+
+.pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-3);
+  border-radius: var(--radius-pill);
+  border: var(--border-w) solid var(--border-default);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+}
+
+.copy-btn {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-xs);
+  border: var(--border-w) solid var(--border-default);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+
+.copy-btn:hover {
+  color: var(--text-strong);
+  border-color: var(--border-strong);
+}
+
+/* Lightweight syntax tokens mapped to ROSS plot palette */
+.tok-kw { color: var(--plot-purple); font-weight: var(--fw-medium); }
+.tok-fn { color: var(--plot-blue); font-weight: var(--fw-medium); }
+.tok-str { color: var(--plot-green); }
+.tok-num { color: var(--plot-orange); }
+.tok-cm { color: var(--text-subtle); font-style: italic; }
+
+/* ---------- Step-by-step derivation cards ---------- */
+
+.derivation-step {
+  margin: var(--space-4) 0;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+  border: var(--border-w) solid var(--border-default);
+  background: var(--surface-card);
+}
+
+.derivation-step-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  font-weight: var(--fw-semibold);
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+}
+
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-tint);
+  color: var(--accent-active);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-bold);
+  flex-shrink: 0;
+}
+
+.derivation-step > p:last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- Interactive figure cards ---------- */
+
+/* Beat .bd-article figure { background: var(--white); padding: var(--space-3); }
+   in theme-ross.css so interactive token-styled SVG cards follow dark mode. */
+.bd-article figure.figure-card,
+.figure-card {
+  margin: var(--space-6) 0;
+  padding: 0;
+  border: var(--border-w) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+.figure-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-sunken);
+  border-bottom: var(--border-w) solid var(--border-default);
+}
+
+.figure-title {
+  margin: 0 !important;
+  font-size: var(--fs-sm) !important;
+  font-weight: var(--fw-semibold);
+  color: var(--text-strong);
+}
+
+.figure-body {
+  padding: var(--space-5);
+  background: var(--surface-card);
+}
+
+.bd-article figure.figure-card figcaption.figure-caption,
+.figure-caption {
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--border-w) solid var(--border-subtle);
+  background: var(--surface-sunken);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  font-size: var(--fs-xs);
+}
+
+.seg-group {
+  display: inline-flex;
+  border: var(--border-w) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-sunken);
+}
+
+.seg-btn {
+  padding: 5px var(--space-3);
+  border: none;
+  border-right: var(--border-w) solid var(--border-default);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+
+.seg-btn:last-child {
+  border-right: none;
+}
+
+.seg-btn:hover {
+  color: var(--text-strong);
+  background: var(--surface-hover);
+}
+
+.seg-btn.active {
+  background: var(--accent);
+  color: var(--text-inverse);
+}
+
+.slider-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.slider-control input[type="range"] {
+  accent-color: var(--accent);
+  width: 150px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.preset-btn {
+  padding: 4px var(--space-2);
+  border-radius: var(--radius-xs);
+  border: var(--border-w) solid var(--border-default);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+
+.preset-btn:hover {
+  color: var(--text-strong);
+  border-color: var(--accent);
+  background: var(--surface-tint);
+}
+
+.slider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.slider-card {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  border: var(--border-w) solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.slider-card-head {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.slider-card-head strong {
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-card input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.stat-box {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  border: var(--border-w) solid var(--border-subtle);
+}
+
+.stat-label {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-eyebrow);
+  text-transform: uppercase;
+  color: var(--text-subtle);
+}
+
+.stat-val {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 12x12 Matrix Grid Explorer ---------- */
+
+.matrix-layout {
+  display: grid;
+  grid-template-columns: auto minmax(200px, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@media (max-width: 820px) {
+  .matrix-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.matrix-grid {
+  display: grid;
+  grid-template-columns: 34px repeat(12, 26px);
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  user-select: none;
+  overflow-x: auto;
+}
+
+.mat-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  color: var(--text-subtle);
+  font-weight: var(--fw-semibold);
+}
+
+.mat-cell {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  border: var(--border-w) solid var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-subtle);
+  cursor: pointer;
+  transition: var(--transition-hover);
+  font-size: 0.60rem;
+}
+
+.mat-cell:hover,
+.mat-cell.selected {
+  border-color: var(--text-strong);
+  transform: scale(1.08);
+  z-index: 2;
+}
+
+.mat-cell.nz-xz {
+  background: var(--surface-tint);
+  border-color: var(--plot-blue);
+  color: var(--text-strong);
+  font-weight: var(--fw-semibold);
+}
+
+.mat-cell.nz-yz {
+  background: var(--info-100);
+  border-color: var(--plot-cyan);
+  color: var(--text-strong);
+  font-weight: var(--fw-semibold);
+}
+
+.mat-cell.nz-ax {
+  background: var(--success-100);
+  border-color: var(--plot-green);
+  color: var(--text-strong);
+  font-weight: var(--fw-semibold);
+}
+
+.mat-cell.nz-tor {
+  background: var(--warning-100);
+  border-color: var(--plot-orange);
+  color: var(--text-strong);
+  font-weight: var(--fw-semibold);
+}
+
+.mat-cell.nz-gyro {
+  background: var(--danger-100);
+  border-color: var(--plot-red);
+  color: var(--text-strong);
+  font-weight: var(--fw-semibold);
+}
+
+.matrix-inspector {
+  padding: var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  border: var(--border-w) solid var(--border-default);
+  font-size: var(--fs-xs);
+}
+
+.matrix-inspector h4 {
+  margin: 0 0 var(--space-2) !important;
+  font-size: var(--fs-sm) !important;
+}
+
+.legend-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+}
+
+/* ---------- Interactive Pyodide Python Runner ---------- */
+
+.py-runner {
+  margin: var(--space-5) 0;
+  border: var(--border-w) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+.py-runner-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-sunken);
+  border-bottom: var(--border-w) solid var(--border-default);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.py-runner-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--fw-semibold);
+  color: var(--text-strong);
+}
+
+.py-runner-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.py-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px var(--space-3);
+  border-radius: var(--radius-xs);
+  border: var(--border-w) solid var(--accent);
+  background: var(--accent);
+  color: var(--text-inverse);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+
+.py-run-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.py-run-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.py-editor-wrap {
+  position: relative;
+  background: var(--surface-code);
+  overflow: hidden;
+}
+
+.py-highlight,
+.py-editor {
+  margin: 0 !important;
+  padding: var(--space-4) !important;
+  font-family: var(--font-mono) !important;
+  font-size: var(--fs-code) !important;
+  line-height: var(--lh-code) !important;
+  letter-spacing: var(--ls-mono);
+  tab-size: 4;
+  white-space: pre;
+  word-wrap: normal;
+  overflow: auto;
+  box-sizing: border-box;
+}
+
+.py-highlight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: var(--text-code);
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.py-highlight code {
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  font-size: inherit !important;
+  font-family: inherit !important;
+  line-height: inherit !important;
+  letter-spacing: inherit;
+  color: inherit !important;
+}
+
+.py-editor {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 220px;
+  border: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text-strong);
+  resize: vertical;
+  outline: none;
+}
+
+.py-editor::selection {
+  background: var(--accent-soft);
+  color: transparent;
+}
+
+.py-editor:focus {
+  box-shadow: inset 0 0 0 2px var(--border-focus);
+}
+
+.py-output-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px var(--space-4);
+  background: var(--surface-sunken);
+  border-top: var(--border-w) solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-subtle);
+}
+
+.py-status-ok { color: var(--success-700); font-weight: var(--fw-semibold); }
+.py-status-err { color: var(--danger-700); font-weight: var(--fw-semibold); }
+.py-status-busy { color: var(--accent); font-weight: var(--fw-semibold); }
+
+.py-stdout {
+  margin: 0 !important;
+  padding: var(--space-3) var(--space-4) !important;
+  border: none !important;
+  border-top: var(--border-w) solid var(--border-subtle) !important;
+  background: var(--surface-page) !important;
+  color: var(--text-body);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  line-height: var(--lh-code);
+  white-space: pre-wrap;
+  overflow-x: auto;
+  display: none;
+}
+
+.py-stdout.visible { display: block; }
+.py-stdout.is-error {
+  background: var(--danger-100) !important;
+  color: var(--danger-700);
+}
+
+.py-plots {
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--border-w) solid var(--border-subtle);
+  background: var(--surface-page);
+  display: none;
+}
+
+.py-plots.visible { display: block; }
+
+.py-plot-item {
+  width: 100%;
+  min-height: 360px;
+}

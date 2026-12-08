@@ -211,6 +211,24 @@ UNSUPPORTED = dict(
             "O modelo de roçamento do ROSS foi desenvolvido para o rotor de 6 DoF; "
             "ele roda no modelo reduzido, mas o resultado nao e validado.",
         ),
+        # Runs, and every mode comes out with whirl "None" and a log decrement
+        # at round-off level (compressor_example, ross 3.0.0.dev0).
+        _I(
+            "stability",
+            "torsional",
+            NOT_VALIDATED,
+            "domain",
+            "Stability is read from the whirl direction and the logarithmic "
+            "decrement of the lateral modes of the 6 DoF rotor model, where the "
+            "bearings and seals act. The torsional model has no lateral degree of "
+            "freedom: its modes have no whirl direction and are not damped by the "
+            "bearings or seals.",
+            "A estabilidade e lida na direcao de precessao e no decremento "
+            "logaritmico dos modos laterais do rotor de 6 DoF, onde atuam os "
+            "mancais e selos. O modelo torcional nao tem grau de liberdade lateral: "
+            "seus modos nao tem direcao de precessao e nao sao amortecidos pelos "
+            "mancais nem pelos selos.",
+        ),
     ]
 )
 

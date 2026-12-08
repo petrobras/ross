@@ -27,23 +27,27 @@
 // typing a value the focus is in the panel, not on the view.
 import { escapeHtml } from '../core/dom.js';
 import { t } from '../core/i18n.js';
-import { state } from '../core/state.js';
+import { materialsOffered } from '../core/material_names.js';
+import { otherLine, state } from '../core/state.js';
 import {
-    MAX_CIRCLES, circleProblem, draggedLength, extrusionBounds, firstFace, gridSpacing, pointerDiameter,
-    sectionOf, shaftRow, shown, sketchExtent, slenderness, startingLength, typedLength,
+    MAX_CIRCLES, circleProblem, draggedLength, extrusionBounds, farOf, firstFace, gridSpacing, handleDiameter,
+    pointerDiameter, sectionOf, shaftRow, shown, sketchExtent, slenderness, startingLength, taperProblem, typedLength,
 } from '../core/sketch3d.js';
 import { alongAxis } from '../core/rotor3d_measure.js';
 import { buildCircle, buildExtrusion, buildSketchPlane } from '../components/sketch3d_parts.js';
 import { flyToNextRotor, showEmptyStage, toolKit, useTool } from './rotor3d.js';
-import { addShaftFromSketch, refreshRotorFigure } from './modeling.js';
+import { addShaftFromSketch, insertShaftFromSketch, refreshRotorFigure } from './modeling.js';
 
 const DEFAULT_MATERIAL = 'Default (Steel)';
 
-// Why a diameter was refused (core/sketch3d.js, `circleProblem`), in words.
+// Why a diameter was refused (core/sketch3d.js, `circleProblem` and
+// `taperProblem`), in words.
 const PROBLEMS = {
     sketchNeedsDiameter: () => t('sketchNeedsDiameter'),
     sketchTwoCircles: () => t('sketchTwoCircles'),
     sketchSameCircle: () => t('sketchSameCircle'),
+    extrudeFarNeedsOuter: () => t('extrudeFarNeedsOuter'),
+    extrudeFarBore: () => t('extrudeFarBore'),
 };
 
 let session = null;
@@ -74,6 +78,15 @@ export async function sketchFirstShaft() {
     openSketch(kit, face);
 }
 
+// The menu of a shaft in the 3D view (features/rotor3d.js): a sketch on its
+// start or end face (core/sketch3d.js, `shaftFace`), over the rotor as it is.
+export function sketchOnFace(face) {
+    if (session || !face) return;
+    const kit = toolKit();
+    if (!kit) return;
+    openSketch(kit, face);
+}
+
 function planeBounds(face, extent) {
     return { min: [-extent, -extent, face.z], max: [extent, extent, face.z] };
 }
@@ -92,11 +105,45 @@ function colours(kit) {
 
 // --- step 1, the sketch ---------------------------------------------------------
 
-function openSketch(kit, face) {
+// The view's kit, on the axis of the rotor the face is on. On a MultiRotor the
+// driven rotor is drawn beside the driving one, moved by its offset
+// (core/rotor3d_layout.js), and the faces are along its own axis
+// (core/sketch3d.js, `shaftFace`): what the sketch draws goes in a group placed
+// at that offset, the rays it reads come back into the rotor's coordinates,
+// and the points it shows or frames go out to the scene's. The camera's own
+// states (`here`, `place`, `fly`) are the scene's and stay as they are.
+// `leave` takes the group out of the scene.
+function onLine(kit, origin) {
+    const o = origin || [0, 0, 0];
+    const root = new kit.THREE.Group();
+    root.position.set(o[0], o[1], o[2]);
+    kit.scene.add(root);
+    const out = point => point.map((v, i) => v + o[i]);
+    return Object.assign({}, kit, {
+        scene: root,
+        ray: (event) => {
+            const ray = kit.ray(event);
+            return ray ? Object.assign({}, ray, { origin: ray.origin.map((v, i) => v - o[i]) }) : null;
+        },
+        project: (point) => kit.project(out(point)),
+        framed: (bounds, from) => kit.framed({ min: out(bounds.min), max: out(bounds.max) }, from),
+        leave: () => kit.scene.remove(root),
+    });
+}
+
+function openSketch(world, face) {
+    const kit = onLine(world, face.origin);
     const extent = sketchExtent(face.diameter);
     const palette = colours(kit);
     const plane = buildSketchPlane(kit.THREE, { z: face.z, extent, spacing: gridSpacing(extent), colours: palette });
     kit.scene.add(plane.object);
+    // The face's own circles, faint, to draw to.
+    const references = [face.diameter, face.inner].filter(d => d > 0).map(d => {
+        const circle = buildCircle(kit.THREE, face.z, palette.grid);
+        circle.setDiameter(d);
+        kit.scene.add(circle.object);
+        return circle;
+    });
     const panel = document.createElement('div');
     panel.className = 'sketch-panel';
     panel.setAttribute('role', 'dialog');
@@ -108,7 +155,10 @@ function openSketch(kit, face) {
     kit.container.appendChild(panel);
     panel.addEventListener('keydown', panelKey);
     session = {
-        kit, face, extent, palette, plane, panel, labels,
+        kit, face, extent, palette, plane, panel, labels, references,
+        // Where the camera was: it goes back there when the sketch is left
+        // without making anything, or once the element is made.
+        returnTo: kit.here(),
         phase: 'sketch',
         circles: [],
         drawn: [],
@@ -129,10 +179,11 @@ function openSketch(kit, face) {
         pointerdown: sketchDown,
         keydown: sketchKey,
         frame: placeLabels,
-        onRotor: () => closeSketch(),
+        // Torn down only: the rotor drawn is what the view now shows.
+        onRotor: () => closeSketch(true),
     });
     renderSketchPanel();
-    kit.fly(kit.framed(planeBounds(face, extent), 'front'));
+    kit.fly(kit.framed(planeBounds(face, extent), face.look || 'front'));
 }
 
 function renderSketchPanel() {
@@ -181,9 +232,11 @@ export function beginCircle() {
 
 // Before the pointer reaches the canvas: a third of the plane, or between the
 // two circles there are, so the new one is not drawn on top of another.
+// On a face, the first circle starts as the face's own diameter.
 function startingDiameter() {
-    const { circles, extent } = session;
+    const { circles, extent, face } = session;
     if (circles.length) return Math.max(1, Math.round(circles[0] / 2));
+    if (face.diameter > 0) return face.diameter;
     return Math.round((extent * 1000 * 2) / 3);
 }
 
@@ -390,6 +443,9 @@ export function finishSketch() {
     clearSketchDrawing();
     session.phase = 'extrude';
     session.section = section;
+    // The far face of a taper, `{ od, id }` in mm; null while the element is
+    // straight (core/sketch3d.js, `farOf`).
+    session.far = null;
     session.length = startingLength(section);
     session.extrusion = buildExtrusion(kit.THREE, session.palette);
     session.extrusion.set(session.face, session.length, section);
@@ -401,7 +457,8 @@ export function finishSketch() {
         pointerup: extrudeUp,
         keydown: extrudeKey,
         frame: placeLabels,
-        onRotor: () => closeSketch(),
+        // Torn down only: the rotor drawn is what the view now shows.
+        onRotor: () => closeSketch(true),
     });
     renderExtrudePanel();
     // The button pressed to get here is gone with the old panel: the focus
@@ -415,10 +472,14 @@ export function finishSketch() {
     flyToExtrusion();
 }
 
-// `from`: the direction to look from; the isometric view unless given.
-function flyToExtrusion(from = 'iso') {
+// `from`: the direction to look from. Unless given: the isometric view for the
+// first shaft, and over a rotor the isometric view from the side the element
+// grows into, so the rest of the rotor is behind it rather than in front.
+function flyToExtrusion(from = null) {
     const { kit, face, section } = session;
-    const bounds = extrusionBounds(face, Math.max(session.length, section.odl) * 1.6, section);
+    if (from === null) from = face.first ? 'iso' : [-1, 1, face.sense];
+    // Over a rotor, room round the face for what is drawn on it.
+    const bounds = extrusionBounds(face, Math.max(session.length, section.odl) * 1.6, section, face.first ? 0 : 4, session.far);
     kit.fly(kit.framed(bounds, from));
 }
 
@@ -426,6 +487,11 @@ function clearSketchDrawing() {
     const { kit } = session;
     kit.scene.remove(session.plane.object);
     session.plane.dispose();
+    session.references.forEach(circle => {
+        kit.scene.remove(circle.object);
+        circle.dispose();
+    });
+    session.references = [];
     session.drawn.forEach(object => {
         kit.scene.remove(object.object);
         object.dispose();
@@ -435,8 +501,13 @@ function clearSketchDrawing() {
 }
 
 function materialOptions() {
+    // The materials of the rotor the face is on -- on a MultiRotor, one of its
+    // two, whose lists the MultiRotor's own (empty) is not -- and those of the
+    // other half (core/material_names.js).
     const project = state.projectData || {};
-    const names = (project.materials || []).map(m => String(m.name || '')).filter(Boolean);
+    const half = session.face.half;
+    const line = project.isMultiRotor && half ? project[`${half}_rotor`] || {} : project;
+    const names = materialsOffered(line, otherLine(line)).map(m => String(m.name || '')).filter(Boolean);
     return [`<option value="${DEFAULT_MATERIAL}">${escapeHtml(t('defaultSteel'))}</option>`]
         .concat(names.map(name => `<option value="${escapeHtml(name)}"${name === session.material ? ' selected' : ''}>${escapeHtml(name)}</option>`))
         .join('');
@@ -448,14 +519,20 @@ function renderExtrudePanel() {
     panel.innerHTML = `<div class="sketch-title">${escapeHtml(t('extrudeTitle'))}</div>`
         + `<p class="sketch-hint">${escapeHtml(t('extrudeHint'))}</p>`
         + `<p class="sketch-section">${escapeHtml(t('sketchOuter'))} Ø ${escapeHtml(shown(section.odl))} mm${bore}</p>`
+        + (session.face.first || session.face.free ? ''
+            : `<p class="sketch-hint is-warning">${escapeHtml(t('extrudeShifts'))}</p>`)
         + `<label class="sketch-field">${escapeHtml(t('extrudeLength'))} <input type="text" inputmode="decimal" `
         + `class="extrude-length" value="${escapeHtml(shown(session.length))}"> mm</label>`
         + `<p class="sketch-ratio" aria-live="polite"></p>`
+        + `<label class="sketch-field sketch-check"><input type="checkbox" class="extrude-taper" data-action="extrude-taper"`
+        + `${session.far ? ' checked' : ''}> ${escapeHtml(t('extrudeTaper'))}</label>`
+        + (session.far ? farFields() : '')
         + `<label class="sketch-field">${escapeHtml(t('extrudeMaterial'))} `
         + `<select class="extrude-material" data-action="extrude-material">${materialOptions()}</select></label>`
         + `<div class="sketch-actions">`
         + `<button type="button" class="btn-secondary" data-action="sketch-cancel">${escapeHtml(t('cancel'))}</button>`
         + `<button type="button" class="btn-primary" data-action="extrude-confirm">${escapeHtml(t('extrudeCreate'))}</button></div>`;
+    wireFarFields();
     const input = panel.querySelector('.extrude-length');
     input.addEventListener('input', () => {
         const value = typedLength(input.value);
@@ -470,10 +547,66 @@ function renderExtrudePanel() {
     showRatio();
 }
 
+// The far face of a taper: its outside and its bore, as they are typed; the
+// handle on its rim moves the outside.
+function farFields() {
+    const { far } = session;
+    return `<p class="sketch-hint">${escapeHtml(t('extrudeTaperHint'))}</p>`
+        + `<label class="sketch-field">${escapeHtml(t('extrudeFarOuter'))} <input type="text" inputmode="decimal" `
+        + `class="extrude-far-od" value="${escapeHtml(shown(far.od))}"> mm</label>`
+        + `<label class="sketch-field">${escapeHtml(t('extrudeFarInner'))} <input type="text" inputmode="decimal" `
+        + `class="extrude-far-id" value="${escapeHtml(shown(far.id))}"> mm</label>`
+        + `<p class="sketch-error extrude-far-error" role="alert" hidden></p>`;
+}
+
+function wireFarFields() {
+    const { panel } = session;
+    [['.extrude-far-od', 'od'], ['.extrude-far-id', 'id']].forEach(([selector, key]) => {
+        const input = panel.querySelector(selector);
+        if (!input) return;
+        input.addEventListener('input', () => {
+            const text = String(input.value).trim().replace(',', '.');
+            const value = key === 'id' && text !== '' && Number(text) === 0 ? 0 : typedLength(input.value);
+            if (value === null) return;
+            setFar({ ...session.far, [key]: value }, false);
+        });
+        input.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                confirmExtrusion();
+            }
+        });
+    });
+}
+
+// "Tapered": the far face gets its own section, starting as the near one.
+export function toggleTaper(on) {
+    if (!session || session.phase !== 'extrude') return;
+    session.far = on ? farOf(session.section) : null;
+    session.extrusion.set(session.face, session.length, session.section, session.far);
+    renderExtrudePanel();
+    session.kit.requestFrame();
+}
+
+// The far face, from the handle (`fromHandle`: its box is rewritten to match)
+// or from the boxes.
+function setFar(far, fromHandle) {
+    session.far = far;
+    session.extrusion.set(session.face, session.length, session.section, far);
+    if (fromHandle) {
+        const input = session.panel.querySelector('.extrude-far-od');
+        if (input) input.value = shown(far.od);
+    }
+    const line = session.panel.querySelector('.extrude-far-error');
+    if (line) line.hidden = true;
+    showRatio();
+    session.kit.requestFrame();
+}
+
 function showRatio() {
     const line = session.panel.querySelector('.sketch-ratio');
     if (!line) return;
-    const ratio = slenderness(session.length, session.section);
+    const ratio = slenderness(session.length, session.section, session.far);
     if (!ratio) {
         line.textContent = '';
         return;
@@ -488,7 +621,7 @@ function showRatio() {
 // from the box.
 function setLength(value, fromArrow) {
     session.length = value;
-    session.extrusion.set(session.face, value, session.section);
+    session.extrusion.set(session.face, value, session.section, session.far);
     if (fromArrow) {
         const input = session.panel.querySelector('.extrude-length');
         if (input) input.value = shown(value);
@@ -497,30 +630,55 @@ function setLength(value, fromArrow) {
     session.kit.requestFrame();
 }
 
-function arrowUnder(event) {
+// What of the extrusion is under the pointer: 'handle' (the taper's bead),
+// 'arrow', or null. The bead first: it sits on the rim, where the arrow's head
+// can be behind it.
+function grabbedUnder(event) {
     const ray = session.kit.ray(event);
-    if (!ray) return false;
-    return ray.raycaster.intersectObject(session.extrusion.arrow, true).length > 0;
+    if (!ray) return null;
+    const { handle, arrow } = session.extrusion;
+    if (handle.visible && ray.raycaster.intersectObject(handle, false).length > 0) return 'handle';
+    if (ray.raycaster.intersectObject(arrow, true).length > 0) return 'arrow';
+    return null;
+}
+
+// The point of the far face's plane under the pointer, or null.
+function onFarFace(event) {
+    const ray = session.kit.ray(event);
+    if (!ray) return null;
+    const z = session.face.z + session.face.sense * (session.length / 1000);
+    const [ox, oy, oz] = ray.origin;
+    const [dx, dy, dz] = ray.direction;
+    if (Math.abs(dz) < 1e-9) return null;
+    const along = (z - oz) / dz;
+    return along < 0 ? null : [ox + dx * along, oy + dy * along];
 }
 
 function extrudeMove(event) {
     const { kit } = session;
-    if (session.dragging) {
+    if (session.dragging === 'arrow') {
         const ray = kit.ray(event);
         const z = ray ? alongAxis(ray.origin, ray.direction, { x: 0, tape: 0 }) : null;
         if (z !== null) setLength(draggedLength(z, session.face.z, session.face.sense, event.shiftKey), true);
         return true;
     }
-    const over = arrowUnder(event);
-    session.extrusion.setHover(over);
-    kit.canvas.classList.toggle('is-grab', over);
+    if (session.dragging === 'handle') {
+        const point = onFarFace(event);
+        if (point) setFar({ ...session.far, od: handleDiameter(point[0], point[1], session.far.id, event.shiftKey) }, true);
+        return true;
+    }
+    const over = grabbedUnder(event);
+    session.extrusion.setHover(over === 'arrow');
+    session.extrusion.setHandleHover(over === 'handle');
+    kit.canvas.classList.toggle('is-grab', !!over);
     kit.requestFrame();
     return false;
 }
 
 function extrudeDown(event) {
-    if (event.button !== 0 || !arrowUnder(event)) return false;
-    session.dragging = true;
+    const grabbed = event.button === 0 ? grabbedUnder(event) : null;
+    if (!grabbed) return false;
+    session.dragging = grabbed;
     // The press is kept from the camera, and with it the focus a click gives:
     // given here, so Enter and Esc reach the extrusion after the drag.
     session.kit.canvas.focus();
@@ -545,7 +703,7 @@ function keepInView() {
     const { kit, face, section, length } = session;
     const box = kit.canvas.getBoundingClientRect();
     const far = face.z + face.sense * (length / 1000);
-    const r = section.odl / 2000;
+    const r = Math.max(section.odl, session.far ? session.far.od : 0) / 2000;
     const outside = [[0, r, far], [0, -r, far], [r, 0, far], [-r, 0, far]].some(point => {
         const [x, y, depth] = kit.project(point);
         return depth > 1 || x < 0 || y < 0 || x > box.width || y > box.height;
@@ -581,20 +739,36 @@ export function confirmExtrusion() {
         input.focus();
         return;
     }
-    const row = shaftRow(typed, session.section, session.material);
+    const problem = taperProblem(session.far);
+    if (problem) {
+        const line = session.panel.querySelector('.extrude-far-error');
+        if (line) {
+            line.textContent = PROBLEMS[problem]();
+            line.hidden = false;
+        }
+        return;
+    }
+    const row = shaftRow(typed, session.section, session.material, session.far, session.face.sense);
+    const { face, kit, returnTo } = session;
     closeSketch(true);
     flyToNextRotor();
-    addShaftFromSketch(row);
+    if (face.first) {
+        addShaftFromSketch(row);
+        return;
+    }
+    kit.fly(returnTo);
+    insertShaftFromSketch(face.index, face.side, row, face.half);
 }
 
 // --- leaving ------------------------------------------------------------------------
 
 // Takes down everything the tool put up. `made`: a row was added, and the
-// rotor about to be built replaces the empty view; otherwise the view goes
-// back to what it was (the message and the button of an empty project).
+// rotor about to be built replaces what is drawn; otherwise the view goes back
+// to what it was -- the message and the button of an empty project, or the
+// camera where it was over the rotor.
 export function closeSketch(made = false) {
     if (!session) return;
-    const { kit } = session;
+    const { kit, face, returnTo } = session;
     closeDimensionBox(false, true);
     if (session.drawing) {
         kit.scene.remove(session.drawing.object.object);
@@ -608,10 +782,13 @@ export function closeSketch(made = false) {
     }
     session.panel.remove();
     session.labels.remove();
+    kit.leave();
     kit.canvas.classList.remove('is-grab', 'is-grabbing');
     session = null;
     useTool(null);
-    if (!made) refreshRotorFigure();
+    if (made) return;
+    if (face.first) refreshRotorFigure();
+    else kit.fly(returnTo);
 }
 
 export const SKETCH_ACTIONS = {
@@ -623,5 +800,6 @@ export const SKETCH_ACTIONS = {
     'sketch-finish': () => finishSketch(),
     'sketch-cancel': () => closeSketch(),
     'extrude-material': element => chooseMaterial(element.value),
+    'extrude-taper': element => toggleTaper(!!element.checked),
     'extrude-confirm': () => confirmExtrusion(),
 };

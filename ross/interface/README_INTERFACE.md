@@ -17,7 +17,7 @@ This is a web-based graphical interface for the **ROSS** library, designed to si
 - **Python Script Generation:** Automatically export your model and analysis settings into a ready-to-run Python script using native ROSS syntax.
 - **Data Portability:** Save and load your rotor models and analysis configurations using JSON files.
 - **3D View of the Rotor:** The 2D/3D buttons above the figure switch between ROSS's 2D figure and an interactive 3D view of the same build (drag to turn, scroll to zoom, hover a part to see what it is). Its views button flies the camera to the opening, isometric, front, side or top view. Disks and gears described by their dimensions are drawn with them; the others as the steel disk with their mass and polar inertia.
-- **Sketching a Shaft in 3D:** With no shaft yet, "Sketch the first shaft" in the empty 3D view opens a sketch on the plane of the first section: one circle for a solid shaft, two for a hollow one, sized with the pointer and typed exactly. Leaving the sketch extrudes the element: drag its arrow or type its length, with its L/D shown against API RP 684, and choose its material. "Create the element" adds it to the shaft list like the form does. With no shaft, the empty 2D figure offers the form instead.
+- **Sketching a Shaft in 3D:** With no shaft yet, "Sketch the first shaft" in the empty 3D view opens a sketch on the plane of the first section: one circle for a solid shaft, two for a hollow one, sized with the pointer and typed exactly. Leaving the sketch extrudes the element: drag its arrow or type its length, with its L/D shown against API RP 684, and choose its material. "Create the element" adds it to the shaft list like the form does. On a rotor, the menu of a shaft offers a sketch on its start or end face, and the menu of a part on a node one at that node: the new element goes before or after that shaft, what sits on the face stays on it, and everything past it moves along. The extrusion can be tapered, with the far face's diameters typed or pulled by the bead on its rim, and works on either rotor of a MultiRotor. With no shaft, the empty 2D figure offers the form instead.
 - **Light and Dark Themes:** The button in every top bar switches the theme; with no choice made, the interface follows the system. The figures follow it too.
 
 ## 🛠️ Technologies
@@ -137,7 +137,7 @@ dist/ross-interface/ross-interface --selftest
 
 On Windows, `dist\ross-interface\ross-interface.exe --selftest`.
 
-It builds a rotor and runs all twelve analyses from inside the bundle. That
+It builds a rotor and runs every analysis of the catalogue from inside the bundle. That
 matters because PyInstaller follows what the code *imports* and not what the
 code *opens*, and this interface reads two files that live inside installed
 packages: plotly's `plotly.min.js` and ROSS's `new_units.txt`. **A build that

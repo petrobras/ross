@@ -263,6 +263,17 @@ const UI_TEXT = {
         extrudeTooLong: "API RP 684 takes an element up to L/D 1.0: discretize it once it is made.",
         extrudeOverPreferred: "API RP 684 prefers L/D 0.5.",
         extrudeCreate: "Create the element",
+        extrudeTaper: "Tapered",
+        extrudeTaperHint: "The far face's own section. Drag the bead on its rim to change its outside (Shift: without rounding), or type it.",
+        extrudeFarOuter: "Far outside",
+        extrudeFarInner: "Far bore",
+        extrudeFarNeedsOuter: "The far face needs an outside diameter.",
+        extrudeFarBore: "The far face's bore has to be narrower than its outside.",
+        extrudeShifts: "Something goes on from this face: what is past it moves along by the new length, and its nodes are renumbered.",
+        ctxSketchStart: "Sketch on the start face (node %1)",
+        ctxSketchEnd: "Sketch on the end face (node %1)",
+        ctxSketchAtNode: "Sketch a shaft at node %1",
+        insertFailed: "The element could not be added: the server did not answer.",
         rotor3dDimensions: "Show the node numbers and the dimensions: the total length, and from end to bearing to bearing",
         rotor3dMeasure: "Measure a distance along the rotor: drag the two ends; they stop at the nodes, and move freely with Shift held. Esc puts the tape away",
         measureNodes: "nodes %1 → %2",
@@ -641,6 +652,17 @@ const UI_TEXT = {
         extrudeTooLong: "A API RP 684 aceita um elemento até L/D 1,0: discretize-o depois de criado.",
         extrudeOverPreferred: "A API RP 684 prefere L/D 0,5.",
         extrudeCreate: "Criar o elemento",
+        extrudeTaper: "Cônico",
+        extrudeTaperHint: "A seção da face final. Arraste a alça na borda dela para mudar o diâmetro externo (Shift: sem arredondar), ou digite-o.",
+        extrudeFarOuter: "Externo final",
+        extrudeFarInner: "Furo final",
+        extrudeFarNeedsOuter: "A face final precisa de um diâmetro externo.",
+        extrudeFarBore: "O furo da face final tem de ser menor que o diâmetro externo dela.",
+        extrudeShifts: "Algo continua a partir desta face: o que vem depois dela anda o comprimento novo, e os nós são renumerados.",
+        ctxSketchStart: "Esboçar na face inicial (nó %1)",
+        ctxSketchEnd: "Esboçar na face final (nó %1)",
+        ctxSketchAtNode: "Esboçar um eixo no nó %1",
+        insertFailed: "Não foi possível acrescentar o elemento: o servidor não respondeu.",
         rotor3dDimensions: "Mostrar os números dos nós e as cotas: o comprimento total, e de ponta a mancal e entre mancais",
         rotor3dMeasure: "Medir uma distância ao longo do rotor: arraste as duas pontas; elas param nos nós, e andam livres com Shift pressionado. Esc guarda a fita",
         measureNodes: "nós %1 → %2",
@@ -768,6 +790,32 @@ const UI_TEXT = {
 export function t(key) {
     const dictionary = UI_TEXT[SCHEMA_LANGUAGE] || UI_TEXT.en;
     return dictionary[key] || UI_TEXT.en[key] || key;
+}
+
+// Texts an extension brings, as `{ en: {...}, pt: {...} }`. A key that already
+// exists is refused rather than overwritten: an extension renaming a button of
+// the interface would otherwise be settled by load order.
+export function addTexts(texts) {
+    Object.keys(texts).forEach(language => {
+        const dictionary = UI_TEXT[language] || (UI_TEXT[language] = {});
+        Object.keys(texts[language]).forEach(key => {
+            if (key in dictionary) throw new Error('text "' + key + '" is defined twice');
+            dictionary[key] = texts[language][key];
+        });
+    });
+}
+
+// Who redraws texts the JS wrote, after the language changes. The
+// interface's own screens are redrawn by `changeLanguage` in
+// features/modeling.js; an extension's screens subscribe here.
+const LANGUAGE_LISTENERS = [];
+
+export function onLanguageChanged(listener) {
+    LANGUAGE_LISTENERS.push(listener);
+}
+
+export function announceLanguageChanged() {
+    LANGUAGE_LISTENERS.forEach(listener => listener(SCHEMA_LANGUAGE));
 }
 
 // Apply the current language to the marked-up HTML.

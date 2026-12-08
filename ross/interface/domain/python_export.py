@@ -589,6 +589,42 @@ def _whirl_args(params, flag_key=None, fixed=None):
     return extras
 
 
+# The rotor without its seals, as the stability card computes it
+# (services/analysis/stability.py, `_bare`), written into the script.
+STABILITY_WITHOUT_SEALS = """def without_seals_%(n)d(rotor):
+    if isinstance(rotor, rs.MultiRotor):
+        return rs.MultiRotor(
+            without_seals_%(n)d(rotor.rotors['driving']),
+            without_seals_%(n)d(rotor.rotors['driven']),
+            coupled_nodes=rotor.coupled_nodes,
+            gear_mesh_stiffness=rotor.gear_mesh_stiffness,
+            update_mesh_stiffness=rotor.update_mesh_stiffness,
+            square_varying_stiffness=rotor.square_varying_stiffness,
+            backlash=rotor.backlash,
+            mesh_damping_ratio=rotor.mesh_damping_ratio,
+            orientation_angle=rotor.orientation_angle,
+            position=rotor.position,
+            min_w=rotor.min_w,
+            max_w=rotor.max_w,
+            rated_w=rotor.rated_w,
+            tag=rotor.tag,
+        )
+    return rs.Rotor(
+        rotor.shaft_elements,
+        rotor.disk_elements,
+        [b for b in rotor.bearing_elements if not isinstance(b, rs.SealElement)],
+        point_mass_elements=rotor.point_mass_elements,
+        motor_element=rotor.motor_element,
+        min_w=rotor.min_w,
+        max_w=rotor.max_w,
+        rated_w=rotor.rated_w,
+        tag=rotor.tag,
+    )
+
+
+"""
+
+
 def _analysis_block(position, analysis):
     kind = analysis.get("type")
     p = analysis.get("params") or {}
@@ -969,6 +1005,32 @@ def _analysis_block(position, analysis):
             method,
             ", ".join(plot_args),
         )
+
+    elif kind == "stability":
+        # The rotor without seals is rebuilt from the same elements and given
+        # the conversion `rotor` received; a MultiRotor, half by half and
+        # coupled again (services/analysis/stability.py).
+        py += STABILITY_WITHOUT_SEALS % {"n": position}
+        py += (
+            "rotor_no_seals_%d = {4: rs.utils.convert_6dof_to_4dof, "
+            "1: rs.utils.convert_6dof_to_torsional}.get(rotor.number_dof, "
+            "lambda r: r)(without_seals_%d(rotor))\n"
+        ) % (position, position)
+        py += (
+            "for title, model in [('Rotor + Bearings', rotor_no_seals_%d), "
+            "('Rotor + Bearings + Seals', rotor)]:\n"
+        ) % position
+        py += "    modal = model.run_modal(speed=%s, num_modes=%s)\n" % (
+            _py_val(p, "speed", "rad/s"),
+            _js_str(_or(p.get("num_modes"), 12)),
+        )
+        py += "    print(title)\n"
+        py += "    print('Mode  Whirl  Frequency [Hz]  Logarithmic decrement')\n"
+        py += (
+            "    for i, (whirl, wd, log_dec) in enumerate(zip(modal.whirl_direction(), "
+            "Q_(modal.wd, 'rad/s').to('Hz').m, modal.log_dec)):\n"
+        )
+        py += "        print(i + 1, whirl, '%.4f' % wd, '%.4f' % log_dec)\n"
 
     return py
 

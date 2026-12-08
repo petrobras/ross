@@ -6,7 +6,6 @@ import { categoryName, getEffectiveNodes, getTabNodes, markEditedRow, renderList
 import { placeFormWindow } from '../components/floating_form.js';
 import { setThreeDShown, threeDShown } from '../core/visibility.js';
 import { shownIndexes } from '../core/list_filter.js';
-import { reapplyHelp } from '../components/help.js';
 import { openCustomAlert, openCustomConfirm } from '../components/modals.js';
 import { apiFetch, apiFetchLatest, wasCancelled, projectForServer } from '../core/api.js';
 import { busySpinner, escapeHtml } from '../core/dom.js';
@@ -16,14 +15,14 @@ import { applySnapshot, canRedo, canUndo, redo, undo } from '../core/history.js'
 import { afterInsertion, afterRemoval } from '../core/editing.js';
 import { elementsUsing, materialsOffered, renameMaterial, rossMaterialName } from '../core/material_names.js';
 import { themedLayout } from '../core/theme.js';
-import { applyLanguage, rememberLanguage, t } from '../core/i18n.js';
+import { announceLanguageChanged, applyLanguage, rememberLanguage, t } from '../core/i18n.js';
 import { formSubtypes, loadElementSchema, schemaReady } from '../core/schema.js';
 import { projectFromFile } from '../core/project_file.js';
 import { newProbeId } from '../core/probes.js';
 import { VERTICAL_SCALES, withVerticalScale } from '../core/rotor_scale.js';
 import { fillAnalysisTypes, redrawAnalyses } from './analysis.js';
 import { openRotorHub, renderRotorHub } from './hub.js';
-import { splitProject, splitProjectAt } from './split.js';
+import { applyProject, splitProject, splitProjectAt, withoutAnalyses } from './split.js';
 import { meshProject } from './mesh.js';
 import { clearRotor3d, hideRotor3d, relabelRotor3d, showRotor3d, toolInUse } from './rotor3d.js';
 
@@ -273,10 +272,10 @@ export async function changeLanguage(language) {
     // analysis cards are assembled by the JS: without redrawing, they stayed in the
     // language they were created in and the screen came out half in each.
     renderRotorHub();
-    reapplyHelp();
     await redrawAnalyses();
     // The 3D view's legend is written by the JS, like the Hub.
     relabelRotor3d();
+    announceLanguageChanged();
 
     if (!state.currentTab) return;
     refreshTabTitle();
@@ -352,7 +351,7 @@ export function openTab(category) {
     state.currentTab = category;
     document.getElementById('empty-message').style.display = 'none';
     document.getElementById('list-area').style.display = 'block';
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('#screen-modeling .tab-btn').forEach(b => b.classList.remove('active'));
     
     const activeBtn = tabButton(category);
     if (activeBtn) {
@@ -1003,6 +1002,42 @@ export function addShaftFromSketch(row) {
     if (state.currentTab === 'shafts') renderList();
     else openTab('shafts');
     buildRotorLive();
+}
+
+// The shaft the sketch made on a face of another (features/sketch3d.js):
+// before it or after it, and every node past the face moved along -- by the
+// server (domain/inserting.py), which numbers them as ROSS does, as the split
+// does. The form, open on a row whose node may have just moved, is closed.
+//
+// `half`: on a MultiRotor, the rotor the face is on, which becomes the one
+// being edited -- as a cut from the 3D view does (`reachRow`).
+export async function insertShaftFromSketch(index, side, row, half = null) {
+    reachRow('shafts', half);
+    const activeData = getActiveData();
+    let answer;
+    let body;
+    try {
+        answer = await apiFetch('/api/rotor/insert_shaft', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project: withoutAnalyses(activeData), index, side, row }),
+        });
+        body = await answer.json();
+    } catch (error) {
+        await openCustomAlert(t('insertFailed'));
+        return false;
+    }
+    if (!answer.ok) {
+        await openCustomAlert(body.message || t('insertFailed'));
+        return false;
+    }
+    closeForm();
+    applyProject(activeData, body.projectData);
+    syncBackToLibrary();
+    if (state.currentTab === 'shafts') renderList();
+    else openTab('shafts');
+    buildRotorLive();
+    return true;
 }
 
 // Function to save the active rotor

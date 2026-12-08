@@ -121,7 +121,7 @@ export function categoryName(category, button) {
 // would break the title and the highlight as soon as a button called something
 // else.
 export function tabButton(category) {
-    return Array.from(document.querySelectorAll('.tab-btn'))
+    return Array.from(document.querySelectorAll('#screen-modeling .tab-btn'))
         .find(b => b.dataset && b.dataset.tab === category);
 }
 
