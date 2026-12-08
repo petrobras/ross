@@ -592,6 +592,8 @@ def _whirl_args(params, flag_key=None, fixed=None):
 # The rotor without its seals, as the stability card computes it
 # (services/analysis/stability.py, `_bare`), written into the script.
 STABILITY_WITHOUT_SEALS = """def without_seals_%(n)d(rotor):
+    from copy import deepcopy as copy
+
     if isinstance(rotor, rs.MultiRotor):
         return rs.MultiRotor(
             without_seals_%(n)d(rotor.rotors['driving']),
@@ -609,17 +611,18 @@ STABILITY_WITHOUT_SEALS = """def without_seals_%(n)d(rotor):
             rated_w=rotor.rated_w,
             tag=rotor.tag,
         )
-    return rs.Rotor(
+    bare = rs.Rotor(
         rotor.shaft_elements,
         rotor.disk_elements,
         [b for b in rotor.bearing_elements if not isinstance(b, rs.SealElement)],
         point_mass_elements=rotor.point_mass_elements,
-        motor_element=rotor.motor_element,
         min_w=rotor.min_w,
         max_w=rotor.max_w,
         rated_w=rotor.rated_w,
         tag=rotor.tag,
     )
+    bare.motor = copy(rotor.motor)
+    return bare
 
 
 """
