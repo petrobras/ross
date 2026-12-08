@@ -995,6 +995,12 @@ class Rotor(object):
         Ksdt0 = np.zeros((self.ndof, self.ndof))
 
         elements = list(set(self.elements).difference(self.bearing_elements))
+        # Membership is tested by identity: `elm in self.shaft_elements` would
+        # compare elements through `__eq__`, attribute by attribute and
+        # materials included, at a cost that grows with the square of the
+        # number of elements.
+        shaft_ids = {id(elm) for elm in self.shaft_elements}
+        disk_ids = {id(elm) for elm in self.disk_elements}
 
         for elm in elements:
             dofs = list(elm.dof_global_index.values())
@@ -1004,9 +1010,9 @@ class Rotor(object):
             C0[np.ix_(dofs, dofs)] += elm.C()
             G0[np.ix_(dofs, dofs)] += elm.G()
 
-            if elm in self.shaft_elements:
+            if id(elm) in shaft_ids:
                 Ksdt0[np.ix_(dofs, dofs)] += elm.Kst()
-            elif elm in self.disk_elements:
+            elif id(elm) in disk_ids:
                 Ksdt0[np.ix_(dofs, dofs)] += elm.Kdt()
 
         self.M0 = M0

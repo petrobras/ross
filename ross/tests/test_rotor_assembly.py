@@ -3865,3 +3865,20 @@ def test_refine_add_nodes_and_refine_mesh_keep_the_motor():
         assert new_motor.n == new_motor.n_l == new_motor.n_r == 4
         assert_allclose(refined.nodes_pos[new_motor.n], rotor.nodes_pos[2])
         assert_allclose(refined.m, rotor.m)
+
+
+def test_speed_dependent_stiffness_sums_each_shaft_and_disk_once():
+    """`Ksdt0` holds the `Kst` of every shaft element and the `Kdt` of every disk."""
+    rotor = rotor_example()
+    shafts = np.zeros_like(rotor.Ksdt0)
+    for elm in rotor.shaft_elements:
+        dofs = list(elm.dof_global_index.values())
+        shafts[np.ix_(dofs, dofs)] += elm.Kst()
+    disks = np.zeros_like(rotor.Ksdt0)
+    for elm in rotor.disk_elements:
+        dofs = list(elm.dof_global_index.values())
+        disks[np.ix_(dofs, dofs)] += elm.Kdt()
+
+    assert np.any(shafts)
+    assert np.any(disks)
+    assert_allclose(rotor.Ksdt0, shafts + disks)

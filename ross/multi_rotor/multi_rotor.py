@@ -7,7 +7,7 @@ geared rotor-dynamic systems.
 
 import numpy as np
 import pandas as pd
-from re import search
+import plotly.graph_objects as go
 from scipy.optimize import newton
 from copy import deepcopy as copy
 
@@ -758,16 +758,23 @@ class MultiRotor(Rotor):
 
     @staticmethod
     def _locate_gear_on_plot(rotor, gear):
-        """Locate the gear trace on the plot that is coupled to the given gear element."""
-        return next(
-            (
-                elm
-                for elm in rotor.plot_rotor().data
-                if elm["legendgroup"] == GearElement._legend_group
-                and int(search(r"Gear Node: (\d+)", elm.text).group(1)) == gear.n
-            ),
-            None,
+        """Return the trace `rotor.plot_rotor()` draws for the given gear element.
+
+        Only the gear is drawn, where `plot_rotor` places it: on the shaft
+        surface at its node, about the center line. Drawing the whole rotor to
+        read this one trace would dominate the time spent building a
+        MultiRotor. The height `plot_rotor` gives the gear only sets its width
+        along the shaft, so a unit height leaves the trace's `y`, the part read
+        from it, as `plot_rotor` draws it.
+        """
+        row = rotor.df[rotor.df.tag == gear.tag]
+        position = (
+            row["nodes_pos_l"].values[0],
+            row["y_pos"].values[0],
+            rotor.center_line_pos[rotor.nodes.index(gear.n)],
+            1.0,
         )
+        return gear._patch(position, go.Figure()).data[0]
 
     def _fix_nodes_pos(self, index, node, nodes_pos_l):
         """Adjust node positions of the driven rotor."""

@@ -134,6 +134,31 @@ def multi_rotor():
     return build_multi_rotor()
 
 
+def assert_gear_traces_match_plot_rotor(multi_rotor):
+    """Check that each coupled gear is located where plot_rotor draws it."""
+    for half, node in zip(
+        ("driving", "driven"), multi_rotor.coupled_nodes, strict=True
+    ):
+        rotor = multi_rotor.rotors[half]
+        gear = rs.MultiRotor._locate_gear_by_node(rotor, node)
+        drawn = next(
+            trace
+            for trace in rotor.plot_rotor().data
+            if trace["legendgroup"] == gear._legend_group and trace["name"] == gear.tag
+        )
+        located = rs.MultiRotor._locate_gear_on_plot(rotor, gear)
+
+        assert_allclose(
+            [y for y in located["y"] if y is not None],
+            [y for y in drawn["y"] if y is not None],
+        )
+
+
+def test_gear_trace_is_the_one_plot_rotor_draws(multi_rotor):
+    """The gear trace that places the driven rotor is the one plot_rotor draws."""
+    assert_gear_traces_match_plot_rotor(multi_rotor)
+
+
 def test_add_elements():
     multi_rotor = build_multi_rotor(mesh_damping_ratio=0.05)
     n_disks = len(multi_rotor.disk_elements)
@@ -939,6 +964,12 @@ def nest_driven(rotor_a, rotor_b, rotor_c):
     return rs.MultiRotor(
         rotor_a, rotor_bc, coupled_nodes=(4, 0), gear_mesh_stiffness=1e8
     )
+
+
+@pytest.mark.parametrize("nest", [nest_driving, nest_driven])
+def test_three_shaft_gear_trace_is_the_one_plot_rotor_draws(three_shaft_rotors, nest):
+    """A gear on a shaft drawn off the center line is located where it is drawn."""
+    assert_gear_traces_match_plot_rotor(nest(*three_shaft_rotors))
 
 
 @pytest.mark.parametrize("nest", [nest_driving, nest_driven])
