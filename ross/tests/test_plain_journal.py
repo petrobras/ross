@@ -243,3 +243,51 @@ def test_valid_neighbours_build(overrides, converged):
     assert np.isfinite(float(bearing.kyy[0]))
     assert float(bearing.kyy[0]) > 0
     assert bool(bearing.results.converged[0]) is converged
+
+
+@pytest.fixture(scope="module")
+def two_speed_journal():
+    return PlainJournal(
+        n=3,
+        pad_axial_length=0.263144,
+        journal_diameter=0.4,
+        radial_clearance=1.95e-4,
+        total_ex_film=22,
+        total_ez_film=12,
+        n_pads=2,
+        pad_arc=Q_(176, "deg"),
+        preload=0,
+        oil_supply_temperature=Q_(50, "degC"),
+        speed=Q_([900, 1200], "RPM"),
+        fxs_load=0,
+        fys_load=-112814.91,
+        lubricant="ISOVG32",
+        oil_flow_v=Q_(30, "l/min"),
+        oil_supply_pressure=0,
+    )
+
+
+def test_coefficients_converts_units(two_speed_journal):
+    """A speed in RPM must give the table value, not an extrapolation (#1532)."""
+    bearing = two_speed_journal
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        stiffness_rpm, _ = bearing.coefficients(Q_(900, "RPM"))
+        stiffness_rad, _ = bearing.coefficients(Q_(900, "RPM").to("rad/s"))
+        stiffness_last, _ = bearing.coefficients(Q_(1200, "RPM"))
+
+    assert_allclose(stiffness_rpm[3], bearing.kyy[0], rtol=1e-9)
+    assert_allclose(stiffness_rad, stiffness_rpm, rtol=1e-9)
+    assert_allclose(stiffness_last[3], bearing.kyy[1], rtol=1e-9)
+
+
+def test_coefficients_warns_outside_table(two_speed_journal):
+    bearing = two_speed_journal
+
+    with pytest.warns(UserWarning, match="Extrapolating the coefficients"):
+        bearing.coefficients(Q_(2000, "RPM"))
+
+    # a plain number is read as rad/s, so 900 is far outside the table
+    with pytest.warns(UserWarning, match="Extrapolating the coefficients"):
+        bearing.coefficients(900.0)
