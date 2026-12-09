@@ -507,23 +507,18 @@ class Rotor(object):
         # nodes axial position and diameter
         self._set_nodes(df_shaft)
 
-        nodes_i_d = []
-        for n in self.nodes:
-            nodes_i_d.append(
-                self.df_shaft[
-                    (self.df_shaft.n_l == n) | (self.df_shaft.n_r == n)
-                ].i_d.min()
-            )
-        self.nodes_i_d = nodes_i_d
-
-        nodes_o_d = []
-        for n in self.nodes:
-            nodes_o_d.append(
-                self.df_shaft[
-                    (self.df_shaft.n_l == n) | (self.df_shaft.n_r == n)
-                ].o_d.max()
-            )
-        self.nodes_o_d = nodes_o_d
+        shaft_ends_by_node = pd.concat(
+            [
+                df_shaft[["n_l", "i_d", "o_d"]].rename(columns={"n_l": "n"}),
+                df_shaft[["n_r", "i_d", "o_d"]].rename(columns={"n_r": "n"}),
+            ]
+        ).groupby("n")
+        self.nodes_i_d = list(
+            shaft_ends_by_node.i_d.min().reindex(self.nodes).to_numpy()
+        )
+        self.nodes_o_d = list(
+            shaft_ends_by_node.o_d.max().reindex(self.nodes).to_numpy()
+        )
 
         shaft_elements_length = list(df_shaft.groupby("n_l")["L"].min())
         self.shaft_elements_length = shaft_elements_length
