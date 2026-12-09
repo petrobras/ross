@@ -221,17 +221,13 @@ class MultiRotor(Rotor):
 
         self.coupled_tags = (gear_1.tag, gear_2.tag)
 
-        gear1_plot = self._locate_gear_on_plot(R1, gear_1)
-        gear2_plot = self._locate_gear_on_plot(R2, gear_2)
+        ymin1, ymax1 = self._gear_plot_limits(R1, gear_1)
+        ymin2, ymax2 = self._gear_plot_limits(R2, gear_2)
 
         if position == "above":
-            ymax = max(y for y in gear1_plot["y"] if y is not None)
-            ymin = min(y for y in gear2_plot["y"] if y is not None)
-            self.dy_pos = +abs(ymax - ymin)
+            self.dy_pos = +abs(ymax1 - ymin2)
         else:
-            ymax = max(y for y in gear2_plot["y"] if y is not None)
-            ymin = min(y for y in gear1_plot["y"] if y is not None)
-            self.dy_pos = -abs(ymax - ymin)
+            self.dy_pos = -abs(ymax2 - ymin1)
 
         idx1 = R1.nodes.index(gear_1.n)
         idx2 = R2.nodes.index(gear_2.n)
@@ -757,24 +753,13 @@ class MultiRotor(Rotor):
         )
 
     @staticmethod
-    def _locate_gear_on_plot(rotor, gear):
-        """Return the trace `rotor.plot_rotor()` draws for the given gear element.
+    def _gear_plot_limits(rotor, gear):
+        """Return the lowest and highest y of the gear as `rotor.plot_rotor()` draws it."""
+        ypos = rotor.df.loc[rotor.df.tag == gear.tag, "y_pos"].values[0]
+        half_height = ypos + gear._plot_radius()
+        yc = rotor.center_line_pos[rotor.nodes.index(gear.n)]
 
-        Only the gear is drawn, where `plot_rotor` places it: on the shaft
-        surface at its node, about the center line. Drawing the whole rotor to
-        read this one trace would dominate the time spent building a
-        MultiRotor. The height `plot_rotor` gives the gear only sets its width
-        along the shaft, so a unit height leaves the trace's `y`, the part read
-        from it, as `plot_rotor` draws it.
-        """
-        row = rotor.df[rotor.df.tag == gear.tag]
-        position = (
-            row["nodes_pos_l"].values[0],
-            row["y_pos"].values[0],
-            rotor.center_line_pos[rotor.nodes.index(gear.n)],
-            1.0,
-        )
-        return gear._patch(position, go.Figure()).data[0]
+        return yc - half_height, yc + half_height
 
     def _fix_nodes_pos(self, index, node, nodes_pos_l):
         """Adjust node positions of the driven rotor."""
