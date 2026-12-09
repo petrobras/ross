@@ -569,6 +569,8 @@ class Rotor(object):
             self.number_dof * len(self.nodes) + half_ndof * len(external_nodes)
         )
 
+        tag_rows = df.groupby("tag").groups
+
         # global indexes for dofs
         for elm in self.elements:
             dof_mapping = elm.dof_mapping()
@@ -610,9 +612,7 @@ class Rotor(object):
                     )
 
             elm.dof_global_index = global_dof_mapping
-            df.at[df.loc[df.tag == elm.tag].index[0], "dof_global_index"] = (
-                elm.dof_global_index
-            )
+            df.at[tag_rows[elm.tag][0], "dof_global_index"] = elm.dof_global_index
 
         df = df.copy()
 
@@ -621,18 +621,20 @@ class Rotor(object):
             i = self.nodes.index(elm.n)
             z_pos = self.nodes_pos[i]
             y_pos = self.nodes_o_d[i] / 2
-            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == elm.tag, "y_pos"] = y_pos
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "nodes_pos_l"] = z_pos
+            df.loc[rows, "nodes_pos_r"] = z_pos
+            df.loc[rows, "y_pos"] = y_pos
 
         # define positions for motor
         if self.motor_element is not None:
             elm = self.motor_element
             i = self.nodes.index(elm.n)
             z_pos = self.nodes_pos[i]
-            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == elm.tag, "y_pos"] = 0.0
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "nodes_pos_l"] = z_pos
+            df.loc[rows, "nodes_pos_r"] = z_pos
+            df.loc[rows, "y_pos"] = 0.0
 
         # define positions for bearings
         for elm in self.bearing_elements:
@@ -642,8 +644,9 @@ class Rotor(object):
 
             i = self.nodes.index(node)
             z_pos = self.nodes_pos[i]
-            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "nodes_pos_l"] = z_pos
+            df.loc[rows, "nodes_pos_r"] = z_pos
 
         bclass = BearingElement
         classes = [cls.__name__ for cls in ([bclass] + bclass.get_subclasses())]
@@ -995,10 +998,8 @@ class Rotor(object):
         Ksdt0 = np.zeros((self.ndof, self.ndof))
 
         elements = list(set(self.elements).difference(self.bearing_elements))
-        # Membership is tested by identity: `elm in self.shaft_elements` would
-        # compare elements through `__eq__`, attribute by attribute and
-        # materials included, at a cost that grows with the square of the
-        # number of elements.
+
+        # Ids of the shaft and disk elements, to tell each element's type by identity (faster).
         shaft_ids = {id(elm) for elm in self.shaft_elements}
         disk_ids = {id(elm) for elm in self.disk_elements}
 
