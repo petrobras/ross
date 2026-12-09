@@ -646,75 +646,24 @@ class Rotor(object):
         bclass = BearingElement
         classes = [cls.__name__ for cls in ([bclass] + bclass.get_subclasses())]
 
-        dfb = df[df.type.isin(classes)]
-        z_positions = [pos for pos in dfb["nodes_pos_l"]]
-        z_positions = list(dict.fromkeys(z_positions))
-        for z_pos in z_positions:
-            dfb_z_pos = dfb[dfb.nodes_pos_l == z_pos]
-            dfb_z_pos = dfb_z_pos.sort_values(by="n_l")
-
-            mean_od = np.mean(self.nodes_o_d)
-            scale_size = dfb["scale_factor"] * mean_od
-
-            for i in range(len(dfb_z_pos)):
-                t = dfb_z_pos.iloc[i].tag
-
-                n_l = df.loc[df.tag == t, "n_l"].values[0]
-                if n_l in self.link_nodes:
-                    scale_size_link = (
-                        df["scale_factor"][df.tag == t].values[0] * mean_od
+        # A bearing on the shaft is drawn on the shaft surface; a support is drawn
+        # on top of the bearing linked to it, so it comes after it in node order.
+        mean_od = np.mean(self.nodes_o_d)
+        for elm in sorted(self.bearing_elements, key=lambda brg: brg.n):
+            if elm.n in self.link_nodes:
+                y_pos = df.loc[df.n_link == elm.n, "y_pos_sup"].iloc[0]
+            else:
+                y_pos = (
+                    max(
+                        [sh.odl for sh in self.shaft_elements if sh.n_l == elm.n]
+                        or [sh.odr for sh in self.shaft_elements if sh.n_r == elm.n]
                     )
+                    / 2
+                )
 
-                    y_pos = df.loc[df.n_link == n_l, "y_pos_sup"].values[
-                        0
-                    ]  # equal to y_pos_sup of linked bearing
-
-                    df.loc[df.tag == t, "y_pos"] = y_pos
-                    df.loc[df.tag == t, "y_pos_sup"] = y_pos + scale_size_link
-
-                else:
-                    try:
-                        y_pos = (
-                            max(
-                                df_shaft["odl"][
-                                    df_shaft.n_l == int(dfb_z_pos.iloc[i]["n_l"])
-                                ].values
-                            )
-                            / 2
-                        )
-                    except ValueError:
-                        try:
-                            y_pos = (
-                                max(
-                                    df_shaft["odr"][
-                                        df_shaft.n_r == int(dfb_z_pos.iloc[i]["n_r"])
-                                    ].values
-                                )
-                                / 2
-                            )
-                        except ValueError:
-                            y_pos = (
-                                max(
-                                    [
-                                        max(
-                                            df_shaft["odl"][
-                                                df_shaft._n
-                                                == int(dfb_z_pos.iloc[i]["n_l"])
-                                            ].values
-                                        ),
-                                        max(
-                                            df_shaft["odr"][
-                                                df_shaft._n
-                                                == int(dfb_z_pos.iloc[i]["n_l"]) - 1
-                                            ].values
-                                        ),
-                                    ]
-                                )
-                                / 2
-                            )
-
-                    df.loc[df.tag == t, "y_pos"] = y_pos
-                    df.loc[df.tag == t, "y_pos_sup"] = y_pos + scale_size
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "y_pos"] = y_pos
+            df.loc[rows, "y_pos_sup"] = y_pos + elm.scale_factor * mean_od
 
         # define position for point mass elements
         dfb = df[df.type.isin(classes)]
