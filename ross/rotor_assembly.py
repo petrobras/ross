@@ -452,17 +452,17 @@ class Rotor(object):
 
         for i, sh in enumerate(self.shaft_elements):
             if i == 0:
-                nodes_pos_r[i] = nodes_pos_r[i] + df_shaft.loc[i, "L"]
+                nodes_pos_r[i] = nodes_pos_r[i] + sh.L
                 axial_cg_pos[i] = sh.beam_cg + nodes_pos_l[i]
                 sh.axial_cg_pos = axial_cg_pos[i]
                 continue
-            if df_shaft.loc[i, "n_l"] == df_shaft.loc[i - 1, "n_l"]:
+            if sh.n_l == self.shaft_elements[i - 1].n_l:
                 nodes_pos_l[i] = nodes_pos_l[i - 1]
                 nodes_pos_r[i] = nodes_pos_r[i - 1]
             else:
                 nodes_pos_l[i] = nodes_pos_r[i - 1]
                 self._fix_nodes_pos(i, sh.n, nodes_pos_l)
-                nodes_pos_r[i] = nodes_pos_l[i] + df_shaft.loc[i, "L"]
+                nodes_pos_r[i] = nodes_pos_l[i] + sh.L
             axial_cg_pos[i] = sh.beam_cg + nodes_pos_l[i]
             sh.axial_cg_pos = axial_cg_pos[i]
 
