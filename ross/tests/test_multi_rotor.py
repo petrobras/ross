@@ -134,8 +134,8 @@ def multi_rotor():
     return build_multi_rotor()
 
 
-def assert_gear_traces_match_plot_rotor(multi_rotor):
-    """Check that each coupled gear is located where plot_rotor draws it."""
+def assert_gear_limits_match_plot_rotor(multi_rotor):
+    """Check that each coupled gear's y limits are those plot_rotor draws."""
     for half, node in zip(
         ("driving", "driven"), multi_rotor.coupled_nodes, strict=True
     ):
@@ -146,17 +146,17 @@ def assert_gear_traces_match_plot_rotor(multi_rotor):
             for trace in rotor.plot_rotor().data
             if trace["legendgroup"] == gear._legend_group and trace["name"] == gear.tag
         )
-        located = rs.MultiRotor._locate_gear_on_plot(rotor, gear)
+        drawn_y = [y for y in drawn["y"] if y is not None]
 
         assert_allclose(
-            [y for y in located["y"] if y is not None],
-            [y for y in drawn["y"] if y is not None],
+            rs.MultiRotor._gear_plot_limits(rotor, gear),
+            (min(drawn_y), max(drawn_y)),
         )
 
 
-def test_gear_trace_is_the_one_plot_rotor_draws(multi_rotor):
-    """The gear trace that places the driven rotor is the one plot_rotor draws."""
-    assert_gear_traces_match_plot_rotor(multi_rotor)
+def test_gear_limits_are_the_ones_plot_rotor_draws(multi_rotor):
+    """The gear limits that place the driven rotor are the ones plot_rotor draws."""
+    assert_gear_limits_match_plot_rotor(multi_rotor)
 
 
 def test_add_elements():
@@ -967,9 +967,11 @@ def nest_driven(rotor_a, rotor_b, rotor_c):
 
 
 @pytest.mark.parametrize("nest", [nest_driving, nest_driven])
-def test_three_shaft_gear_trace_is_the_one_plot_rotor_draws(three_shaft_rotors, nest):
-    """A gear on a shaft drawn off the center line is located where it is drawn."""
-    assert_gear_traces_match_plot_rotor(nest(*three_shaft_rotors))
+def test_three_shaft_gear_limits_are_the_ones_plot_rotor_draws(
+    three_shaft_rotors, nest
+):
+    """A gear on a shaft drawn off the center line has the limits it is drawn with."""
+    assert_gear_limits_match_plot_rotor(nest(*three_shaft_rotors))
 
 
 @pytest.mark.parametrize("nest", [nest_driving, nest_driven])
