@@ -69,6 +69,28 @@ surrogate = sg.PlainJournalSurrogate.load("journal_surrogate")
 
 The file holds only what `predict` needs (a few MB, not the training matrices). `load` unpickles only classes from an allowlist of modules; load only files you trust.
 
+## Validate against the solver
+
+```python
+import pandas as pd
+
+kriging = sg.TiltingPadSurrogate.load("kriging_surrogate")
+gaussian = sg.TiltingPadSurrogate.load("gaussian_surrogate")
+
+# samples not used in the training: one column per input variable and per coefficient (SI units)
+samples = pd.read_csv("validation_samples.csv")
+
+results = kriging.validate(samples, compare_with=gaussian)  # compare_with is optional
+results.metrics()  # rmse, mape_pct, max_abs_error and r2 of each metamodel and coefficient
+results.plot_parity(metamodels=["KGR"])  # "KGR" or "gaussian"; default is all of them
+results.plot_error_distribution("kxx")  # histogram of the relative error (%), one subplot per metamodel
+results.plot_error_by_sample("kxx")  # relative error (%) of one coefficient at each validation sample
+results.plot_error_map("kyy")  # needs two input variables
+```
+
+- Without `compare_with`, only that surrogate is compared with the solver; with it, every plot shows each metamodel against the solver. The surrogates compared must have the same inputs and coefficients and different metamodels.
+- Add a `frequency` column (rad/s) to `samples` if the surrogate was trained with several speeds.
+
 ## Gotchas
 
 - The argument is spelled `num_inital_samples`.
