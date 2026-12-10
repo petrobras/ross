@@ -83,8 +83,12 @@ samples = pd.read_csv("validation_samples.csv")
 results = kriging.validate(samples, compare_with=gaussian)  # compare_with is optional
 results.metrics()  # rmse, mape_pct, max_abs_error and r2 of each metamodel and coefficient
 results.plot_parity(metamodels=["KGR"])  # "KGR" or "gaussian"; default is all of them
-results.plot_error_distribution("kxx")  # histogram of the relative error (%), one subplot per metamodel
-results.plot_error_by_sample("kxx")  # relative error (%) of one coefficient at each validation sample
+results.plot_error_distribution(
+    "kxx"
+)  # histogram of the relative error (%), one subplot per metamodel
+results.plot_error_by_sample(
+    "kxx"
+)  # relative error (%) of one coefficient at each validation sample
 results.plot_error_map("kyy")  # needs two input variables
 ```
 
