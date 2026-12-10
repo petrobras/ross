@@ -452,17 +452,17 @@ class Rotor(object):
 
         for i, sh in enumerate(self.shaft_elements):
             if i == 0:
-                nodes_pos_r[i] = nodes_pos_r[i] + df_shaft.loc[i, "L"]
+                nodes_pos_r[i] = nodes_pos_r[i] + sh.L
                 axial_cg_pos[i] = sh.beam_cg + nodes_pos_l[i]
                 sh.axial_cg_pos = axial_cg_pos[i]
                 continue
-            if df_shaft.loc[i, "n_l"] == df_shaft.loc[i - 1, "n_l"]:
+            if sh.n_l == self.shaft_elements[i - 1].n_l:
                 nodes_pos_l[i] = nodes_pos_l[i - 1]
                 nodes_pos_r[i] = nodes_pos_r[i - 1]
             else:
                 nodes_pos_l[i] = nodes_pos_r[i - 1]
                 self._fix_nodes_pos(i, sh.n, nodes_pos_l)
-                nodes_pos_r[i] = nodes_pos_l[i] + df_shaft.loc[i, "L"]
+                nodes_pos_r[i] = nodes_pos_l[i] + sh.L
             axial_cg_pos[i] = sh.beam_cg + nodes_pos_l[i]
             sh.axial_cg_pos = axial_cg_pos[i]
 
@@ -507,23 +507,18 @@ class Rotor(object):
         # nodes axial position and diameter
         self._set_nodes(df_shaft)
 
-        nodes_i_d = []
-        for n in self.nodes:
-            nodes_i_d.append(
-                self.df_shaft[
-                    (self.df_shaft.n_l == n) | (self.df_shaft.n_r == n)
-                ].i_d.min()
-            )
-        self.nodes_i_d = nodes_i_d
-
-        nodes_o_d = []
-        for n in self.nodes:
-            nodes_o_d.append(
-                self.df_shaft[
-                    (self.df_shaft.n_l == n) | (self.df_shaft.n_r == n)
-                ].o_d.max()
-            )
-        self.nodes_o_d = nodes_o_d
+        shaft_ends_by_node = pd.concat(
+            [
+                df_shaft[["n_l", "i_d", "o_d"]].rename(columns={"n_l": "n"}),
+                df_shaft[["n_r", "i_d", "o_d"]].rename(columns={"n_r": "n"}),
+            ]
+        ).groupby("n")
+        self.nodes_i_d = list(
+            shaft_ends_by_node.i_d.min().reindex(self.nodes).to_numpy()
+        )
+        self.nodes_o_d = list(
+            shaft_ends_by_node.o_d.max().reindex(self.nodes).to_numpy()
+        )
 
         shaft_elements_length = list(df_shaft.groupby("n_l")["L"].min())
         self.shaft_elements_length = shaft_elements_length
@@ -569,6 +564,8 @@ class Rotor(object):
             self.number_dof * len(self.nodes) + half_ndof * len(external_nodes)
         )
 
+        tag_rows = df.groupby("tag").groups
+
         # global indexes for dofs
         for elm in self.elements:
             dof_mapping = elm.dof_mapping()
@@ -610,9 +607,7 @@ class Rotor(object):
                     )
 
             elm.dof_global_index = global_dof_mapping
-            df.at[df.loc[df.tag == elm.tag].index[0], "dof_global_index"] = (
-                elm.dof_global_index
-            )
+            df.at[tag_rows[elm.tag][0], "dof_global_index"] = elm.dof_global_index
 
         df = df.copy()
 
@@ -621,18 +616,20 @@ class Rotor(object):
             i = self.nodes.index(elm.n)
             z_pos = self.nodes_pos[i]
             y_pos = self.nodes_o_d[i] / 2
-            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == elm.tag, "y_pos"] = y_pos
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "nodes_pos_l"] = z_pos
+            df.loc[rows, "nodes_pos_r"] = z_pos
+            df.loc[rows, "y_pos"] = y_pos
 
         # define positions for motor
         if self.motor_element is not None:
             elm = self.motor_element
             i = self.nodes.index(elm.n)
             z_pos = self.nodes_pos[i]
-            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
-            df.loc[df.tag == elm.tag, "y_pos"] = 0.0
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "nodes_pos_l"] = z_pos
+            df.loc[rows, "nodes_pos_r"] = z_pos
+            df.loc[rows, "y_pos"] = 0.0
 
         # define positions for bearings
         for elm in self.bearing_elements:
@@ -642,81 +639,31 @@ class Rotor(object):
 
             i = self.nodes.index(node)
             z_pos = self.nodes_pos[i]
-            df.loc[df.tag == elm.tag, "nodes_pos_l"] = z_pos
-            df.loc[df.tag == elm.tag, "nodes_pos_r"] = z_pos
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "nodes_pos_l"] = z_pos
+            df.loc[rows, "nodes_pos_r"] = z_pos
 
         bclass = BearingElement
         classes = [cls.__name__ for cls in ([bclass] + bclass.get_subclasses())]
 
-        dfb = df[df.type.isin(classes)]
-        z_positions = [pos for pos in dfb["nodes_pos_l"]]
-        z_positions = list(dict.fromkeys(z_positions))
-        for z_pos in z_positions:
-            dfb_z_pos = dfb[dfb.nodes_pos_l == z_pos]
-            dfb_z_pos = dfb_z_pos.sort_values(by="n_l")
-
-            mean_od = np.mean(self.nodes_o_d)
-            scale_size = dfb["scale_factor"] * mean_od
-
-            for i in range(len(dfb_z_pos)):
-                t = dfb_z_pos.iloc[i].tag
-
-                n_l = df.loc[df.tag == t, "n_l"].values[0]
-                if n_l in self.link_nodes:
-                    scale_size_link = (
-                        df["scale_factor"][df.tag == t].values[0] * mean_od
+        # A bearing on the shaft is drawn on the shaft surface; a support is drawn
+        # on top of the bearing linked to it, so it comes after it in node order.
+        mean_od = np.mean(self.nodes_o_d)
+        for elm in sorted(self.bearing_elements, key=lambda brg: brg.n):
+            if elm.n in self.link_nodes:
+                y_pos = df.loc[df.n_link == elm.n, "y_pos_sup"].iloc[0]
+            else:
+                y_pos = (
+                    max(
+                        [sh.odl for sh in self.shaft_elements if sh.n_l == elm.n]
+                        or [sh.odr for sh in self.shaft_elements if sh.n_r == elm.n]
                     )
+                    / 2
+                )
 
-                    y_pos = df.loc[df.n_link == n_l, "y_pos_sup"].values[
-                        0
-                    ]  # equal to y_pos_sup of linked bearing
-
-                    df.loc[df.tag == t, "y_pos"] = y_pos
-                    df.loc[df.tag == t, "y_pos_sup"] = y_pos + scale_size_link
-
-                else:
-                    try:
-                        y_pos = (
-                            max(
-                                df_shaft["odl"][
-                                    df_shaft.n_l == int(dfb_z_pos.iloc[i]["n_l"])
-                                ].values
-                            )
-                            / 2
-                        )
-                    except ValueError:
-                        try:
-                            y_pos = (
-                                max(
-                                    df_shaft["odr"][
-                                        df_shaft.n_r == int(dfb_z_pos.iloc[i]["n_r"])
-                                    ].values
-                                )
-                                / 2
-                            )
-                        except ValueError:
-                            y_pos = (
-                                max(
-                                    [
-                                        max(
-                                            df_shaft["odl"][
-                                                df_shaft._n
-                                                == int(dfb_z_pos.iloc[i]["n_l"])
-                                            ].values
-                                        ),
-                                        max(
-                                            df_shaft["odr"][
-                                                df_shaft._n
-                                                == int(dfb_z_pos.iloc[i]["n_l"]) - 1
-                                            ].values
-                                        ),
-                                    ]
-                                )
-                                / 2
-                            )
-
-                    df.loc[df.tag == t, "y_pos"] = y_pos
-                    df.loc[df.tag == t, "y_pos_sup"] = y_pos + scale_size
+            rows = tag_rows[elm.tag]
+            df.loc[rows, "y_pos"] = y_pos
+            df.loc[rows, "y_pos_sup"] = y_pos + elm.scale_factor * mean_od
 
         # define position for point mass elements
         dfb = df[df.type.isin(classes)]
@@ -996,6 +943,10 @@ class Rotor(object):
 
         elements = list(set(self.elements).difference(self.bearing_elements))
 
+        # Ids of the shaft and disk elements, to tell each element's type by identity (faster).
+        shaft_ids = {id(elm) for elm in self.shaft_elements}
+        disk_ids = {id(elm) for elm in self.disk_elements}
+
         for elm in elements:
             dofs = list(elm.dof_global_index.values())
 
@@ -1004,9 +955,9 @@ class Rotor(object):
             C0[np.ix_(dofs, dofs)] += elm.C()
             G0[np.ix_(dofs, dofs)] += elm.G()
 
-            if elm in self.shaft_elements:
+            if id(elm) in shaft_ids:
                 Ksdt0[np.ix_(dofs, dofs)] += elm.Kst()
-            elif elm in self.disk_elements:
+            elif id(elm) in disk_ids:
                 Ksdt0[np.ix_(dofs, dofs)] += elm.Kdt()
 
         self.M0 = M0

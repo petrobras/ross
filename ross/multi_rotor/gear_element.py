@@ -270,6 +270,10 @@ class GearElement(DiskElement):
         data["material"] = Material(**data["material"])
         return cls(**data)
 
+    def _plot_radius(self):
+        """Return the radius the gear is drawn with in `plot_rotor`."""
+        return min(self.base_radius * 1.1 + 0.05, 1)
+
     def _patch(self, position, fig):
         """Gear element patch.
 
@@ -290,7 +294,7 @@ class GearElement(DiskElement):
         zpos, ypos, yc_pos, scale_factor = position
         scale_factor *= 2
         shades = color_shades(self.color)
-        radius = min(self.base_radius * 1.1 + 0.05, 1)
+        radius = self._plot_radius()
 
         z_upper = [
             zpos + scale_factor / 25,

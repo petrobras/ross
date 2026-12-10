@@ -7,7 +7,7 @@ geared rotor-dynamic systems.
 
 import numpy as np
 import pandas as pd
-from re import search
+import plotly.graph_objects as go
 from scipy.optimize import newton
 from copy import deepcopy as copy
 
@@ -221,17 +221,13 @@ class MultiRotor(Rotor):
 
         self.coupled_tags = (gear_1.tag, gear_2.tag)
 
-        gear1_plot = self._locate_gear_on_plot(R1, gear_1)
-        gear2_plot = self._locate_gear_on_plot(R2, gear_2)
+        ymin1, ymax1 = self._gear_plot_limits(R1, gear_1)
+        ymin2, ymax2 = self._gear_plot_limits(R2, gear_2)
 
         if position == "above":
-            ymax = max(y for y in gear1_plot["y"] if y is not None)
-            ymin = min(y for y in gear2_plot["y"] if y is not None)
-            self.dy_pos = +abs(ymax - ymin)
+            self.dy_pos = +abs(ymax1 - ymin2)
         else:
-            ymax = max(y for y in gear2_plot["y"] if y is not None)
-            ymin = min(y for y in gear1_plot["y"] if y is not None)
-            self.dy_pos = -abs(ymax - ymin)
+            self.dy_pos = -abs(ymax2 - ymin1)
 
         idx1 = R1.nodes.index(gear_1.n)
         idx2 = R2.nodes.index(gear_2.n)
@@ -757,17 +753,13 @@ class MultiRotor(Rotor):
         )
 
     @staticmethod
-    def _locate_gear_on_plot(rotor, gear):
-        """Locate the gear trace on the plot that is coupled to the given gear element."""
-        return next(
-            (
-                elm
-                for elm in rotor.plot_rotor().data
-                if elm["legendgroup"] == GearElement._legend_group
-                and int(search(r"Gear Node: (\d+)", elm.text).group(1)) == gear.n
-            ),
-            None,
-        )
+    def _gear_plot_limits(rotor, gear):
+        """Return the lowest and highest y of the gear as `rotor.plot_rotor()` draws it."""
+        ypos = rotor.df.loc[rotor.df.tag == gear.tag, "y_pos"].values[0]
+        half_height = ypos + gear._plot_radius()
+        yc = rotor.center_line_pos[rotor.nodes.index(gear.n)]
+
+        return yc - half_height, yc + half_height
 
     def _fix_nodes_pos(self, index, node, nodes_pos_l):
         """Adjust node positions of the driven rotor."""
