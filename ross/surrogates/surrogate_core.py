@@ -18,6 +18,7 @@ from ross.bearing_seal_element import BearingElement
 from ross.units import Q_, check_units
 from ross.surrogates.kriging import Kriging, full_factorial, latin_hypercube
 from ross.surrogates.safe_pickle import loads as pickle_loads
+from ross.surrogates.surrogate_results import SurrogateValidationResults
 
 from sklearn.metrics import r2_score
 from sklearn.gaussian_process import GaussianProcessRegressor
@@ -596,6 +597,103 @@ class CoefficientSurrogate:
             self.verify_limits_predict(frequency, kwargs)
 
         return result
+
+    def _validation_frequency(self, samples):
+        """Return the speed of each validation sample."""
+        n_samples = len(samples[self.inputs_model["input_variable"][0]])
+        if "frequency" in samples:
+            return np.asarray(samples["frequency"], dtype=float)
+        trained = np.unique(self.inputs_model["frequency"])
+        if trained.size != 1:
+            raise ValueError(
+                "samples need a 'frequency' column, because the surrogate was "
+                "trained with several speeds."
+            )
+        return np.full(n_samples, trained[0], dtype=float)
+
+    def _predict_samples(self, samples):
+        """Predict the coefficients of every validation sample at once."""
+        x = np.column_stack(
+            [self._validation_frequency(samples)]
+            + [
+                np.asarray(samples[name], dtype=float)
+                for name in self.inputs_model["input_variable"]
+            ]
+        )
+        return np.array(
+            [
+                getattr(self, f"sm_{coef}").predict_values(x).ravel()
+                for coef in self._get_coef_names()
+            ]
+        )
+
+    def validate(self, samples, compare_with=None):
+        """Compare the predicted coefficients with the ones of the bearing solver.
+
+        Parameters
+        ----------
+        samples : pandas.DataFrame, dict
+            Validation samples, not used in the training. It needs one entry for
+            each variable in ``input_variable`` and for each coefficient computed
+            by the solver, in SI units. An optional ``frequency`` entry gives the
+            speed in rad/s; without it, the speed of the training is used, which
+            must be a single value.
+        compare_with : CoefficientSurrogate or list of CoefficientSurrogate, optional
+            Surrogates of the same bearing, with the same inputs and a different
+            metamodel (e.g. a ``"gaussian"`` one to compare with this ``"KGR"``
+            one). Default is to validate only this surrogate.
+
+        Returns
+        -------
+        results : ross.surrogates.SurrogateValidationResults
+            Errors and plots of each surrogate against the solver.
+
+        Examples
+        --------
+        >>> import pandas as pd
+        >>> import ross.surrogates as sg
+        >>> kriging = sg.TiltingPadSurrogate.load("kriging")  # doctest: +SKIP
+        >>> gaussian = sg.TiltingPadSurrogate.load("gaussian")  # doctest: +SKIP
+        >>> samples = pd.read_csv("validation_samples.csv")  # doctest: +SKIP
+        >>> results = kriging.validate(samples, compare_with=gaussian)  # doctest: +SKIP
+        >>> results.metrics()  # doctest: +SKIP
+        >>> fig = results.plot_parity(metamodels=["KGR"])  # doctest: +SKIP
+        """
+        if compare_with is None:
+            compare_with = []
+        elif isinstance(compare_with, CoefficientSurrogate):
+            compare_with = [compare_with]
+        surrogates = [self, *compare_with]
+
+        metamodels = [s.inputs_model["metamodel"] for s in surrogates]
+        if len(set(metamodels)) != len(metamodels):
+            raise ValueError(
+                f"Each surrogate must use a different metamodel, got {metamodels}."
+            )
+
+        coef_names = self._get_coef_names()
+        input_names = list(self.inputs_model["input_variable"])
+        for other in compare_with:
+            if (
+                other._get_coef_names() != coef_names
+                or list(other.inputs_model["input_variable"]) != input_names
+            ):
+                raise ValueError(
+                    "The surrogates compared must have the same coefficients and inputs."
+                )
+
+        missing = [name for name in input_names + coef_names if name not in samples]
+        if missing:
+            raise ValueError(f"samples has no entry for {missing}.")
+
+        return SurrogateValidationResults(
+            metamodels=metamodels,
+            coef_names=coef_names,
+            input_names=input_names,
+            inputs=[np.asarray(samples[name], dtype=float) for name in input_names],
+            solver=[np.asarray(samples[coef], dtype=float) for coef in coef_names],
+            predictions=[s._predict_samples(samples) for s in surrogates],
+        )
 
     @check_units
     def verify_limits_predict(self, frequency=None, args=None):
