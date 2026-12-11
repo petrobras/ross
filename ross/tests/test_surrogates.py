@@ -439,3 +439,126 @@ def test_classes_are_lazily_exported():
         assert getattr(sg, name).__name__ == name
     with pytest.raises(AttributeError):
         sg.__getattr__("DoesNotExist")
+
+
+@pytest.fixture(scope="module")
+def validation_samples():
+    rng = np.random.default_rng(0)
+    clearance = rng.uniform(*CLEARANCE, 25)
+    temperature = rng.uniform(*TEMPERATURE, 25)
+    samples = {
+        "frequency": np.full(25, 150.0),
+        "radial_clearance": clearance,
+        "oil_supply_temperature": temperature,
+    }
+    for i, name in enumerate(COEFS):
+        samples[name] = analytic(i, 150.0, clearance, temperature)
+    return pd.DataFrame(samples)
+
+
+@pytest.fixture(scope="module")
+def validation(validation_samples):
+    kriging = build_journal("KGR", n_samples=40)
+    gaussian = build_journal("gaussian", n_samples=40)
+    return kriging.validate(validation_samples, compare_with=gaussian)
+
+
+def test_validate_compares_both_metamodels_with_the_solver(validation):
+    assert validation.metamodels == ["KGR", "gaussian"]
+    assert validation.predictions.shape == (2, 8, 25)
+    metrics = validation.metrics()
+    assert (metrics["mape_pct"] < 2).all()
+    assert (metrics["r2"] > 0.99).all()
+
+
+def test_validate_predictions_match_predict(validation, validation_samples):
+    surrogate = build_journal("KGR", n_samples=40)
+    row = validation_samples.iloc[3]
+    bearing = surrogate.predict(
+        frequency=150.0,
+        radial_clearance=row["radial_clearance"],
+        oil_supply_temperature=row["oil_supply_temperature"],
+    )
+    validated = surrogate.validate(validation_samples.iloc[[3]])
+    for j, name in enumerate(COEFS):
+        assert_allclose(validated.predictions[0, j, 0], getattr(bearing, name)[0])
+
+
+def test_validate_one_surrogate_and_error_is_measured(validation_samples):
+    surrogate = build_journal("KGR", n_samples=40)
+    biased = validation_samples.copy()
+    biased["kxx"] = 0.9 * biased["kxx"]
+    results = surrogate.validate(biased)
+    assert results.metamodels == ["KGR"]
+    # the prediction is 1/0.9 - 1 = 11.1% above the biased reference
+    assert_allclose(results.metrics().loc[("KGR", "kxx"), "mape_pct"], 11.1, rtol=0.1)
+
+
+def test_validate_without_frequency_uses_the_trained_speed():
+    surrogate = FakeJournalSurrogate(
+        metamodel="KGR",
+        num_inital_samples=30,
+        input_variable=["radial_clearance", "oil_supply_temperature"],
+        n=2,
+        frequency=[150.0, 150.0],
+        radial_clearance=CLEARANCE,
+        oil_supply_temperature=TEMPERATURE,
+    )
+    samples = {
+        "radial_clearance": [1.5e-4],
+        "oil_supply_temperature": [315.0],
+        **{name: [analytic(i, 150.0, 1.5e-4, 315.0)] for i, name in enumerate(COEFS)},
+    }
+    assert surrogate.validate(samples).predictions.shape == (1, 8, 1)
+
+
+def test_validate_rejects_invalid_arguments(validation_samples):
+    kriging = build_journal("KGR", n_samples=30)
+    with pytest.raises(ValueError, match="different metamodel"):
+        kriging.validate(validation_samples, compare_with=build_journal("KGR", 30))
+    with pytest.raises(ValueError, match="no entry"):
+        kriging.validate(validation_samples.drop(columns="kxx"))
+    with pytest.raises(ValueError, match="'frequency' column"):
+        kriging.validate(validation_samples.drop(columns="frequency"))
+
+
+def test_error_by_sample_is_the_relative_error_of_each_sample(validation):
+    by_sample = validation.plot_error_by_sample("kyy", metamodels=["KGR"])
+    expected = (
+        100
+        * (validation.predictions[0, 3] - validation.solver[3])
+        / np.abs(validation.solver[3])
+    )
+    assert_allclose(by_sample.data[0].y, expected)
+
+
+def test_validation_plots_select_metamodels_and_coefficients(validation):
+    parity = validation.plot_parity(coefficients=["kxx", "cxx"])
+    assert len(parity.data) == 2 * 3
+    assert len(validation.plot_parity(metamodels=["KGR"]).data) == 8 * 2
+
+    distribution = validation.plot_error_distribution("kxx")
+    assert [trace.name for trace in distribution.data] == ["Kriging", "Gaussian"]
+    assert len(distribution.data[0].x) == 25
+    single = validation.plot_error_distribution("kxx", metamodels="gaussian")
+    assert [trace.name for trace in single.data] == ["Gaussian"]
+
+    by_sample = validation.plot_error_by_sample("kxx")
+    assert [trace.name for trace in by_sample.data] == ["Kriging", "Gaussian"]
+    assert len(by_sample.data[0].x) == 25
+    assert len(validation.plot_error_by_sample("kxx", metamodels=["KGR"]).data) == 1
+
+    error_map = validation.plot_error_map("kyy")
+    assert len(error_map.data) == 2
+    with pytest.raises(ValueError, match="Unknown metamodels"):
+        validation.plot_parity(metamodels=["linear"])
+
+
+def test_validation_results_save_and_load(validation, tmp_path):
+    file = tmp_path / "validation.toml"
+    validation.save(file)
+    loaded = sg.SurrogateValidationResults.load(file)
+    assert loaded.metamodels == validation.metamodels
+    assert loaded.input_names == validation.input_names
+    assert_allclose(loaded.predictions, validation.predictions)
+    assert_allclose(loaded.solver, validation.solver)
