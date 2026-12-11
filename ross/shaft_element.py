@@ -1464,18 +1464,20 @@ class DualDiameterShaftElement(ShaftElement):
     L, idl, odl, idr, odr, material, n, axial_force, torque, shear_effects,
     rotary_inertia, gyroscopic, shear_method_calc, alpha, beta, tag
         As in :class:`ShaftElement`; the diameters describe the mass geometry.
-    idl_k, odl_k : float, optional
-        Inner and outer diameter (m) of the stiffness geometry at the left node.
-        Default: ``idl`` and ``odl``.
-    idr_k, odr_k : float, optional
-        Inner and outer diameter (m) of the stiffness geometry at the right
-        node. Default: ``idl_k``/``odl_k`` if those are given (cylindrical),
+    idl_k, odl_k : float, pint.Quantity, optional
+        Inner and outer diameter of the stiffness geometry at the left node.
+        Default unit is meter. Default: ``idl`` and ``odl``.
+    idr_k, odr_k : float, pint.Quantity, optional
+        Inner and outer diameter of the stiffness geometry at the right
+        node. Default unit is meter. Default: ``idl_k``/``odl_k`` if those are given (cylindrical),
         otherwise ``idr``/``odr``.
 
     Notes
     -----
     With equal diameter sets the element is identical to :class:`ShaftElement`.
-    The ``*_k`` diameters are plain SI values (m).
+    Like the mass diameters, the ``*_k`` diameters accept ``pint`` quantities
+    (e.g. ``odl_k=Q_(50, "mm")``); they are converted to SI by
+    ``@check_units`` and stored in meters.
 
     Examples
     --------
@@ -1548,6 +1550,30 @@ class DualDiameterShaftElement(ShaftElement):
         self.idr_k = float(idr_k)
         self.odr_k = float(odr_k)
 
-    def K(self, *args, **kwargs):
-        """Stiffness matrix from the stiffness geometry (``*_k`` diameters)."""
-        return self._stiffness_element.K(*args, **kwargs)
+    def K(self):
+        """Stiffness matrix from the stiffness geometry (``*_k`` diameters).
+
+        Returns
+        -------
+        K : np.ndarray
+            Element stiffness matrix, identical to the one of a
+            :class:`ShaftElement` built with ``idl_k``, ``odl_k``, ``idr_k``
+            and ``odr_k``.
+        """
+        return self._stiffness_element.K()
+
+    def __repr__(self):
+        """String representation including the stiffness diameters.
+
+        The representation of :class:`ShaftElement` is extended by
+        ``idl_k``, ``odl_k``, ``idr_k`` and ``odr_k`` so that elements that
+        differ only in the stiffness geometry print differently.
+        """
+        base = super().__repr__()
+        extra = (
+            f"idl_k={self.idl_k:{0}.{5}}, odl_k={self.odl_k:{0}.{5}}, "
+            f"idr_k={self.idr_k:{0}.{5}}, odr_k={self.odr_k:{0}.{5}}"
+        )
+        if base.endswith(")"):
+            return f"{base[:-1]}, {extra})"
+        return f"{base} ({extra})"

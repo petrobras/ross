@@ -18,6 +18,7 @@ Elements
     :toctree: generated/elements
 
     ShaftElement
+    DualDiameterShaftElement
     DiskElement
     BearingElement
     SealElement
