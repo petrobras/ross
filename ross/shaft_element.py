@@ -15,7 +15,7 @@ from ross.plotly_theme import color_shades, parse_color
 from ross.units import Q_, check_units
 from ross.utils import read_table_file
 
-__all__ = ["ShaftElement"]
+__all__ = ["ShaftElement", "DualDiameterShaftElement"]
 
 
 class ShaftElement(Element):
@@ -1431,3 +1431,149 @@ class ShaftElement(Element):
         ]
 
         return elements
+
+
+class DualDiameterShaftElement(ShaftElement):
+    r"""Shaft element with separate mass and stiffness diameters.
+
+    Industrial rotor models often describe a shaft section by two different
+    diameter sets: a *mass diameter* that carries the mass and inertia of
+    everything mounted on the section (shrink-fitted impeller hubs, sleeves,
+    gear teeth, thrust collars) and a *stiffness diameter* that describes the
+    part of the cross-section that actually contributes to bending, shear,
+    axial and torsional stiffness. A single :class:`ShaftElement` can only
+    represent one of the two exactly.
+
+    This element uses
+
+    * the mass geometry (``idl``, ``odl``, ``idr``, ``odr``) for the mass,
+      gyroscopic and transient matrices (``M``, ``G``, ``Kst``), the element
+      mass, centre of gravity and plotting, and
+    * the stiffness geometry (``idl_k``, ``odl_k``, ``idr_k``, ``odr_k``) for
+      the stiffness matrix ``K`` (and therefore for stiffness-proportional
+      damping in ``C``).
+
+    The shear parameter :math:`\phi` used in ``M`` and ``G`` is the one of the
+    mass geometry, i.e. ``M`` and ``G`` are identical to those of a
+    :class:`ShaftElement` built with the mass geometry, and ``K`` is identical
+    to the one of a :class:`ShaftElement` built with the stiffness geometry.
+    With equal diameter sets the element is identical to :class:`ShaftElement`.
+
+    Parameters
+    ----------
+    L, idl, odl, idr, odr, material, n, axial_force, torque, shear_effects,
+    rotary_inertia, gyroscopic, shear_method_calc, alpha, beta, tag
+        As in :class:`ShaftElement`; the diameters describe the mass geometry.
+    idl_k, odl_k : float, pint.Quantity, optional
+        Inner and outer diameter of the stiffness geometry at the left node.
+        Default unit is meter. Default: ``idl`` and ``odl``.
+    idr_k, odr_k : float, pint.Quantity, optional
+        Inner and outer diameter of the stiffness geometry at the right
+        node. Default unit is meter. Default: ``idl_k``/``odl_k`` if those are given (cylindrical),
+        otherwise ``idr``/``odr``.
+
+    Notes
+    -----
+    With equal diameter sets the element is identical to :class:`ShaftElement`.
+    Like the mass diameters, the ``*_k`` diameters accept ``pint`` quantities
+    (e.g. ``odl_k=Q_(50, "mm")``); they are converted to SI by
+    ``@check_units`` and stored in meters.
+
+    Examples
+    --------
+    >>> import ross as rs
+    >>> steel = rs.Material(name="Steel", rho=7810, E=211e9, G_s=81.2e9)
+    >>> # impeller seat: 24 mm load-carrying shaft, hub mass on 60 mm
+    >>> el = rs.DualDiameterShaftElement(
+    ...     L=0.03, idl=0.0, odl=0.06, idl_k=0.0, odl_k=0.024, material=steel
+    ... )
+    >>> plain_k = rs.ShaftElement(L=0.03, idl=0.0, odl=0.024, material=steel)
+    >>> bool(np.allclose(el.K(), plain_k.K()))
+    True
+    """
+
+    @check_units
+    def __init__(
+        self,
+        L,
+        idl,
+        odl,
+        idr=None,
+        odr=None,
+        material=None,
+        n=None,
+        axial_force=0,
+        torque=0,
+        shear_effects=True,
+        rotary_inertia=True,
+        gyroscopic=True,
+        shear_method_calc="cowper",
+        alpha=0,
+        beta=0,
+        tag=None,
+        idl_k=None,
+        odl_k=None,
+        idr_k=None,
+        odr_k=None,
+    ):
+        idr_m = idl if idr is None else idr
+        odr_m = odl if odr is None else odr
+        # missing left stiffness diameters -> mass geometry at the left node;
+        # missing right ones -> left stiffness diameter if that was given
+        # (cylindrical), otherwise mass geometry at the right node
+        idr_k = (idr_m if idl_k is None else idl_k) if idr_k is None else idr_k
+        odr_k = (odr_m if odl_k is None else odl_k) if odr_k is None else odr_k
+        idl_k = idl if idl_k is None else idl_k
+        odl_k = odl if odl_k is None else odl_k
+        common = dict(
+            material=material,
+            axial_force=axial_force,
+            torque=torque,
+            shear_effects=shear_effects,
+            rotary_inertia=rotary_inertia,
+            gyroscopic=gyroscopic,
+            shear_method_calc=shear_method_calc,
+            alpha=alpha,
+            beta=beta,
+        )
+        # element with the stiffness geometry; created first so that K() is
+        # available even if the base class uses it during initialisation
+        self._stiffness_element = ShaftElement(
+            L=L, idl=idl_k, odl=odl_k, idr=idr_k, odr=odr_k, **common
+        )
+        super().__init__(
+            L=L, idl=idl, odl=odl, idr=idr, odr=odr, n=n, tag=tag, **common
+        )
+        # stored under the argument names so that save()/load() round-trip
+        self.idl_k = float(idl_k)
+        self.odl_k = float(odl_k)
+        self.idr_k = float(idr_k)
+        self.odr_k = float(odr_k)
+
+    def K(self):
+        """Stiffness matrix from the stiffness geometry (``*_k`` diameters).
+
+        Returns
+        -------
+        K : np.ndarray
+            Element stiffness matrix, identical to the one of a
+            :class:`ShaftElement` built with ``idl_k``, ``odl_k``, ``idr_k``
+            and ``odr_k``.
+        """
+        return self._stiffness_element.K()
+
+    def __repr__(self):
+        """String representation including the stiffness diameters.
+
+        The representation of :class:`ShaftElement` is extended by
+        ``idl_k``, ``odl_k``, ``idr_k`` and ``odr_k`` so that elements that
+        differ only in the stiffness geometry print differently.
+        """
+        base = super().__repr__()
+        extra = (
+            f"idl_k={self.idl_k:{0}.{5}}, odl_k={self.odl_k:{0}.{5}}, "
+            f"idr_k={self.idr_k:{0}.{5}}, odr_k={self.odr_k:{0}.{5}}"
+        )
+        if base.endswith(")"):
+            return f"{base[:-1]}, {extra})"
+        return f"{base} ({extra})"
