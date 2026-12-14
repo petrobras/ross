@@ -3831,17 +3831,13 @@ class Rotor(object):
         if speed_is_array:
             accel = np.gradient(speed, t)
 
-            torque = kwargs.pop("torque", False)
-            if not torque:
+            torque = kwargs.pop("torque", None)
+            Ktq = kwargs.pop("Ktq", None)
+            if torque is None:
                 K_torque = lambda step: 0.0
             else:
-                Ktq = kwargs.pop("Ktq", None)
-                if Ktq:
-                    for step in range(len(t)):
-                        Ktq[step] = reduce_matrix(Ktq[step])
-                else:
-                    Ktq = np.zeros((len(t), self.ndof, self.ndof))
-                K_torque = lambda step: Ktq[step]
+                Ktq = np.array([reduce_matrix(Ke) for Ke in Ktq])
+                K_torque = lambda step: np.tensordot(torque[step], Ktq, axes=1)
 
             brgs_with_var_coeffs = tuple(
                 brg
@@ -5765,11 +5761,10 @@ class Rotor(object):
         prescribed_torque = np.array([sh.torque for sh in shafts])
         torque = internal_torque - prescribed_torque[np.newaxis, :]
 
-        Ktq = np.zeros((len(t), self.ndof, self.ndof))
-        for step in range(len(t)):
-            for i, sh in enumerate(shafts):
-                dofs = list(sh.dof_global_index.values())
-                Ktq[step][np.ix_(dofs, dofs)] = sh.torque_stiffness(torque[step, i])
+        Ktq = np.zeros((len(shafts), self.ndof, self.ndof))
+        for i, sh in enumerate(shafts):
+            dofs = list(sh.dof_global_index.values())
+            Ktq[i][np.ix_(dofs, dofs)] = sh.torque_stiffness(1.0)
 
         kwargs["torque"] = torque
         kwargs["Ktq"] = Ktq
