@@ -5758,7 +5758,7 @@ class Rotor(object):
             upstream = np.cumsum(F_theta[:, ::-1], axis=1)[:, ::-1]
             internal_torque = upstream[:, [self.nodes.index(sh.n_r) for sh in shafts]]
 
-        prescribed_torque = np.array([sh.torque for sh in shafts])
+        prescribed_torque = np.array([getattr(sh, "torque", 0.0) for sh in shafts])
         torque = internal_torque - prescribed_torque[np.newaxis, :]
 
         Ktq = np.zeros((len(shafts), self.ndof, self.ndof))
