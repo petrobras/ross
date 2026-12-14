@@ -5746,11 +5746,17 @@ class Rotor(object):
         shafts = self.shaft_elements
 
         nodes = sorted(self.nodes)
-        F_theta = F[:, [self.global_dof_mapping[f"theta_{n}"] for n in nodes]]
+        dofs_theta = [self.global_dof_mapping[f"theta_{n}"] for n in nodes]
+        node_inertia = self.M()[np.ix_(dofs_theta, dofs_theta)].sum(axis=1)
+        node_ratio = np.array([self.to_shaft_rotation(1.0, n) for n in nodes])
+        node_accel = np.gradient(speed, t)[:, np.newaxis] * node_ratio
+        # The rotor accelerates as a rigid body with the motor, so each node
+        # takes the inertia torque I * alpha out of the torque applied to it.
+        F_theta = F[:, dofs_theta] - node_inertia * node_accel
 
         # The torque of each element is the sum of the torques applied
-        # upstream of it, from the motor end, with the sign of
-        # kt * (theta_r - theta_l).
+        # upstream of it, from the motor end, minus the inertia torques, with
+        # the sign of kt * (theta_r - theta_l).
         if direction == 1:
             upstream = np.cumsum(F_theta, axis=1)
             internal_torque = -upstream[:, [self.nodes.index(sh.n_l) for sh in shafts]]

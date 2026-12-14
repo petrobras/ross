@@ -4213,6 +4213,61 @@ def test_run_with_motor_shaft_torque_between_two_opposite_torques(side):
     assert_allclose(with_pairs - without, expected, atol=1e-12 * scale)
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_run_with_motor_shaft_torque_accelerates_the_inertia_beyond(side):
+    # Reference: Newton's second law for the part of the rotor beyond each
+    # element, on the side away from the motor. Before the load enters, the
+    # element transmits the torque that accelerates the inertia beyond it, minus
+    # the torques applied there; at the free end, almost nothing. The code sums
+    # the other side, so both agree only if the motor model accelerated the rotor
+    # with its whole inertia. Without the inertia torques, every element of the
+    # load would carry the full electric torque.
+    load = rotor_example()
+    n = min(load.nodes) if side == "left" else max(load.nodes)
+    rotor = load.add_motor(_motor_with_shaft_elements(n))
+    captured = {}
+
+    def spy(speed, F, t, **kwargs):
+        captured.update(kwargs, F=F, speed=np.asarray(speed), t=t)
+        return SimpleNamespace()
+
+    rotor.run_time_response = spy
+    rotor.run_with_motor(
+        t=np.arange(0, 0.3, 1e-4),
+        unbalance_node=[2],
+        unbalance_magnitude=[0.0],
+        unbalance_phase=[0.0],
+        drive_mode="DOL",
+        load_torque_entrance_time=0.25,
+        steady_state=False,
+    )
+
+    t = captured["t"]
+    nodes = sorted(rotor.nodes)
+    dofs = [rotor.global_dof_mapping[f"theta_{k}"] for k in nodes]
+    inertia = rotor.M()[np.ix_(dofs, dofs)].sum(axis=1)
+    alpha = np.gradient(captured["speed"], t)[:, np.newaxis]
+    net = captured["F"][:, dofs] - inertia * alpha
+
+    expected = np.zeros_like(captured["torque"])
+    for i, sh in enumerate(rotor.shaft_elements):
+        if side == "left":
+            expected[:, i] = net[:, nodes.index(sh.n_r) :].sum(axis=1)
+        else:
+            expected[:, i] = -net[:, : nodes.index(sh.n_l) + 1].sum(axis=1)
+
+    # The angular acceleration is the central difference of the motor speed,
+    # whose error over the 60 Hz electrical oscillation is about
+    # (2 * pi * 60 * dt)**2 / 6 = 2.4e-4 of the torque; ten times that.
+    before_load = t < 0.2
+    scale = np.abs(captured["F"][:, dofs]).sum(axis=1).max()
+    assert_allclose(
+        captured["torque"][before_load],
+        expected[before_load],
+        atol=3e-3 * scale,
+    )
+
+
 def test_torque_stiffness_of_the_integrator_adds_that_of_each_shaft_element():
     # Reference: the stiffness of a shaft element under a torque T is
     # torque_stiffness(T), and the global matrix adds those of the elements.
