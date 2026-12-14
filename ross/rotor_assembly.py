@@ -3831,35 +3831,17 @@ class Rotor(object):
         if speed_is_array:
             accel = np.gradient(speed, t)
 
-            if not kwargs.pop("elastic_torque", False):
-                K_torque = lambda **curr_state: 0.0
+            torque = kwargs.pop("torque", False)
+            if not torque:
+                K_torque = lambda step: 0.0
             else:
-                shafts = self.shaft_elements
-                ndof = self.ndof
-                dofs = np.array([list(sh.dof_global_index.values()) for sh in shafts])
-                theta_l = np.array(
-                    [sh.dof_global_index[f"theta_{sh.n_l}"] for sh in shafts]
-                )
-                theta_r = np.array(
-                    [sh.dof_global_index[f"theta_{sh.n_r}"] for sh in shafts]
-                )
-                kt = np.array([sh.kt for sh in shafts])
-                prescribed_torque = np.array([sh.torque for sh in shafts])
-                unit_Ktq = np.array([sh.torque_stiffness(1.0) for sh in shafts])
-                flat_index = (dofs[:, :, None] * ndof + dofs[:, None, :]).ravel()
-
-                def K_torque(**curr_state):
-                    disp = reduce_model[2](curr_state.get("disp_resp"))
-
-                    # K1 already holds the prescribed torque of the elements,
-                    # which the elastic torque replaces.
-                    internal_torque = kt * (disp[theta_r] - disp[theta_l])
-                    weights = (
-                        (internal_torque - prescribed_torque)[:, None, None] * unit_Ktq
-                    ).ravel()
-                    Ktq = np.bincount(flat_index, weights, minlength=ndof * ndof)
-
-                    return reduce_matrix(Ktq.reshape(ndof, ndof))
+                Ktq = kwargs.pop("Ktq", None)
+                if Ktq:
+                    for step in range(len(t)):
+                        Ktq[step] = reduce_matrix(Ktq[step])
+                else:
+                    Ktq = np.zeros((len(t), self.ndof, self.ndof))
+                K_torque = lambda step: Ktq[step]
 
             brgs_with_var_coeffs = tuple(
                 brg
@@ -3880,7 +3862,7 @@ class Rotor(object):
                     return (
                         M,
                         C1 + C2 * speed[step],
-                        K1 + K2 * accel[step] + K_torque(**current_state),
+                        K1 + K2 * accel[step] + K_torque(step),
                         forces(step, **current_state),
                     )
 
@@ -3891,7 +3873,7 @@ class Rotor(object):
                 rotor_system = lambda step, **current_state: (
                     M,
                     C1 + C2 * speed[step],
-                    K1 + K2 * accel[step] + K_torque(**current_state),
+                    K1 + K2 * accel[step] + K_torque(step),
                     forces(step, **current_state),
                 )
 
@@ -5275,11 +5257,6 @@ class Rotor(object):
             Other keyword arguments can also be passed to be used in numerical
             integration (e.g. model_reduction, add_to_RHS).
             See `Rotor.integrate_system` for more details.
-            With an array `speed`, ``elastic_torque=True`` adds the stiffness due
-            to the torque in each shaft element, with the torque computed from the
-            twist of the element at the previous time step. This elastic torque
-            replaces the `torque` of the shaft elements, which is subtracted from
-            the stiffness matrix (also from a `K` passed as an argument).
 
         Returns
         -------
@@ -5461,10 +5438,8 @@ class Rotor(object):
         is applied to the torsional DOF of the rotor core. The load torque
         reacts on the disks of the load side of ``motor.n_c``, in proportion
         to their polar moments of inertia, or on the end node of the load if
-        there are none; the torque transmitted by each shaft element is the
-        electric torque minus the load torque reacted upstream of it. Shaft
-        speed is taken from the motor simulation, so the unbalance force is
-        time-varying.
+        there are none. Shaft speed is taken from the motor simulation, so
+        the unbalance force is time-varying.
 
         Available plotting methods:
             .plot_1d()
@@ -5704,20 +5679,19 @@ class Rotor(object):
         Te = motor_results.sample_at("electric_torque", t)
         Tl = motor_results.sample_at("load_torque", t)
 
-        speed = motor_results.sample_at("speed", t)
-        speed = speed / motor_ratio
+        motor_speed = motor_results.sample_at("speed", t)
+        speed = motor_speed / motor_ratio
 
         F += self.unbalance_force_over_time(
             unbalance_node, unbalance_magnitude, unbalance_phase, speed, t
         ).T
 
         direction = 1 if motor.n == min(self.nodes) else -1
+        node_start = (max if direction == 1 else min)(self.nodes)
 
         core_start = min(direction * n for n in core_nodes)
         core_end = max(direction * n for n in core_nodes)
-
         span = lambda elm: sorted((direction * elm.n_l, direction * elm.n_r))
-
         core_shafts = [
             elm
             for elm in self.shaft_elements
@@ -5734,30 +5708,71 @@ class Rotor(object):
             node = direction * core_start
             F[:, self.global_dof_mapping[f"theta_{node}"]] += Te
 
+        # Power is conserved through the gear mesh, so the load torque on a disk
+        # is its share of Tl divided by its speed ratio to the motor shaft.
         load_disks = [
             disk
             for disk in self.disk_elements
             if direction * disk.n > direction * motor.n_c
             and not isinstance(disk, GearElement)
         ]
-        reflected_Ip = [
+        load_list = [
             (disk.n, disk.Ip * relative_ratio(disk.n) ** 2) for disk in load_disks
         ]
-        Ip_dload = sum(Ip for _, Ip in reflected_Ip)
+        if not load_list:
+            load_list = [(node_start, 1)]
 
-        # Power is conserved through the gear mesh, so the load torque on a disk
-        # is its share of Tl divided by its speed ratio to the motor shaft.
-        if Ip_dload > 0:
-            for node, Ip in reflected_Ip:
-                share = Ip / Ip_dload
-                F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
-                    share * Tl / relative_ratio(node)
-                )
+        Ip_dload = sum(Ip for _, Ip in load_list)
+
+        for node, Ip in load_list:
+            share = Ip / Ip_dload
+            F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
+                share * Tl / relative_ratio(node)
+            )
+
+        # The viscous torque of the motor model reacts on the bearings, in equal
+        # shares, or on the end node of the load if there are none.
+        Tv = motor.viscosity_coeff * motor_speed
+        bearing_nodes = [
+            brg.n
+            for brg in self.bearing_elements
+            if not isinstance(brg, SealElement) and brg.n in self.nodes
+        ]
+        if not bearing_nodes:
+            bearing_nodes = [node_start]
+
+        for node in bearing_nodes:
+            share = 1 / len(bearing_nodes)
+            F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
+                share * Tv / relative_ratio(node)
+            )
+
+        shafts = self.shaft_elements
+
+        nodes = sorted(self.nodes)
+        F_theta = F[:, [self.global_dof_mapping[f"theta_{n}"] for n in nodes]]
+
+        # The torque of each element is the sum of the torques applied
+        # upstream of it, from the motor end, with the sign of
+        # kt * (theta_r - theta_l).
+        if direction == 1:
+            upstream = np.cumsum(F_theta, axis=1)
+            internal_torque = -upstream[:, [self.nodes.index(sh.n_l) for sh in shafts]]
         else:
-            node = (max if direction == 1 else min)(self.nodes)
-            F[:, self.global_dof_mapping[f"theta_{node}"]] -= Tl / relative_ratio(node)
+            upstream = np.cumsum(F_theta[:, ::-1], axis=1)[:, ::-1]
+            internal_torque = upstream[:, [self.nodes.index(sh.n_r) for sh in shafts]]
 
-        kwargs["elastic_torque"] = True
+        prescribed_torque = np.array([sh.torque for sh in shafts])
+        torque = internal_torque - prescribed_torque[np.newaxis, :]
+
+        Ktq = np.zeros((len(t), self.ndof, self.ndof))
+        for step in range(len(t)):
+            for i, sh in enumerate(shafts):
+                dofs = list(sh.dof_global_index.values())
+                Ktq[step][np.ix_(dofs, dofs)] = sh.torque_stiffness(torque[step, i])
+
+        kwargs["torque"] = torque
+        kwargs["Ktq"] = Ktq
 
         if verbose:
             print("[2/3] Integrating rotor response... ", end="", flush=True)

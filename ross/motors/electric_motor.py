@@ -92,7 +92,8 @@ class ElectricMotor:
         Number of machine's poles.
         Default is 4.
     viscosity_coeff : float, optional, pint.Quantity
-        Viscosity coefficient [Pa.s].
+        Viscous friction coefficient [N.m.s/rad]; the motor model subtracts
+        ``viscosity_coeff`` times the motor speed from the electric torque.
         Default is 0.
     voltage_net : float, optional
         Electrical tension of Power Supply [V], used to compute the network
@@ -774,7 +775,7 @@ class ElectricMotor:
             f"\nMutual Reactance (Ohm):             {self.mutual_reactance:{2}.{5}}"
             f"\nMotor Mass (kg):                    {self.m:{2}.{5}}"
             f"\nMotor Inertia (kg.m²):              {self.Ip:{2}.{5}}"
-            f"\nViscosity Coefficient (Pa.s):       {self.viscosity_coeff:{2}.{5}}"
+            f"\nViscous Coefficient (N.m.s/rad):     {self.viscosity_coeff:{2}.{5}}"
             f"\n----- Power Supply Parameters (SCIP) -----"
             f"\nSupply Voltage (V):                 {self.voltage_net:{2}.{5}}"
             f"\nInitial Phase Angle (deg):          {Q_(self.initial_angle_net, 'rad').to('deg').m:{2}.{5}}"
