@@ -658,7 +658,7 @@ def test_mesh_damping_matrix(multi_rotor):
 
     assert c_m[0] > 0
     assert_allclose(c_m, c_m[0])
-    assert_allclose(mesh_block[~nonzero], 0.0, atol=1e-12)
+    assert_allclose(mesh_block[~nonzero], 0.0, atol=1e-12 * np.abs(mesh_block).max())  # round-off from sin(beta - pi)
     first_ndof = damped.rotors["driving"].ndof
     assert np.any(actual[:first_ndof, first_ndof:] != 0.0)
     assert_allclose(actual, actual.T)
