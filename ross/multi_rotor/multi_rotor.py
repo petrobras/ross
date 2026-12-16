@@ -1099,7 +1099,7 @@ class MultiRotor(Rotor):
 
         cx = np.cos(pressure_angle) * np.cos(helix_angle)
         cy = np.sin(pressure_angle)
-        cz = np.sin(pressure_angle) * np.sin(helix_angle)
+        cz = np.cos(pressure_angle) * np.sin(helix_angle)
 
         cp = np.cos(self.mesh.orientation_angle)
         sp = np.sin(self.mesh.orientation_angle)
