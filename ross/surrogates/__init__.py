@@ -2,6 +2,7 @@
 
 - ``ross.surrogates.kriging``: ``Kriging`` metamodel (numpy and scipy only) and the sampling plans.
 - ``ross.surrogates.surrogate_core``: ``CoefficientSurrogate`` and ``GaussianProcessSurrogate``.
+- ``ross.surrogates.surrogate_results``: ``SurrogateValidationResults``.
 - ``ross.surrogates.bearings``: ``TiltingPadSurrogate``, ``ThrustPadSurrogate``, ``PlainJournalSurrogate``.
 
 The classes are imported on first access, so ``import ross.surrogates`` stays cheap.
@@ -15,6 +16,7 @@ _CLASS_MODULES = {
     "Kriging": "ross.surrogates.kriging",
     "CoefficientSurrogate": "ross.surrogates.surrogate_core",
     "GaussianProcessSurrogate": "ross.surrogates.surrogate_core",
+    "SurrogateValidationResults": "ross.surrogates.surrogate_results",
     "TiltingPadSurrogate": "ross.surrogates.bearings",
     "ThrustPadSurrogate": "ross.surrogates.bearings",
     "PlainJournalSurrogate": "ross.surrogates.bearings",
