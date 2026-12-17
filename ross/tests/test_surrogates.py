@@ -460,10 +460,10 @@ def validation_samples():
 def validation(validation_samples):
     kriging = build_journal("KGR", n_samples=40)
     gaussian = build_journal("gaussian", n_samples=40)
-    return kriging.validate(validation_samples, compare_with=gaussian)
+    return kriging.compare_with_solver(validation_samples, compare_with=gaussian)
 
 
-def test_validate_compares_both_metamodels_with_the_solver(validation):
+def test_compare_with_solver_compares_both_metamodels_with_the_solver(validation):
     assert validation.metamodels == ["KGR", "gaussian"]
     assert validation.predictions.shape == (2, 8, 25)
     metrics = validation.metrics()
@@ -471,7 +471,7 @@ def test_validate_compares_both_metamodels_with_the_solver(validation):
     assert (metrics["r2"] > 0.99).all()
 
 
-def test_validate_predictions_match_predict(validation, validation_samples):
+def test_compare_with_solver_predictions_match_predict(validation, validation_samples):
     surrogate = build_journal("KGR", n_samples=40)
     row = validation_samples.iloc[3]
     bearing = surrogate.predict(
@@ -479,22 +479,22 @@ def test_validate_predictions_match_predict(validation, validation_samples):
         radial_clearance=row["radial_clearance"],
         oil_supply_temperature=row["oil_supply_temperature"],
     )
-    validated = surrogate.validate(validation_samples.iloc[[3]])
+    validated = surrogate.compare_with_solver(validation_samples.iloc[[3]])
     for j, name in enumerate(COEFS):
         assert_allclose(validated.predictions[0, j, 0], getattr(bearing, name)[0])
 
 
-def test_validate_one_surrogate_and_error_is_measured(validation_samples):
+def test_compare_with_solver_one_surrogate_and_error_is_measured(validation_samples):
     surrogate = build_journal("KGR", n_samples=40)
     biased = validation_samples.copy()
     biased["kxx"] = 0.9 * biased["kxx"]
-    results = surrogate.validate(biased)
+    results = surrogate.compare_with_solver(biased)
     assert results.metamodels == ["KGR"]
     # the prediction is 1/0.9 - 1 = 11.1% above the biased reference
     assert_allclose(results.metrics().loc[("KGR", "kxx"), "mape_pct"], 11.1, rtol=0.1)
 
 
-def test_validate_without_frequency_uses_the_trained_speed():
+def test_compare_with_solver_without_frequency_uses_the_trained_speed():
     surrogate = FakeJournalSurrogate(
         metamodel="KGR",
         num_inital_samples=30,
@@ -509,17 +509,19 @@ def test_validate_without_frequency_uses_the_trained_speed():
         "oil_supply_temperature": [315.0],
         **{name: [analytic(i, 150.0, 1.5e-4, 315.0)] for i, name in enumerate(COEFS)},
     }
-    assert surrogate.validate(samples).predictions.shape == (1, 8, 1)
+    assert surrogate.compare_with_solver(samples).predictions.shape == (1, 8, 1)
 
 
-def test_validate_rejects_invalid_arguments(validation_samples):
+def test_compare_with_solver_rejects_invalid_arguments(validation_samples):
     kriging = build_journal("KGR", n_samples=30)
     with pytest.raises(ValueError, match="different metamodel"):
-        kriging.validate(validation_samples, compare_with=build_journal("KGR", 30))
+        kriging.compare_with_solver(
+            validation_samples, compare_with=build_journal("KGR", 30)
+        )
     with pytest.raises(ValueError, match="no entry"):
-        kriging.validate(validation_samples.drop(columns="kxx"))
+        kriging.compare_with_solver(validation_samples.drop(columns="kxx"))
     with pytest.raises(ValueError, match="'frequency' column"):
-        kriging.validate(validation_samples.drop(columns="frequency"))
+        kriging.compare_with_solver(validation_samples.drop(columns="frequency"))
 
 
 def test_error_by_sample_is_the_relative_error_of_each_sample(validation):

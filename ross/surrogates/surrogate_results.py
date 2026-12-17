@@ -16,7 +16,7 @@ METAMODEL_NAMES = {"KGR": "Kriging", "gaussian": "Gaussian"}
 class SurrogateValidationResults(Results):
     """Compare the coefficients predicted by surrogates with the bearing solver.
 
-    Create it with :meth:`ross.surrogates.CoefficientSurrogate.validate`. Each
+    Create it with :meth:`ross.surrogates.CoefficientSurrogate.compare_with_solver`. Each
     surrogate compared is identified by its metamodel (``"KGR"`` or ``"gaussian"``).
 
     Parameters

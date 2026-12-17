@@ -80,7 +80,7 @@ gaussian = sg.TiltingPadSurrogate.load("gaussian_surrogate")
 # samples not used in the training: one column per input variable and per coefficient (SI units)
 samples = pd.read_csv("validation_samples.csv")
 
-results = kriging.validate(samples, compare_with=gaussian)  # compare_with is optional
+results = kriging.compare_with_solver(samples, compare_with=gaussian)  # compare_with is optional
 results.metrics()  # rmse, mape_pct, max_abs_error and r2 of each metamodel and coefficient
 results.plot_parity(metamodels=["KGR"])  # "KGR" or "gaussian"; default is all of them
 results.plot_error_distribution(

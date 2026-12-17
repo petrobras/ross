@@ -627,13 +627,13 @@ class CoefficientSurrogate:
             ]
         )
 
-    def validate(self, samples, compare_with=None):
+    def compare_with_solver(self, samples, compare_with=None):
         """Compare the predicted coefficients with the ones of the bearing solver.
 
         Parameters
         ----------
         samples : pandas.DataFrame, dict
-            Validation samples, not used in the training. It needs one entry for
+            Samples solved by the bearing solver, not used in the training. It needs one entry for
             each variable in ``input_variable`` and for each coefficient computed
             by the solver, in SI units. An optional ``frequency`` entry gives the
             speed in rad/s; without it, the speed of the training is used, which
@@ -641,7 +641,7 @@ class CoefficientSurrogate:
         compare_with : CoefficientSurrogate or list of CoefficientSurrogate, optional
             Surrogates of the same bearing, with the same inputs and a different
             metamodel (e.g. a ``"gaussian"`` one to compare with this ``"KGR"``
-            one). Default is to validate only this surrogate.
+            one). Default is to compare only this surrogate.
 
         Returns
         -------
@@ -655,7 +655,7 @@ class CoefficientSurrogate:
         >>> kriging = sg.TiltingPadSurrogate.load("kriging")  # doctest: +SKIP
         >>> gaussian = sg.TiltingPadSurrogate.load("gaussian")  # doctest: +SKIP
         >>> samples = pd.read_csv("validation_samples.csv")  # doctest: +SKIP
-        >>> results = kriging.validate(samples, compare_with=gaussian)  # doctest: +SKIP
+        >>> results = kriging.compare_with_solver(samples, compare_with=gaussian)  # doctest: +SKIP
         >>> results.metrics()  # doctest: +SKIP
         >>> fig = results.plot_parity(metamodels=["KGR"])  # doctest: +SKIP
         """
