@@ -4173,7 +4173,7 @@ def _torque_passed_to_the_integrator(rotor, t, F):
         steady_state=False,
         F=F,
     )
-    return captured["torque"], captured["Ktq"]
+    return captured["torque"]
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -4204,13 +4204,222 @@ def test_run_with_motor_shaft_torque_between_two_opposite_torques(side):
             if a <= sh.n_l and sh.n_r <= b:
                 expected[:, i] -= T
 
-    without, _ = _torque_passed_to_the_integrator(rotor, t, None)
-    with_pairs, _ = _torque_passed_to_the_integrator(rotor, t, F)
+    without = _torque_passed_to_the_integrator(rotor, t, None)
+    with_pairs = _torque_passed_to_the_integrator(rotor, t, F)
 
     # Cumulative sums of torques of order 1e2 N.m: round-off of machine epsilon
     # relative to the largest torque in the shaft.
     scale = max(np.abs(without).max(), np.abs(expected).max())
     assert_allclose(with_pairs - without, expected, atol=1e-12 * scale)
+
+
+@pytest.mark.parametrize("a, b", [(1, 7), (2, 6), (0, 8)])
+def test_run_with_motor_shaft_torque_across_a_gear_mesh(a, b):
+    # Reference: statics of a geared train. A torque T at node a of the driving
+    # shaft and a torque -T * r_a / r_b at node b of the driven shaft deliver no
+    # net power, so the train is in equilibrium. Each shaft is a free body closed
+    # by the mesh torque at its gear (nodes 4 and 5): on the driving shaft the
+    # elements between a and the gear carry -T, on the driven shaft those
+    # between the gear and b carry -T * r_a / r_b, and the others carry none,
+    # the free ends of both shafts included. The motor is at the end of the
+    # driven shaft.
+    motor = motor_example()
+    motor.n = 8
+    rotor = two_shaft_rotor_example().add_motor(motor)
+    r_a = rotor.to_shaft_rotation(1.0, a)
+    r_b = rotor.to_shaft_rotation(1.0, b)
+    t = np.arange(0, 0.05, 1e-3)
+    T = 120.0 + 3000.0 * t
+    F = np.zeros((len(t), rotor.ndof))
+    F[:, rotor.global_dof_mapping[f"theta_{a}"]] += T
+    F[:, rotor.global_dof_mapping[f"theta_{b}"]] -= T * r_a / r_b
+    expected = np.zeros((len(t), len(rotor.shaft_elements)))
+    for i, sh in enumerate(rotor.shaft_elements):
+        if a <= sh.n_l and sh.n_r <= 4:
+            expected[:, i] = -T
+        if 5 <= sh.n_l and sh.n_r <= b:
+            expected[:, i] = T * r_a / r_b
+
+    without = _torque_passed_to_the_integrator(rotor, t, None)
+    with_torques = _torque_passed_to_the_integrator(rotor, t, F)
+
+    # Sums of torques of order 1e2 N.m over the train: round-off of machine
+    # epsilon relative to the largest torque in the shafts.
+    scale = max(np.abs(without).max(), np.abs(expected).max())
+    assert_allclose(with_torques - without, expected, atol=1e-12 * scale)
+
+
+def _two_layer_shaft(n_sections, L):
+    shaft = []
+    for i in range(n_sections):
+        shaft.append(ShaftElement(n=i, L=L, idl=0, odl=0.03, material=steel))
+        shaft.append(ShaftElement(n=i, L=L, idl=0.03, odl=0.05, material=steel))
+    return shaft
+
+
+def _load_rotor(shaft):
+    disks = [
+        DiskElement.from_geometry(n=n, material=steel, width=0.07, i_d=0.05, o_d=0.28)
+        for n in (2, 4)
+    ]
+    bearings = [BearingElement(n=n, kxx=1e6, cxx=0) for n in (0, 6)]
+    return Rotor(shaft, disks, bearings)
+
+
+def _opposite_torques_at_the_ends(rotor, t, T):
+    nodes = sorted(rotor.nodes)
+    F = np.zeros((len(t), rotor.ndof))
+    F[:, rotor.global_dof_mapping[f"theta_{nodes[0]}"]] += T
+    F[:, rotor.global_dof_mapping[f"theta_{nodes[-1]}"]] -= T
+    return F
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_run_with_motor_torque_stiffness_of_layers_is_that_of_the_section(side):
+    # Reference: statics of a free shaft. Equal and opposite torques T at the
+    # end nodes give a section torque of -T in every section (sign of
+    # kt * (theta_r - theta_l)). Layers between the same nodes twist together,
+    # so each one carries J / sum(J) of it, with J = pi * (odl**4 - idl**4) / 32
+    # (G and L are the same in the layers). torque_stiffness(T) is T over the
+    # length, so the stiffness added by the section is torque_stiffness(-T) of
+    # one element, whatever the layers.
+    load = _load_rotor(_two_layer_shaft(6, 0.25))
+    n = min(load.nodes) if side == "left" else max(load.nodes)
+    rotor = load.add_motor(_motor_with_shaft_elements(n))
+    t = np.arange(0, 0.05, 1e-3)
+    T = 250.0 + 800.0 * t
+    F = _opposite_torques_at_the_ends(rotor, t, T)
+
+    sections = {}
+    for sh in rotor.shaft_elements:
+        sections.setdefault((sh.n_l, sh.n_r), sh)
+    assert len(sections) < len(rotor.shaft_elements)
+    unit = np.zeros((rotor.ndof, rotor.ndof))
+    for sh in sections.values():
+        dofs = list(sh.dof_global_index.values())
+        unit[np.ix_(dofs, dofs)] += sh.torque_stiffness(1.0)
+    expected = -T[:, np.newaxis, np.newaxis] * unit
+
+    without = _torque_passed_to_the_integrator(rotor, t, None)
+    with_pair = _torque_passed_to_the_integrator(rotor, t, F)
+    added = np.zeros_like(expected)
+    for i, sh in enumerate(rotor.shaft_elements):
+        dofs = list(sh.dof_global_index.values())
+        added[np.ix_(range(len(t)), dofs, dofs)] += (with_pair - without)[
+            :, i, np.newaxis, np.newaxis
+        ] * sh.torque_stiffness(1.0)
+
+    J = lambda sh: np.pi * (sh.odl**4 - sh.idl**4) / 32
+    J_section = {}
+    for sh in rotor.shaft_elements:
+        J_section[(sh.n_l, sh.n_r)] = J_section.get((sh.n_l, sh.n_r), 0.0) + J(sh)
+    expected_layers = np.array(
+        [-T * J(sh) / J_section[(sh.n_l, sh.n_r)] for sh in rotor.shaft_elements]
+    ).T
+
+    # Cumulative sums of torques of order 1e2 N.m times stiffness ratios and
+    # matrices of order 1 / L: round-off of machine epsilon relative to the
+    # largest term.
+    assert_allclose(with_pair - without, expected_layers, atol=1e-12 * np.abs(T).max())
+    assert_allclose(added, expected, atol=1e-12 * np.abs(expected).max())
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_run_with_motor_applies_the_electric_torque_once_on_a_layered_core(side):
+    # Reference: the electromagnetic torque Te is uniform along the core, so
+    # a node takes Te times half the length of the core sections next to it
+    # over the length of the core. Two layers between the same nodes are one
+    # section and do not change it; the shares add up to Te.
+    reference = motor_example()
+    load = _load_rotor(
+        [ShaftElement(L=0.25, idl=0, odl=0.05, material=steel) for _ in range(6)]
+    )
+    motor = ElectricMotor(
+        core_nodes=[1, 3],
+        n=min(load.nodes) if side == "left" else max(load.nodes),
+        power_rated=reference.power_rated,
+        voltage_rated=reference.voltage_rated,
+        speed_rated=reference.speed_rated,
+        stator_resistance=reference.stator_resistance,
+        rotor_resistance=reference.rotor_resistance,
+        stator_reactance=reference.stator_reactance,
+        rotor_reactance=reference.rotor_reactance,
+        mutual_reactance=reference.mutual_reactance,
+        shaft_elements=_two_layer_shaft(4, 0.1),
+    )
+    rotor = load.add_motor(motor)
+    t = np.arange(0, 0.05, 1e-3)
+
+    captured = {}
+
+    def spy(speed, F, t, **kwargs):
+        captured.update(F=F, t=t)
+        return SimpleNamespace()
+
+    rotor.run_time_response = spy
+    results = rotor.run_with_motor(
+        t=t,
+        unbalance_node=[2],
+        unbalance_magnitude=[0.0],
+        unbalance_phase=[0.0],
+        drive_mode="DOL",
+        steady_state=False,
+    )
+    Te = results.motor_results.sample_at("electric_torque", captured["t"])
+
+    core = sorted(rotor.motor.core_nodes)
+    core = list(range(core[0], core[-1] + 1))
+    pos = {n: rotor.nodes_pos[rotor.nodes.index(n)] for n in core}
+    L_core = abs(pos[core[-1]] - pos[core[0]])
+    expected = dict.fromkeys(core, 0.0)
+    for a, b in zip(core[:-1], core[1:], strict=True):
+        expected[a] += 0.5 * abs(pos[b] - pos[a]) / L_core
+        expected[b] += 0.5 * abs(pos[b] - pos[a]) / L_core
+
+    applied = np.array(
+        [captured["F"][:, rotor.global_dof_mapping[f"theta_{n}"]] for n in core]
+    ).T
+    # Shares of Te of order 1e1 N.m: round-off of machine epsilon.
+    assert_allclose(sum(expected.values()), 1.0)
+    assert_allclose(
+        applied,
+        Te[:, np.newaxis] * np.array([expected[n] for n in core]),
+        atol=1e-12 * np.abs(Te).max(),
+    )
+
+
+def test_run_with_motor_shaft_torque_through_a_coupling():
+    # Reference: statics of a free shaft. Equal and opposite torques T at the
+    # end nodes give a torque of -T in every element, the coupling included.
+    coupling = CouplingElement(
+        m_l=0.5,
+        m_r=0.5,
+        Ip_l=2e-4,
+        Ip_r=2e-4,
+        kt_x=1e7,
+        kt_y=1e7,
+        kr_x=1e4,
+        kr_y=1e4,
+        kr_z=5e3,
+        o_d=0.06,
+        L=0.05,
+    )
+    shaft = [ShaftElement(L=0.25, idl=0, odl=0.05, material=steel) for _ in range(6)]
+    load = _load_rotor([coupling, *shaft])
+    rotor = load.add_motor(_motor_with_shaft_elements(min(load.nodes)))
+    assert any(isinstance(sh, CouplingElement) for sh in rotor.shaft_elements)
+    t = np.arange(0, 0.05, 1e-3)
+    T = 250.0 + 800.0 * t
+    F = _opposite_torques_at_the_ends(rotor, t, T)
+
+    without = _torque_passed_to_the_integrator(rotor, t, None)
+    with_pair = _torque_passed_to_the_integrator(rotor, t, F)
+
+    # Cumulative sums of torques of order 1e2 N.m: round-off of machine epsilon
+    # relative to the largest torque in the shaft.
+    expected = -np.repeat(T[:, np.newaxis], len(rotor.shaft_elements), axis=1)
+    scale = max(np.abs(without).max(), np.abs(expected).max())
+    assert_allclose(with_pair - without, expected, atol=1e-12 * scale)
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -4278,16 +4487,11 @@ def test_torque_stiffness_of_the_integrator_adds_that_of_each_shaft_element():
     torque = np.array(
         [np.linspace(-200.0, 300.0, len(shafts)), np.linspace(50.0, -10.0, len(shafts))]
     )
-    Ktq = np.zeros((len(shafts), rotor.ndof, rotor.ndof))
-    for i, sh in enumerate(shafts):
-        dofs = list(sh.dof_global_index.values())
-        Ktq[i][np.ix_(dofs, dofs)] = sh.torque_stiffness(1.0)
-
     identity = (lambda A: A, lambda f: f, lambda y: y)
     no_force = lambda step, **state: np.zeros(rotor.ndof)
     without, _ = rotor._rotor_system_for_integrate(rotor, speed, t, identity, no_force)
     with_torque, _ = rotor._rotor_system_for_integrate(
-        rotor, speed, t, identity, no_force, torque=torque, Ktq=Ktq
+        rotor, speed, t, identity, no_force, torque=torque
     )
 
     for step in range(len(t)):

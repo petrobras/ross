@@ -3212,6 +3212,18 @@ class Rotor(object):
         """
         return value
 
+    def _gear_meshes(self):
+        """Return the node pairs of the gear meshes.
+
+        A single rotor has none. Geared multi-rotors override this method.
+
+        Returns
+        -------
+        list of tuple
+            Pairs of meshing gear nodes.
+        """
+        return []
+
     def _unbalance_force(self, node, magnitude, phase, omega):
         """Calculate unbalance forces.
 
@@ -3832,11 +3844,16 @@ class Rotor(object):
             accel = np.gradient(speed, t)
 
             torque = kwargs.pop("torque", None)
-            Ktq = kwargs.pop("Ktq", None)
             if torque is None:
                 K_torque = lambda step: 0.0
             else:
-                Ktq = np.array([reduce_matrix(Ke) for Ke in Ktq])
+                Ktq = []
+                for sh in self.shaft_elements:
+                    Ke = np.zeros((self.ndof, self.ndof))
+                    dofs = list(sh.dof_global_index.values())
+                    Ke[np.ix_(dofs, dofs)] = sh.torque_stiffness(1.0)
+                    Ktq.append(reduce_matrix(Ke))
+                Ktq = np.array(Ktq)
                 K_torque = lambda step: np.tensordot(torque[step], Ktq, axes=1)
 
             brgs_with_var_coeffs = tuple(
@@ -5693,16 +5710,24 @@ class Rotor(object):
             for elm in self.shaft_elements
             if core_start <= span(elm)[0] and span(elm)[1] <= core_end
         ]
-        L_core = sum(elm.L for elm in core_shafts)
+        # Layers between the same nodes are one section of the core.
+        core_sections = {(elm.n_l, elm.n_r): elm.L for elm in core_shafts}
+        L_core = sum(core_sections.values())
 
         if L_core > 0:
-            for elm in sorted(core_shafts, key=lambda elm: span(elm)[0]):
-                share = elm.L / L_core
-                F[:, elm.dof_global_index[f"theta_{elm.n_l}"]] += 0.5 * share * Te
-                F[:, elm.dof_global_index[f"theta_{elm.n_r}"]] += 0.5 * share * Te
+            for (n_l, n_r), L in core_sections.items():
+                share = L / L_core
+                convert = 1 / relative_ratio(n_l)
+                F[:, self.global_dof_mapping[f"theta_{n_l}"]] += (
+                    0.5 * share * Te * convert
+                )
+                F[:, self.global_dof_mapping[f"theta_{n_r}"]] += (
+                    0.5 * share * Te * convert
+                )
         else:
             node = direction * core_start
-            F[:, self.global_dof_mapping[f"theta_{node}"]] += Te
+            convert = 1 / relative_ratio(node)
+            F[:, self.global_dof_mapping[f"theta_{node}"]] += Te * convert
 
         # Power is conserved through the gear mesh, so the load torque on a disk
         # is its share of Tl divided by its speed ratio to the motor shaft.
@@ -5722,9 +5747,8 @@ class Rotor(object):
 
         for node, Ip in load_list:
             share = Ip / Ip_dload
-            F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
-                share * Tl / relative_ratio(node)
-            )
+            convert = 1 / relative_ratio(node)
+            F[:, self.global_dof_mapping[f"theta_{node}"]] -= share * Tl * convert
 
         # The viscous torque of the motor model reacts on the bearings, in equal
         # shares, or on the end node of the load if there are none.
@@ -5739,8 +5763,9 @@ class Rotor(object):
 
         for node in bearing_nodes:
             share = 1 / len(bearing_nodes)
+            convert = 1 / relative_ratio(node)
             F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
-                share * Tv / relative_ratio(node)
+                share * Tv * convert
             )
 
         shafts = self.shaft_elements
@@ -5750,30 +5775,21 @@ class Rotor(object):
         node_inertia = self.M()[np.ix_(dofs_theta, dofs_theta)].sum(axis=1)
         node_ratio = np.array([self.to_shaft_rotation(1.0, n) for n in nodes])
         node_accel = np.gradient(speed, t)[:, np.newaxis] * node_ratio
+
         # The rotor accelerates as a rigid body with the motor, so each node
         # takes the inertia torque I * alpha out of the torque applied to it.
         F_theta = F[:, dofs_theta] - node_inertia * node_accel
+        upstream = np.sum(F_theta, axis=1)
 
-        # The torque of each element is the sum of the torques applied
-        # upstream of it, from the motor end, minus the inertia torques, with
-        # the sign of kt * (theta_r - theta_l).
-        if direction == 1:
-            upstream = np.cumsum(F_theta, axis=1)
-            internal_torque = -upstream[:, [self.nodes.index(sh.n_l) for sh in shafts]]
-        else:
-            upstream = np.cumsum(F_theta[:, ::-1], axis=1)[:, ::-1]
-            internal_torque = upstream[:, [self.nodes.index(sh.n_r) for sh in shafts]]
+        theta = shafts[0].dof_mapping()["theta_0"]
+        kt = np.array([sh.K()[theta, theta] for sh in shafts])
+        _, section = np.unique(
+            [(sh.n_l, sh.n_r) for sh in shafts], axis=0, return_inverse=True
+        )
+        kt_section = np.bincount(section, weights=kt)[section]
 
         prescribed_torque = np.array([getattr(sh, "torque", 0.0) for sh in shafts])
-        torque = internal_torque - prescribed_torque[np.newaxis, :]
-
-        Ktq = np.zeros((len(shafts), self.ndof, self.ndof))
-        for i, sh in enumerate(shafts):
-            dofs = list(sh.dof_global_index.values())
-            Ktq[i][np.ix_(dofs, dofs)] = sh.torque_stiffness(1.0)
-
-        kwargs["torque"] = torque
-        kwargs["Ktq"] = Ktq
+        kwargs["torque"] = upstream * kt / kt_section - prescribed_torque
 
         if verbose:
             print("[2/3] Integrating rotor response... ", end="", flush=True)

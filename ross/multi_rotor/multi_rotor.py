@@ -1039,6 +1039,30 @@ class MultiRotor(Rotor):
         """
         return self._node_gear_ratio(node) * value
 
+    def _gear_meshes(self):
+        """Return the node pairs of the gear meshes, nested ones included.
+
+        Returns
+        -------
+        list of tuple
+            Pairs of meshing gear nodes in this MultiRotor numbering.
+
+        Examples
+        --------
+        >>> multi_rotor = two_shaft_rotor_example()
+        >>> multi_rotor._gear_meshes()
+        [(4, 5)]
+        """
+        offset = self.driven_nodes[0] - self.rotors["driven"].nodes[0]
+        return [
+            (self.coupled_nodes[0], self.coupled_nodes[1] + offset),
+            *self.rotors["driving"]._gear_meshes(),
+            *(
+                (a + offset, b + offset)
+                for a, b in self.rotors["driven"]._gear_meshes()
+            ),
+        ]
+
     def _node_gear_ratio(self, node):
         """Return the signed speed ratio of the specified node.
 
