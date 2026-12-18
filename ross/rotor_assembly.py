@@ -5584,7 +5584,9 @@ class Rotor(object):
 
         motor = self.motor
 
-        dofs_theta = [self.global_dof_mapping[f"theta_{n}"] for n in self.nodes]
+        nodes = sorted(self.nodes)
+        theta_dof = {n: self.global_dof_mapping[f"theta_{n}"] for n in nodes}
+        dofs_theta = list(theta_dof.values())
         singular_values = la.svdvals(self.K(0)[:, dofs_theta])
         if np.sum(singular_values <= 1e-9 * singular_values[0]) != 1:
             raise ValueError(
@@ -5598,11 +5600,11 @@ class Rotor(object):
             if node not in self.nodes:
                 raise ValueError(f"'core_nodes' ({node}) is not a node of the rotor.")
 
-        drive_modes = ("DOL", "VFD_VF", "VFD_FOC")
-        if not isinstance(drive_mode, str) or drive_mode.upper() not in drive_modes:
+        drive = drive_mode.upper() if isinstance(drive_mode, str) else None
+        if drive not in ("DOL", "VFD_VF", "VFD_FOC"):
             raise ValueError("drive_mode must be 'DOL', 'VFD_VF' or 'VFD_FOC'.")
 
-        if drive_mode.upper() == "DOL":
+        if drive == "DOL":
             unused = {"time_step": time_step, "frequency_ref": frequency_ref}
             mode_of_unused = "'VFD_VF' or 'VFD_FOC'"
         else:
@@ -5644,44 +5646,35 @@ class Rotor(object):
                     f"'F' must have shape (len(t), ndof) = ({len(t)}, {self.ndof})"
                 )
 
-        frequency_s = Q_(5000, "Hz")
-
         if verbose:
             print("[1/3] Simulating motor...", end="\r", flush=True)
 
-        if drive_mode.upper() == "DOL":
+        motor_kwargs = dict(
+            load_torque_entrance_time=load_torque_entrance_time,
+            load_torque_ratio=load_torque_ratio,
+            Ip_load=Ip_load,
+        )
+        if drive == "DOL":
             motor_results = motor.run_direct_on_line(
                 t,
-                load_torque_entrance_time=load_torque_entrance_time,
-                load_torque_ratio=load_torque_ratio,
-                Ip_load=Ip_load,
                 harmonics=ac_source_harmonics,
                 unbalances=ac_source_unbalances,
-            )
-        elif drive_mode.upper() == "VFD_VF":
-            motor_results = motor.run_with_inverter_vf(
-                t,
-                load_torque_entrance_time=load_torque_entrance_time,
-                load_torque_ratio=load_torque_ratio,
-                Ip_load=Ip_load,
-                frequency_s=frequency_s,
-                time_step=time_step,
-                time_ramp=time_ramp,
-                frequency_ref=frequency_ref,
-            )
-        elif drive_mode.upper() == "VFD_FOC":
-            motor_results = motor.run_with_inverter_foc(
-                t,
-                load_torque_entrance_time=load_torque_entrance_time,
-                load_torque_ratio=load_torque_ratio,
-                Ip_load=Ip_load,
-                frequency_s=frequency_s,
-                time_step=time_step,
-                time_ramp=time_ramp,
-                frequency_ref=frequency_ref,
+                **motor_kwargs,
             )
         else:
-            raise ValueError("drive_mode must be 'DOL', 'VFD_VF' or 'VFD_FOC'.")
+            run_inverter = (
+                motor.run_with_inverter_vf
+                if drive == "VFD_VF"
+                else motor.run_with_inverter_foc
+            )
+            motor_results = run_inverter(
+                t,
+                frequency_s=Q_(5000, "Hz"),
+                time_step=time_step,
+                time_ramp=time_ramp,
+                frequency_ref=frequency_ref,
+                **motor_kwargs,
+            )
 
         if steady_state:
             i = np.where(t >= load_torque_entrance_time)[0]
@@ -5714,20 +5707,16 @@ class Rotor(object):
         core_sections = {(elm.n_l, elm.n_r): elm.L for elm in core_shafts}
         L_core = sum(core_sections.values())
 
+        def add_torque(node, torque):
+            F[:, theta_dof[node]] += torque / relative_ratio(node)
+
         if L_core > 0:
             for (n_l, n_r), L in core_sections.items():
-                share = L / L_core
-                convert = 1 / relative_ratio(n_l)
-                F[:, self.global_dof_mapping[f"theta_{n_l}"]] += (
-                    0.5 * share * Te * convert
-                )
-                F[:, self.global_dof_mapping[f"theta_{n_r}"]] += (
-                    0.5 * share * Te * convert
-                )
+                half_torque = 0.5 * L / L_core * Te
+                add_torque(n_l, half_torque)
+                add_torque(n_r, half_torque)
         else:
-            node = direction * core_start
-            convert = 1 / relative_ratio(node)
-            F[:, self.global_dof_mapping[f"theta_{node}"]] += Te * convert
+            add_torque(direction * core_start, Te)
 
         # Power is conserved through the gear mesh, so the load torque on a disk
         # is its share of Tl divided by its speed ratio to the motor shaft.
@@ -5746,9 +5735,7 @@ class Rotor(object):
         Ip_dload = sum(Ip for _, Ip in load_list)
 
         for node, Ip in load_list:
-            share = Ip / Ip_dload
-            convert = 1 / relative_ratio(node)
-            F[:, self.global_dof_mapping[f"theta_{node}"]] -= share * Tl * convert
+            add_torque(node, -Ip / Ip_dload * Tl)
 
         # The viscous torque of the motor model reacts on the bearings, in equal
         # shares, or on the end node of the load if there are none.
@@ -5762,16 +5749,10 @@ class Rotor(object):
             bearing_nodes = [node_start]
 
         for node in bearing_nodes:
-            share = 1 / len(bearing_nodes)
-            convert = 1 / relative_ratio(node)
-            F[:, self.global_dof_mapping[f"theta_{node}"]] -= (
-                share * Tv * convert
-            )
+            add_torque(node, -Tv / len(bearing_nodes))
 
         shafts = self.shaft_elements
 
-        nodes = sorted(self.nodes)
-        dofs_theta = [self.global_dof_mapping[f"theta_{n}"] for n in nodes]
         node_inertia = self.M()[np.ix_(dofs_theta, dofs_theta)].sum(axis=1)
         node_ratio = np.array([self.to_shaft_rotation(1.0, n) for n in nodes])
         node_accel = np.gradient(speed, t)[:, np.newaxis] * node_ratio
@@ -5779,7 +5760,11 @@ class Rotor(object):
         # The rotor accelerates as a rigid body with the motor, so each node
         # takes the inertia torque I * alpha out of the torque applied to it.
         F_theta = F[:, dofs_theta] - node_inertia * node_accel
-        upstream = np.sum(F_theta, axis=1)
+        upstream = np.zeros_like(F_theta)
+        order = np.arange(len(nodes))[::direction]
+        for prev, cur in zip(order[:-1], order[1:], strict=True):
+            ratio = relative_ratio(nodes[prev]) / relative_ratio(nodes[cur])
+            upstream[:, cur] = upstream[:, prev] * ratio + F_theta[:, cur]
 
         theta = shafts[0].dof_mapping()["theta_0"]
         kt = np.array([sh.K()[theta, theta] for sh in shafts])
@@ -5788,8 +5773,13 @@ class Rotor(object):
         )
         kt_section = np.bincount(section, weights=kt)[section]
 
+        node_index = {n: i for i, n in enumerate(nodes)}
+        feed_nodes = [node_index[sh.n_l if direction == 1 else sh.n_r] for sh in shafts]
+        internal_torque = upstream[:, feed_nodes] * np.round(
+            kt / kt_section, decimals=6
+        )
         prescribed_torque = np.array([getattr(sh, "torque", 0.0) for sh in shafts])
-        kwargs["torque"] = upstream * kt / kt_section - prescribed_torque
+        kwargs["torque"] = internal_torque - prescribed_torque
 
         if verbose:
             print("[2/3] Integrating rotor response... ", end="", flush=True)
