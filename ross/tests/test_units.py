@@ -27,6 +27,20 @@ def test_hz_is_revolutions_per_second(value, unit):
     assert_allclose(Q_(1, "Hz").to("rad/s").m, 2 * np.pi)
 
 
+def test_check_units_converts_tuple_of_quantities():
+    @check_units
+    def limits(oil_supply_temperature=None, frequency=None):
+        return oil_supply_temperature, frequency
+
+    temperature, frequency = limits(
+        oil_supply_temperature=(Q_(30, "degC"), Q_(40, "degC")),
+        frequency=(Q_(60, "RPM"), Q_(120, "RPM")),
+    )
+    assert isinstance(temperature, tuple)
+    assert_allclose(temperature, [303.15, 313.15])
+    assert_allclose(frequency, [2 * np.pi, 4 * np.pi])
+
+
 def test_hz_label():
     assert str(Q_(1, "hertz").units) == "Hz"
     assert f"{Q_(1, 'Hz'):~P}" == "1 Hz"

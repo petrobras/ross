@@ -33,6 +33,10 @@ decimation written in numpy:
 pip install "ross-rotordynamics[downsample]"
 ```
 
+The Kriging metamodel (`ross.surrogates.kriging`) is implemented in ROSS with numpy and scipy only. It follows the `KRG` model of the
+[Surrogate Modeling Toolbox (SMT)](https://github.com/SMTorg/smt) (BSD 3-Clause license, Copyright (c) 2017, SMT developers), which
+is no longer a dependency of ROSS. The license text is kept in the header of `ross/surrogates/kriging.py`.
+
 ## Testing the installation
 
 The test suite is installed together with the package. To check an

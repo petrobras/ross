@@ -1584,16 +1584,19 @@ class FluidFilmBearing(BearingElement):
             }
         )
 
+    @check_units
     def coefficients(self, speed, frequency=None):
         """Return the stiffness and damping matrices at a rotor speed.
 
         Coefficients are interpolated on the element's table; for a 2-D
-        table the excitation ``frequency`` selects the whirl axis.
+        table the excitation ``frequency`` selects the whirl axis. A warning
+        is issued when the requested values fall outside the table, where the
+        coefficients are extrapolated linearly from the end slope.
 
         Parameters
         ----------
         speed : float, pint.Quantity
-            Rotor speed, rad/s.
+            Rotor speed, rad/s. A number is taken as rad/s.
         frequency : float, pint.Quantity, optional
             Excitation (whirl) frequency, rad/s. Default is the rotor speed
             (synchronous evaluation).
@@ -1605,6 +1608,16 @@ class FluidFilmBearing(BearingElement):
         damping : tuple of float
             ``(cxx, cxy, cyx, cyy)``, N*s/m.
         """
+        synchronous_frequency = speed if frequency is None else frequency
+        if self.kxx_interpolated.extrapolates(
+            frequency=synchronous_frequency, speed=speed
+        ):
+            name = self.tag or f"{self.__class__.__name__} at node {self.n}"
+            warnings.warn(
+                f"Extrapolating the coefficients of {name} outside its table "
+                f"(speed {speed:.4g} rad/s, frequency {synchronous_frequency:.4g} "
+                "rad/s). Be careful when post-processing the results."
+            )
         stiffness = tuple(
             float(getattr(self, f"{name}_interpolated")(frequency, speed))
             for name in ("kxx", "kxy", "kyx", "kyy")

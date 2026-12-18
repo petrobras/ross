@@ -4993,3 +4993,20 @@ def test_add_motor_with_shaft_elements_at_a_middle_node_raises():
     load = rotor_example()
     with pytest.raises(ValueError, match="first or the last node"):
         load.add_motor(_motor_with_shaft_elements(3))
+
+
+def test_speed_dependent_stiffness_sums_each_shaft_and_disk_once():
+    """`Ksdt0` holds the `Kst` of every shaft element and the `Kdt` of every disk."""
+    rotor = rotor_example()
+    shafts = np.zeros_like(rotor.Ksdt0)
+    for elm in rotor.shaft_elements:
+        dofs = list(elm.dof_global_index.values())
+        shafts[np.ix_(dofs, dofs)] += elm.Kst()
+    disks = np.zeros_like(rotor.Ksdt0)
+    for elm in rotor.disk_elements:
+        dofs = list(elm.dof_global_index.values())
+        disks[np.ix_(dofs, dofs)] += elm.Kdt()
+
+    assert np.any(shafts)
+    assert np.any(disks)
+    assert_allclose(rotor.Ksdt0, shafts + disks)
