@@ -92,6 +92,8 @@ units = {
     "power": "watt",
     "module": "meter",
     "mesh_damping_ratio": "dimensionless",
+    "hole_area_ratio": "dimensionless",
+    "target_leakage": "kilogram/second",
 }
 for i, unit in zip(["k", "c", "m"], ["N/m", "N*s/m", "kg"], strict=True):
     for j in ["x", "y", "z"]:

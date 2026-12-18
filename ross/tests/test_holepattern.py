@@ -332,7 +332,7 @@ def test_holepattern_gas_composition_derived_properties(holepattern_gas_composit
 def test_holepattern_gas_composition_coefficients_range(holepattern_gas_composition):
     """The leakage of the air seal stays in its range on both backends."""
     assert_allclose(
-        holepattern_gas_composition.seal_leakage[0], 0.634, rtol=0.02
+        holepattern_gas_composition.seal_leakage[0], 0.610, rtol=0.02
     )  # ±2%
 
 
@@ -380,7 +380,7 @@ def test_holepattern_refprop_backend():
 
         holepattern = HolePatternSeal(**COMMON_PARAMS, gas_composition=GAS_COMPOSITION)
 
-        assert_allclose(holepattern.seal_leakage[0], 0.633606, rtol=1e-3)
+        assert_allclose(holepattern.seal_leakage[0], 0.609685, rtol=1e-3)
 
         # Check derived properties
         assert_allclose(holepattern.molar_mass, 28.9586, rtol=1e-3)
@@ -401,7 +401,7 @@ def test_holepattern_heos_backend():
 
         holepattern = HolePatternSeal(**COMMON_PARAMS, gas_composition=GAS_COMPOSITION)
 
-        assert_allclose(holepattern.seal_leakage[0], 0.633636, rtol=1e-3)
+        assert_allclose(holepattern.seal_leakage[0], 0.609739, rtol=1e-3)
 
         # Check derived properties
         assert_allclose(holepattern.molar_mass, 28.9586, rtol=1e-3)
@@ -708,9 +708,9 @@ def test_choked_flow_does_not_depend_on_the_outlet_pressure(exit_loss):
     }
     seals = {
         ratio: HolePatternSeal(**inputs, outlet_pressure=ratio * 70e5)
-        for ratio in (0.30, 0.10)
+        for ratio in (0.25, 0.10)
     }
-    high, low = seals[0.30], seals[0.10]
+    high, low = seals[0.25], seals[0.10]
     # the choke limit is found to 4e-16 p_in (bisection resolution); observed 10+ digits
     assert_allclose(low.seal_leakage[0], high.seal_leakage[0], rtol=1e-9)
     assert_allclose(low.p[0][-1], high.p[0][-1], rtol=1e-9)
@@ -797,14 +797,15 @@ def test_reversed_rotation_mirrors_the_coefficients():
     ],
 )
 def test_childs_wade_frequency_dependence(inputs, damping, table_5_leakage):
-    """Childs and Wade (2004), Figs. 4 and 6 and Table 5.
+    """Childs and Wade (2004), Figs. 4 and 6 and Table 5 under smooth Moody stator.
 
     The paper prints no coefficient tables. The damping values (Hz, kN s/m)
     are the means of groups of markers read from the figures (300 dpi page
-    images, axes calibrated on the ticks). The model treats the stator as a
-    smooth wall at a quarter of the Moody friction (#1475 M4), so the damping
-    and the leakage are high; the bounds below hold that known offset, and
-    the frequency trends are checked strictly.
+    images, axes calibrated on the ticks). Under legacy inputs without hole
+    geometry or Blasius parameters, the solver treats the stator as a smooth
+    Moody wall, so the damping and the leakage remain above the rough
+    hole-pattern test data; the bounds below hold that smooth-wall offset,
+    and the frequency trends are checked strictly.
     """
     read_hz = np.array([f for f, _ in damping])
     read_damping = 1e3 * np.array([c for _, c in damping])
@@ -828,8 +829,9 @@ def test_childs_wade_frequency_dependence(inputs, damping, table_5_leakage):
     effective = cxx - kxy / (2 * np.pi * frequency_hz)
     assert effective[0] < 0 < effective[-1], effective
 
-    # observed 1.86 (Fig. 4) and 1.76 (Fig. 6); high because of M4
-    assert 1.5 < seal.seal_leakage[0] / table_5_leakage < 2.1, seal.seal_leakage
+    # smooth-wall Moody stator still leaks more than a hole-pattern stator
+    # (observed 1.62 for Fig. 4 and 1.45 for Fig. 6)
+    assert 1.3 < seal.seal_leakage[0] / table_5_leakage < 1.8, seal.seal_leakage
 
 
 def _simpson(values, dz):
@@ -1331,8 +1333,8 @@ def test_real_gas_table_floor_at_the_critical_pressure(heos):
     from CoolProp.CoolProp import PropsSI
 
     cases = [
-        ({"methane": 1.0}, "Methane", 50e6, 300.0, (5e6, 11e6)),
-        ({"nitrogen": 1.0}, "Nitrogen", 30e6, 200.0, (3e6, 7e6)),
+        ({"methane": 1.0}, "Methane", 50e6, 300.0, (5e6, 10e6)),
+        ({"nitrogen": 1.0}, "Nitrogen", 30e6, 200.0, (3e6, 6e6)),
     ]
     for composition, name, inlet, temperature, outlets in cases:
         seals = [
@@ -1717,3 +1719,424 @@ def test_failed_speeds_of_a_pool_run_warn_in_the_caller():
     assert len(messages) == len(speeds), messages
     assert all("no positive viscosity" in message for message in messages)
     assert all(np.isnan(row[0]["kxx"]) for row in rows)
+
+
+def test_shear_blasius_and_moody_exact_formulas():
+    """Verify HolePatternSolver.shear() against analytical Fanning formulas."""
+    from ross.seals.holepattern_seal import (
+        MOODY_FRICTION_COEFFICIENT,
+        MOODY_ROUGHNESS_SCALE,
+        MOODY_VISCOSITY_SCALE,
+    )
+
+    h, rho, mu, u, w, surface_speed = 2.0e-4, 40.0, 1.8e-5, 120.0, 60.0, 110.0
+    us = np.hypot(u, w)
+    w_rel = w - surface_speed
+    ur = np.hypot(u, w_rel)
+
+    ns, ms = 0.0785, -0.1101
+    nr, mr = 0.0586, -0.217
+    scale = 1.35
+    seal_blasius = _unsolved(
+        **FIG4,
+        friction_model="blasius",
+        stator_blasius=(ns, ms),
+        rotor_blasius=(nr, mr),
+        stator_friction_scale=scale,
+    )
+    tx, tt, trt = seal_blasius.solver.shear(h, rho, mu, u, w, surface_speed)
+    re_s = 2.0 * rho * us * h / mu
+    re_r = 2.0 * rho * ur * h / mu
+    stator_ref = 0.5 * rho * us * ns * (re_s**ms) * scale
+    rotor_ref = 0.5 * rho * ur * nr * (re_r**mr)
+    assert_allclose(tx, u * (stator_ref + rotor_ref), rtol=1e-14)
+    assert_allclose(tt, w * stator_ref + w_rel * rotor_ref, rtol=1e-14)
+    assert_allclose(trt, w_rel * rotor_ref, rtol=1e-14)
+    assert seal_blasius.solver.shear(h, rho, mu, 0.0, 0.0, 0.0) == (0.0, 0.0, 0.0)
+
+    er, es, m_scale = 2.0e-3, 1.5e-2, 2.5
+    seal_moody = _unsolved(
+        **dict(FIG4, relative_roughness=er),
+        friction_model="moody",
+        stator_relative_roughness=es,
+        stator_friction_scale=m_scale,
+    )
+    tx_m, tt_m, trt_m = seal_moody.solver.shear(h, rho, mu, u, w, surface_speed)
+    viscous = MOODY_VISCOSITY_SCALE * mu / (rho * h)
+    fs = MOODY_FRICTION_COEFFICIENT * (
+        1.0 + (MOODY_ROUGHNESS_SCALE * es + viscous / us) ** (1.0 / 3.0)
+    )
+    fr = MOODY_FRICTION_COEFFICIENT * (
+        1.0 + (MOODY_ROUGHNESS_SCALE * er + viscous / ur) ** (1.0 / 3.0)
+    )
+    s_ref = 0.5 * rho * us * fs * m_scale
+    r_ref = 0.5 * rho * ur * fr
+    assert_allclose(tx_m, u * (s_ref + r_ref), rtol=1e-14)
+    assert_allclose(tt_m, w * s_ref + w_rel * r_ref, rtol=1e-14)
+    assert_allclose(trt_m, w_rel * r_ref, rtol=1e-14)
+
+    # Symmetry check: identical smooth walls at zero shaft speed share axial shear equally.
+    smooth_moody = _unsolved(**FIG4, friction_model="moody")
+    tx_s, tt_s, trt_s = smooth_moody.solver.shear(h, rho, mu, u, 0.0, 0.0)
+    f_smooth = MOODY_FRICTION_COEFFICIENT * (1.0 + (viscous / u) ** (1.0 / 3.0))
+    assert_allclose(tx_s, 2.0 * (0.5 * rho * u * u * f_smooth), rtol=1e-14)
+    assert tt_s == 0.0 and trt_s == 0.0
+
+
+def test_moody_stator_roughness_and_scale_reduce_leakage():
+    """Higher Moody stator roughness or scale reduces leakage monotonically."""
+    quarter = HolePatternSeal(
+        **FIG4, friction_model="moody", stator_friction_scale=0.25
+    )
+    smooth = HolePatternSeal(**FIG4, friction_model="moody")
+    rough = HolePatternSeal(
+        **FIG4, friction_model="moody", stator_relative_roughness=0.05
+    )
+    scaled = HolePatternSeal(**FIG4, friction_model="moody", stator_friction_scale=4.0)
+    assert quarter.seal_leakage[0] > smooth.seal_leakage[0] > rough.seal_leakage[0]
+    assert smooth.seal_leakage[0] > scaled.seal_leakage[0]
+
+
+def test_childs_wade_blasius_validation():
+    """Validate Blasius friction against Childs & Wade (2004), Table 5, Fig. 4 and Table 6.
+
+    Reference: D. W. Childs and J. Wade, ASME J. Tribol. 126(2):326-333 (2004).
+    Eq. (8) gives the published Blasius parameters: rotor (0.0586, -0.217),
+    stator (0.0785, -0.1101).
+    """
+    # Table 5 leakage for 0.20 mm clearance across all three speeds (rpm, T_in C, measured kg/s)
+    table5_020 = [
+        (10200.0, 17.44, 0.436),
+        (15200.0, 19.94, 0.429),
+        (20200.0, 19.06, 0.409),
+    ]
+    for rpm, t_c, measured in table5_020:
+        seal = HolePatternSeal(
+            **dict(
+                FIG4,
+                inlet_temperature=t_c + 273.15,
+                speed=Q_([rpm], "RPM"),
+            ),
+            stator_blasius=(0.0785, -0.1101),
+            rotor_blasius=(0.0586, -0.217),
+        )
+        assert seal.friction_model == "blasius"
+        assert_allclose(seal.seal_leakage[0], measured, rtol=0.10, err_msg=f"{rpm} rpm")
+
+    # Fig. 4 frequency-dependent k (MN/m) and C (kN s/m) and Table 6 Ceff crossover (95 Hz)
+    read_k = [
+        (27.9, 21.17e6),
+        (92.9, 16.89e6),
+        (145.0, 13.47e6),
+        (209.7, 10.05e6),
+        (284.0, 8.10e6),
+    ]
+    read_c = [
+        (28.6, 32.80e3),
+        (91.8, 27.31e3),
+        (145.0, 21.45e3),
+        (210.8, 16.84e3),
+        (285.4, 12.17e3),
+    ]
+    freqs_hz = np.arange(20.0, 301.0, 5.0)
+    seal = HolePatternSeal(
+        **FIG4,
+        frequency=2.0 * np.pi * freqs_hz,
+        stator_blasius=(0.0785, -0.1101),
+        rotor_blasius=(0.0586, -0.217),
+    )
+    kxx = np.asarray(seal.kxx)[0]
+    kxy = np.asarray(seal.kxy)[0]
+    cxx = np.asarray(seal.cxx)[0]
+
+    assert np.all(np.diff(kxx) > 0)
+    assert np.all(np.diff(kxy) < 0)
+    assert np.all(np.diff(cxx) < 0)
+
+    for f_hz, k_meas in read_k:
+        assert_allclose(np.interp(f_hz, freqs_hz, kxy), k_meas, rtol=0.15)
+    for f_hz, c_meas in read_c:
+        assert_allclose(np.interp(f_hz, freqs_hz, cxx), c_meas, rtol=0.20)
+
+    # Table 6: measured Ceff crossover at 20,200 rpm, preswirl 0.598 is 95 Hz (+/- 5 Hz)
+    ceff = cxx - kxy / (2.0 * np.pi * freqs_hz)
+    idx = int(np.where((ceff[:-1] < 0.0) & (ceff[1:] >= 0.0))[0][0])
+    crossover_hz = freqs_hz[idx] + (-ceff[idx]) * (
+        freqs_hz[idx + 1] - freqs_hz[idx]
+    ) / (ceff[idx + 1] - ceff[idx])
+    assert abs(crossover_hz - 95.0) < 10.0, crossover_hz
+
+
+def test_estimate_hole_pattern_blasius_exact_and_log_f_interpolation():
+    """Verify exact table recovery, log-f interpolation bounds, units, and warnings."""
+    from ross.seals.holepattern_seal import (
+        BLASIUS_LITERATURE_DATA,
+        DEFAULT_ROTOR_BLASIUS,
+        estimate_hole_pattern_blasius,
+    )
+
+    for entry in BLASIUS_LITERATURE_DATA:
+        ns, ms = estimate_hole_pattern_blasius(
+            hole_diameter=entry["hole_diameter"],
+            hole_depth=entry["hole_depth"],
+            hole_area_ratio=entry["hole_area_ratio"],
+            radial_clearance=entry["radial_clearance"],
+        )
+        assert_allclose(ns, entry["ns"], rtol=1e-12, err_msg=entry["source"])
+        assert_allclose(ms, entry["ms"], rtol=1e-12, err_msg=entry["source"])
+
+    ns_q, ms_q = estimate_hole_pattern_blasius(
+        hole_diameter=Q_(3.18, "mm"),
+        hole_depth=Q_(3.30, "mm"),
+        hole_area_ratio=Q_(0.684, "dimensionless"),
+        radial_clearance=Q_(0.20, "mm"),
+    )
+    assert_allclose((ns_q, ms_q), (0.0785, -0.1101), rtol=1e-12)
+
+    assert (
+        estimate_hole_pattern_blasius(3.18e-3, 0.0, 0.684, 0.20e-3)
+        == DEFAULT_ROTOR_BLASIUS
+    )
+    assert (
+        estimate_hole_pattern_blasius(3.18e-3, 3.30e-3, 0.0, 0.20e-3)
+        == DEFAULT_ROTOR_BLASIUS
+    )
+
+    re_grid = np.geomspace(1.0e4, 1.0e5, 25)
+    f_table = np.array(
+        [e["ns"] * (re_grid ** e["ms"]) for e in BLASIUS_LITERATURE_DATA]
+    )
+    f_min, f_max = f_table.min(axis=0), f_table.max(axis=0)
+
+    mid_geoms = [
+        (3.18e-3, 2.0e-3, 0.50, 0.25e-3),
+        (5.0e-3, 2.5e-3, 0.45, 0.30e-3),
+        (1.59e-3, 2.03e-3, 0.43, 0.203e-3),
+    ]
+    for d, hd, gamma, cr in mid_geoms:
+        ns, ms = estimate_hole_pattern_blasius(d, hd, gamma, cr)
+        f_interp = ns * (re_grid**ms)
+        assert np.all(
+            (f_interp >= f_min * (1 - 1e-12)) & (f_interp <= f_max * (1 + 1e-12))
+        )
+
+    # Naive linear interpolation of (ns, ms) between Childs & Wade and Childs & Kim
+    # overshoots both tabulated friction factors at Re = 1e5.
+    e_cw, e_ck = BLASIUS_LITERATURE_DATA[0], BLASIUS_LITERATURE_DATA[2]
+    f_cw = e_cw["ns"] * (1.0e5 ** e_cw["ms"])
+    f_ck = e_ck["ns"] * (1.0e5 ** e_ck["ms"])
+    f_naive = (0.5 * (e_cw["ns"] + e_ck["ns"])) * (
+        1.0e5 ** (0.5 * (e_cw["ms"] + e_ck["ms"]))
+    )
+    assert f_naive > max(f_cw, f_ck)
+
+    oob_cases = [
+        (3.18e-3, 3.30e-3, 0.95, 0.20e-3, "hole_area_ratio"),
+        (1.59e-3, 4.00e-3, 0.50, 0.20e-3, "hole_depth/hole_diameter"),
+        (15.0e-3, 3.00e-3, 0.50, 0.10e-3, "radial_clearance/hole_diameter"),
+    ]
+    for d, hd, gamma, cr, pattern in oob_cases:
+        with pytest.warns(UserWarning, match=pattern):
+            ns, ms = estimate_hole_pattern_blasius(d, hd, gamma, cr)
+        f_clamped = ns * (re_grid**ms)
+        assert np.all(
+            (f_clamped >= f_min * (1 - 1e-12)) & (f_clamped <= f_max * (1 + 1e-12))
+        )
+
+    for bad in (
+        (0.0, 3.3e-3, 0.684, 0.2e-3),
+        (3.18e-3, -1.0e-3, 0.684, 0.2e-3),
+        (3.18e-3, 3.3e-3, 1.2, 0.2e-3),
+        (3.18e-3, 3.3e-3, 0.684, -0.1e-3),
+    ):
+        with pytest.raises(ValueError):
+            estimate_hole_pattern_blasius(*bad)
+
+
+def _without_legacy_cells(inputs):
+    """Strip legacy cell/roughness keys when supplying explicit hole geometry."""
+    return {
+        k: v
+        for k, v in inputs.items()
+        if k not in ("cell_length", "cell_width", "cell_depth", "relative_roughness")
+    }
+
+
+def test_hole_pattern_geometry_auto_lookup_in_seal():
+    """Hole-pattern geometric inputs auto-compute cell_depth and resolve Blasius."""
+    seal = HolePatternSeal(
+        **_without_legacy_cells(FIG4),
+        hole_diameter=Q_(3.18, "mm"),
+        hole_depth=Q_(3.30, "mm"),
+        hole_area_ratio=0.684,
+    )
+    assert seal.friction_model == "blasius"
+    assert_allclose(seal.cell_depth, 3.30e-3 * 0.684, rtol=1e-12)
+    assert_allclose(seal.stator_blasius, (0.0785, -0.1101), rtol=1e-2)
+    assert seal.rotor_blasius == (0.0586, -0.217)
+    assert_allclose(seal.seal_leakage[0], 0.409, rtol=0.05)
+
+    seal_010 = HolePatternSeal(
+        **_without_legacy_cells(FIG6),
+        hole_diameter=3.18e-3,
+        hole_depth=3.30e-3,
+        hole_area_ratio=0.684,
+    )
+    f_020 = seal.stator_blasius[0] * (1.0e5 ** seal.stator_blasius[1])
+    f_010 = seal_010.stator_blasius[0] * (1.0e5 ** seal_010.stator_blasius[1])
+    assert f_010 < f_020
+
+
+@pytest.mark.parametrize("gas_name", ["air", "methane"])
+def test_blasius_static_stiffness_and_conservation(heos, gas_name):
+    """Static perturbation self-consistency and integral conservation under Blasius."""
+    radius = 1e5
+    if gas_name == "air":
+        inputs = dict(
+            FIG4,
+            stator_blasius=(0.0785, -0.1101),
+            rotor_blasius=(0.0586, -0.217),
+        )
+    else:
+        inputs = dict(
+            METHANE,
+            gas_model="real",
+            stator_blasius=(0.0785, -0.1101),
+            rotor_blasius=(0.0586, -0.217),
+        )
+    speed = 110.0 / radius
+
+    phys_seal = HolePatternSeal(**inputs)
+    phys_speed = float(np.atleast_1d(phys_seal.speed)[0])
+    residuals = _conservation_residuals(phys_seal, phys_speed)
+    assert residuals["mass"] < 1e-12, residuals
+    # Simpson quadrature + RK4 error under steep rough-stator inlet swirl decay
+    # (observed 1.7e-6 at nz=80, decaying as O(dz^4) to 1.1e-7 at nz=160)
+    for name in ("momentum", "total_enthalpy", "swirl"):
+        assert abs(residuals[name]) < 1e-5, (name, residuals)
+
+    large_r = dict(inputs, shaft_diameter=2.0 * radius, speed=[speed])
+    error = {nz: _static_stiffness_error(large_r, speed, nz) for nz in (40, 80)}
+    assert error[80] < 1e-3, error
+    assert error[80] < 0.4 * error[40], error
+
+
+def test_from_leakage_calibration_blasius_moody_and_real_gas(heos):
+    """Calibrate stator friction to match a target leakage in Blasius, Moody, and real gas."""
+    cal_010 = HolePatternSeal.from_leakage(
+        target_leakage=Q_(0.175, "kg/s"),
+        **FIG6,
+        stator_blasius=(0.0785, -0.1101),
+    )
+    assert cal_010.friction_model == "blasius"
+    assert_allclose(cal_010.seal_leakage[0], 0.175, rtol=1e-5)
+    assert cal_010.stator_blasius[1] == -0.1101
+    assert cal_010.stator_blasius[0] < 0.0785
+
+    freqs_hz = np.arange(30.0, 201.0, 10.0)
+    cal_020 = HolePatternSeal.from_leakage(
+        target_leakage=0.409,
+        **FIG4,
+        frequency=2.0 * np.pi * freqs_hz,
+    )
+    assert_allclose(cal_020.seal_leakage[0], 0.409, rtol=1e-5)
+    kxy = np.asarray(cal_020.kxy)[0]
+    cxx = np.asarray(cal_020.cxx)[0]
+    ceff = cxx - kxy / (2.0 * np.pi * freqs_hz)
+    idx = int(np.where((ceff[:-1] < 0.0) & (ceff[1:] >= 0.0))[0][0])
+    crossover_hz = freqs_hz[idx] + (-ceff[idx]) * (
+        freqs_hz[idx + 1] - freqs_hz[idx]
+    ) / (ceff[idx + 1] - ceff[idx])
+    assert abs(crossover_hz - 95.0) < 10.0, crossover_hz
+
+    cal_moody = HolePatternSeal.from_leakage(
+        target_leakage=0.409,
+        friction_model="moody",
+        **FIG4,
+    )
+    assert cal_moody.friction_model == "moody"
+    assert cal_moody.stator_friction_scale > 1.0
+    assert_allclose(cal_moody.seal_leakage[0], 0.409, rtol=1e-5)
+
+    ref_methane = HolePatternSeal(
+        **METHANE,
+        gas_model="real",
+        stator_blasius=(0.0785, -0.1101),
+    )
+    target_real = 0.90 * ref_methane.seal_leakage[0]
+    cal_real = HolePatternSeal.from_leakage(
+        target_leakage=target_real,
+        **METHANE,
+        gas_model="real",
+        stator_blasius=(0.0785, -0.1101),
+    )
+    assert cal_real.gas_model == "real"
+    assert_allclose(cal_real.seal_leakage[0], target_real, rtol=1e-5)
+    assert cal_real.stator_blasius[0] > 0.0785
+
+    with pytest.raises(ValueError, match="could not be bracketed"):
+        HolePatternSeal.from_leakage(
+            target_leakage=10.0,
+            **FIG4,
+            scale_bounds=(0.5, 2.0),
+        )
+
+
+def test_blasius_save_load_pickle_and_validation(tmp_path):
+    """Save/load round-trip, pickling, backwards compatibility, and error checks."""
+    base = _without_legacy_cells(FIG4)
+    seal = HolePatternSeal(
+        **base,
+        hole_diameter=3.18e-3,
+        hole_depth=3.30e-3,
+        hole_area_ratio=0.684,
+        nz=20,
+    )
+    file = tmp_path / "holepattern_blasius.toml"
+    seal.save(file)
+    loaded = HolePatternSeal.load(file)
+    assert isinstance(loaded, HolePatternSeal)
+    assert loaded.friction_model == "blasius"
+    assert_allclose(loaded.stator_blasius, seal.stator_blasius)
+    assert_allclose(loaded.rotor_blasius, seal.rotor_blasius)
+    assert_allclose(loaded.hole_diameter, 3.18e-3)
+    assert_allclose(loaded.hole_depth, 3.30e-3)
+    assert_allclose(loaded.hole_area_ratio, 0.684)
+    assert_allclose(loaded.kxx, seal.kxx)
+    assert_allclose(loaded.seal_leakage, seal.seal_leakage)
+
+    speed = _rad(20200)
+    copied = pickle.loads(pickle.dumps(seal.solver))
+    assert copied.solve(speed)["kxx"] == seal.solver.solve(speed)["kxx"]
+
+    moody = HolePatternSeal(
+        **dict(COMMON_PARAMS, nz=20),
+        **MANUAL_PARAMS,
+        stator_relative_roughness=0.02,
+        stator_friction_scale=1.5,
+    )
+    file_m = tmp_path / "holepattern_moody.toml"
+    moody.save(file_m)
+    loaded_m = HolePatternSeal.load(file_m)
+    assert isinstance(loaded_m, HolePatternSeal)
+    assert loaded_m.friction_model == "moody"
+    assert loaded_m.stator_blasius is None
+    assert loaded_m.stator_relative_roughness == 0.02
+    assert loaded_m.stator_friction_scale == 1.5
+
+    with pytest.warns(UserWarning, match="Childs & Wade"):
+        fallback = _unsolved(**FIG4, friction_model="blasius")
+    assert fallback.stator_blasius == (0.0785, -0.1101)
+
+    with pytest.raises(ValueError, match="Invalid friction_model"):
+        _unsolved(**FIG4, friction_model="darcy")
+    with pytest.raises(ValueError, match="cannot be used with friction_model='moody'"):
+        _unsolved(**FIG4, friction_model="moody", stator_blasius=(0.0785, -0.1101))
+    with pytest.raises(ValueError, match="stator_relative_roughness"):
+        _unsolved(**FIG4, friction_model="blasius", stator_relative_roughness=0.01)
+    with pytest.raises(ValueError, match="must be positive"):
+        _unsolved(**FIG4, stator_blasius=(-0.05, -0.1))
+    with pytest.raises(ValueError, match="stator_friction_scale"):
+        _unsolved(**FIG4, stator_friction_scale=0.0)
+    with pytest.raises(TypeError, match="cell_depth"):
+        HolePatternSeal(**base, kxx=0.0, cxx=0.0)

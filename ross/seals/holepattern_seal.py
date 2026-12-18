@@ -16,11 +16,80 @@ from ross.seals.gas_model import (
 from ross.seals.solver_tools import solve_frequencies
 from ross.units import check_units
 
-__all__ = ["HolePatternSeal"]
+__all__ = ["HolePatternSeal", "estimate_hole_pattern_blasius"]
 
 MOODY_FRICTION_COEFFICIENT = 1.375e-3
 MOODY_ROUGHNESS_SCALE = 1.0e4
 MOODY_VISCOSITY_SCALE = 5.0e5
+DEFAULT_ROTOR_BLASIUS = (0.0586, -0.217)
+DEFAULT_STATOR_BLASIUS = (0.0785, -0.1101)
+BLASIUS_REFERENCE_REYNOLDS = (1.0e4, 1.0e5)
+
+# Published textured-stator Fanning Blasius friction-factor datasets
+# (f_s = n_s * Re_s**m_s with tau_s = 0.5 * rho * V_s**2 * f_s and
+# Re_s = 2 * rho * V_s * H / mu). Every entry is taken from a primary ASME
+# publication.
+BLASIUS_LITERATURE_DATA = (
+    {
+        "source": "Childs & Wade (2004), ASME J. Tribol. 126(2):326-333, Eq. (8)",
+        "surface": "hole_pattern",
+        "hole_diameter": 3.18e-3,
+        "hole_depth": 3.30e-3,
+        "hole_area_ratio": 0.684,
+        "radial_clearance": 0.20e-3,
+        "ns": 0.0785,
+        "ms": -0.1101,
+    },
+    {
+        "source": (
+            "Vannarsdall & Childs (2012), ASME Turbo Expo GT2012-68208 "
+            "(Asirvatham, Childs & Phillips 2011, GT2011-45213)"
+        ),
+        "surface": "hole_pattern",
+        "hole_diameter": 12.15e-3,
+        "hole_depth": 1.90e-3,
+        "hole_area_ratio": 0.750,
+        "radial_clearance": 0.254e-3,
+        "ns": 0.0301,
+        "ms": -0.124,
+    },
+    {
+        "source": "Childs & Kim (1985), ASME J. Tribol. 107(3):296-306, Table 1 & Fig. 6(c)",
+        "surface": "hole_pattern",
+        "hole_diameter": 2.79e-3,
+        "hole_depth": 1.00e-3,
+        "hole_area_ratio": 0.193,
+        "radial_clearance": 0.527e-3,
+        "ns": 0.0150,
+        "ms": 0.0190,
+    },
+    {
+        "source": (
+            "D'Souza & Childs (2002), ASME J. Tribol. 124(3):524-529, Eq. (19) "
+            "(Ha & Childs 1992, ASME J. Tribol. 114(4):722-730, Test 4)"
+        ),
+        "surface": "honeycomb",
+        "hole_diameter": 1.57e-3,
+        "hole_depth": 2.29e-3,
+        "hole_area_ratio": 0.840,
+        "radial_clearance": 0.25e-3,
+        "ns": 0.0776,
+        "ms": -0.1465,
+    },
+    {
+        "source": (
+            "D'Souza & Childs (2002), ASME J. Tribol. 124(3):524-529, Eq. (20) "
+            "(Ha & Childs 1992, ASME J. Tribol. 114(4):722-730, Test 5)"
+        ),
+        "surface": "honeycomb",
+        "hole_diameter": 1.57e-3,
+        "hole_depth": 2.29e-3,
+        "hole_area_ratio": 0.840,
+        "radial_clearance": 0.38e-3,
+        "ns": 0.0973,
+        "ms": -0.1277,
+    },
+)
 CHOKED_MZ2_LIMIT = 0.98
 COEFFICIENT_NAMES = (
     "kxx",
@@ -45,6 +114,210 @@ _FIRST_STEP_FLOOR = 1.0e-8
 _TABLE_ATTEMPTS = 5
 _ZERO_FREQUENCY_STEP = 1.0e-9
 _BISECTION_RESOLUTION = 4.0e-16
+
+
+def _validate_blasius_pair(pair, name):
+    """Validate and normalize a ``(n, m)`` Blasius friction-factor pair."""
+    if isinstance(pair, (str, bytes)):
+        raise ValueError(f"{name} must be a (n, m) pair of numbers, got {pair!r}.")
+    try:
+        values = tuple(pair)
+    except TypeError:
+        raise ValueError(
+            f"{name} must be a (n, m) pair of numbers, got {pair!r}."
+        ) from None
+    if len(values) != 2:
+        raise ValueError(f"{name} must have length 2, got {len(values)}.")
+    try:
+        n_val, m_val = float(values[0]), float(values[1])
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{name} entries must be real numbers, got {pair!r}."
+        ) from None
+    if not (math.isfinite(n_val) and math.isfinite(m_val)):
+        raise ValueError(f"{name} entries must be finite, got {pair!r}.")
+    if n_val <= 0.0:
+        raise ValueError(f"{name} coefficient n must be positive, got {n_val!r}.")
+    return (n_val, m_val)
+
+
+@check_units
+def estimate_hole_pattern_blasius(
+    hole_diameter,
+    hole_depth,
+    hole_area_ratio,
+    radial_clearance,
+):
+    """Estimate stator Blasius friction coefficients ``(ns, ms)`` from hole geometry.
+
+    Interpolates published textured-stator Fanning friction-factor datasets
+    (:data:`BLASIUS_LITERATURE_DATA`) in ``log(f_s)`` space rather than
+    interpolating the strongly correlated ``(ns, ms)`` parameters directly.
+    Each dataset is evaluated at the reference Reynolds numbers ``1e4`` and
+    ``1e5``, ``log(f_s)`` is interpolated with inverse-distance-squared
+    weights over the normalized dimensionless coordinates
+    ``(hole_area_ratio, log(hole_depth / hole_diameter),
+    log(radial_clearance / hole_diameter))``, and the effective ``(ns, ms)``
+    pair is recovered from the interpolated ``log(f_s)`` values.
+
+    When any dimensionless coordinate falls outside the tabulated range, that
+    coordinate is clamped to the tabulated boundary and a ``UserWarning`` is
+    emitted so the lookup never silently extrapolates. A smooth stator
+    (``hole_depth == 0`` or ``hole_area_ratio == 0``) returns
+    :data:`DEFAULT_ROTOR_BLASIUS`.
+
+    Parameters
+    ----------
+    hole_diameter : float, pint.Quantity
+        Diameter of the stator holes or honeycomb cell width (m).
+    hole_depth : float, pint.Quantity
+        Depth of the stator holes (m).
+    hole_area_ratio : float, pint.Quantity
+        Fraction of the stator surface area occupied by holes, dimensionless
+        in ``[0, 1]``.
+    radial_clearance : float, pint.Quantity
+        Nominal radial clearance of the seal (m).
+
+    Returns
+    -------
+    stator_blasius : tuple of float
+        Estimated ``(ns, ms)`` for ``f_s = ns * Re_s**ms`` in the Fanning
+        convention (``tau_s = 0.5 * rho * V_s**2 * f_s``,
+        ``Re_s = 2 * rho * V_s * H / mu``).
+
+    References
+    ----------
+    Childs, D. W. and Kim, C. H. (1985). Analysis and testing for
+    rotordynamic coefficients of turbulent annular seals with different,
+    directionally-homogeneous surface-roughness treatment for rotor and
+    stator elements. Journal of Tribology, 107(3), 296-306.
+
+    Ha, T. W. and Childs, D. W. (1992). Friction-factor data for flat-plate
+    tests of smooth and honeycomb surfaces. Journal of Tribology, 114(4),
+    722-730.
+
+    D'Souza, R. J. and Childs, D. W. (2002). A comparison of rotordynamic-
+    coefficient predictions for annular honeycomb gas seals using three
+    different friction-factor models. Journal of Tribology, 124(3), 524-529.
+
+    Childs, D. W. and Wade, J. (2004). Rotordynamic-coefficient and leakage
+    characteristics for hole-pattern-stator annular gas seals: measurements
+    versus predictions. Journal of Tribology, 126(2), 326-333.
+
+    Vannarsdall, M. and Childs, D. W. (2012). Static and rotordynamic
+    characteristics for a new hole-pattern annular gas seal design
+    incorporating larger diameter holes. ASME Turbo Expo, GT2012-68208.
+
+    Examples
+    --------
+    >>> from ross.seals.holepattern_seal import estimate_hole_pattern_blasius
+    >>> ns, ms = estimate_hole_pattern_blasius(3.18e-3, 3.30e-3, 0.684, 0.20e-3)
+    >>> round(ns, 4), round(ms, 4)
+    (0.0785, -0.1101)
+    """
+    hole_diameter = float(hole_diameter)
+    hole_depth = float(hole_depth)
+    hole_area_ratio = float(hole_area_ratio)
+    radial_clearance = float(radial_clearance)
+
+    if not (math.isfinite(hole_diameter) and hole_diameter > 0.0):
+        raise ValueError(f"hole_diameter must be positive, got {hole_diameter!r}.")
+    if not (math.isfinite(hole_depth) and hole_depth >= 0.0):
+        raise ValueError(f"hole_depth must be non-negative, got {hole_depth!r}.")
+    if not (math.isfinite(hole_area_ratio) and 0.0 <= hole_area_ratio <= 1.0):
+        raise ValueError(
+            f"hole_area_ratio must lie in [0, 1], got {hole_area_ratio!r}."
+        )
+    if not (math.isfinite(radial_clearance) and radial_clearance > 0.0):
+        raise ValueError(
+            f"radial_clearance must be positive, got {radial_clearance!r}."
+        )
+
+    if hole_depth == 0.0 or hole_area_ratio == 0.0:
+        return DEFAULT_ROTOR_BLASIUS
+
+    depth_ratio = hole_depth / hole_diameter
+    clearance_ratio = radial_clearance / hole_diameter
+
+    table_coords = np.array(
+        [
+            [
+                entry["hole_area_ratio"],
+                math.log(entry["hole_depth"] / entry["hole_diameter"]),
+                math.log(entry["radial_clearance"] / entry["hole_diameter"]),
+            ]
+            for entry in BLASIUS_LITERATURE_DATA
+        ],
+        dtype=float,
+    )
+    mins = table_coords.min(axis=0)
+    maxs = table_coords.max(axis=0)
+    spans = maxs - mins
+
+    query = np.array(
+        [hole_area_ratio, math.log(depth_ratio), math.log(clearance_ratio)],
+        dtype=float,
+    )
+    clamped = np.clip(query, mins, maxs)
+
+    out_of_range = []
+    if hole_area_ratio < mins[0] or hole_area_ratio > maxs[0]:
+        out_of_range.append(
+            f"hole_area_ratio={hole_area_ratio:.4g} outside "
+            f"[{mins[0]:.4g}, {maxs[0]:.4g}]"
+        )
+    if query[1] < mins[1] or query[1] > maxs[1]:
+        out_of_range.append(
+            f"hole_depth/hole_diameter={depth_ratio:.4g} outside "
+            f"[{math.exp(mins[1]):.4g}, {math.exp(maxs[1]):.4g}]"
+        )
+    if query[2] < mins[2] or query[2] > maxs[2]:
+        out_of_range.append(
+            f"radial_clearance/hole_diameter={clearance_ratio:.4g} outside "
+            f"[{math.exp(mins[2]):.4g}, {math.exp(maxs[2]):.4g}]"
+        )
+    if out_of_range:
+        warn(
+            "Hole-pattern geometry lies outside the tabulated Blasius literature "
+            f"range ({'; '.join(out_of_range)}); clamping out-of-range ratios to "
+            "the tabulated boundary. Supply stator_blasius=(ns, ms) explicitly "
+            "or calibrate with HolePatternSeal.from_leakage() for this geometry.",
+            UserWarning,
+        )
+
+    normalized_table = (table_coords - mins) / spans
+    normalized_query = (clamped - mins) / spans
+    distances = np.linalg.norm(normalized_table - normalized_query, axis=1)
+    nearest = int(np.argmin(distances))
+    if distances[nearest] <= 1.0e-12:
+        entry = BLASIUS_LITERATURE_DATA[nearest]
+        return (float(entry["ns"]), float(entry["ms"]))
+
+    weights = 1.0 / (distances**2)
+    weights /= np.sum(weights)
+
+    log_re1 = math.log(BLASIUS_REFERENCE_REYNOLDS[0])
+    log_re2 = math.log(BLASIUS_REFERENCE_REYNOLDS[1])
+    log_f1_table = np.array(
+        [
+            math.log(entry["ns"]) + entry["ms"] * log_re1
+            for entry in BLASIUS_LITERATURE_DATA
+        ],
+        dtype=float,
+    )
+    log_f2_table = np.array(
+        [
+            math.log(entry["ns"]) + entry["ms"] * log_re2
+            for entry in BLASIUS_LITERATURE_DATA
+        ],
+        dtype=float,
+    )
+
+    log_f1 = float(weights @ log_f1_table)
+    log_f2 = float(weights @ log_f2_table)
+    ms = (log_f2 - log_f1) / (log_re2 - log_re1)
+    ns = math.exp(log_f1 - ms * log_re1)
+    return (float(ns), float(ms))
 
 
 def _without_warnings(solve, argument):
@@ -199,6 +472,20 @@ class HolePatternSolver:
     gas : StateGas or None
         Gas object (see :mod:`ross.seals.gas_model`). None for a real-gas
         element built from saved coefficients, which cannot be solved.
+    friction_model : str, optional
+        Wall friction law: ``"blasius"`` or ``"moody"``. Default is ``"moody"``.
+    stator_blasius : tuple of float, optional
+        Stator Blasius parameters ``(ns, ms)`` for ``f_s = ns * Re_s**ms``
+        when ``friction_model="blasius"``. Default is None.
+    rotor_blasius : tuple of float, optional
+        Rotor Blasius parameters ``(nr, mr)`` for ``f_r = nr * Re_r**mr``
+        when ``friction_model="blasius"``. Default is None.
+    stator_relative_roughness : float, optional
+        Stator roughness divided by radial clearance for
+        ``friction_model="moody"``. Default is 0.0.
+    stator_friction_scale : float, optional
+        Positive multiplier applied to the stator Fanning friction factor.
+        Default is 1.0.
 
     Attributes
     ----------
@@ -228,6 +515,11 @@ class HolePatternSolver:
         tolerance,
         first_step_size,
         gas,
+        friction_model="moody",
+        stator_blasius=None,
+        rotor_blasius=None,
+        stator_relative_roughness=0.0,
+        stator_friction_scale=1.0,
     ):
         self._shaft_radius = shaft_radius
         self.radial_clearance = radial_clearance
@@ -246,6 +538,11 @@ class HolePatternSolver:
         self.tolerance = tolerance
         self.first_step_size = first_step_size
         self.gas = gas
+        self.friction_model = friction_model
+        self.stator_blasius = stator_blasius
+        self.rotor_blasius = rotor_blasius
+        self.stator_relative_roughness = stator_relative_roughness
+        self.stator_friction_scale = stator_friction_scale
 
         self.dz = axial_length / float(nz)
         self.area = 2.0 * np.pi * shaft_radius * radial_clearance
@@ -397,9 +694,14 @@ class HolePatternSolver:
     def shear(self, clearance, rho, mu, u, w, surface_speed):
         """Shear stress that the fluid exerts on the walls, resisting the flow (Pa).
 
-        Moody's law with the hydraulic diameter ``2 H``: the rotor with the
-        roughness ``relative_roughness``, the stator as a smooth wall with
-        twice the viscous term, at a quarter of the Moody value.
+        Uses the Fanning convention ``tau = 0.5 * rho * V**2 * f`` with
+        hydraulic diameter ``2 H`` and local Reynolds number
+        ``Re = 2 * rho * V * H / mu``. Under ``friction_model="blasius"``,
+        ``f_s = ns * Re_s**ms`` and ``f_r = nr * Re_r**mr``. Under
+        ``friction_model="moody"``, both walls use Moody's Fanning formula
+        with ``stator_relative_roughness`` on the stator and
+        ``relative_roughness`` on the rotor. In both models, the stator
+        friction factor is multiplied by ``stator_friction_scale``.
 
         Parameters
         ----------
@@ -418,19 +720,47 @@ class HolePatternSolver:
             Axial and circumferential shear of both walls, and the
             circumferential shear of the rotor alone.
         """
-        alpha = MOODY_FRICTION_COEFFICIENT
         us = math.sqrt(u * u + w * w)
         w_rel = w - surface_speed
         ur = math.sqrt(u * u + w_rel * w_rel)
-        viscous = MOODY_VISCOSITY_SCALE * mu / (rho * clearance)
-        fs = alpha * (1.0 + (2.0 * viscous / us) ** (1.0 / 3.0))
-        fr = alpha * (
-            1.0
-            + (MOODY_ROUGHNESS_SCALE * self.relative_roughness + viscous / ur)
-            ** (1.0 / 3.0)
-        )
-        stator = 0.5 * rho * us * fs / 4.0
-        rotor = 0.5 * rho * ur * fr
+        if self.friction_model == "blasius":
+            ns, ms = self.stator_blasius
+            nr, mr = self.rotor_blasius
+            re_scale = 2.0 * rho * clearance / mu
+            if us == 0.0:
+                stator = 0.0
+            else:
+                fs = ns * ((re_scale * us) ** ms) * self.stator_friction_scale
+                stator = 0.5 * rho * us * fs
+            if ur == 0.0:
+                rotor = 0.0
+            else:
+                fr = nr * ((re_scale * ur) ** mr)
+                rotor = 0.5 * rho * ur * fr
+        else:
+            alpha = MOODY_FRICTION_COEFFICIENT
+            viscous = MOODY_VISCOSITY_SCALE * mu / (rho * clearance)
+            if us == 0.0:
+                stator = 0.0
+            else:
+                fs = alpha * (
+                    1.0
+                    + (
+                        MOODY_ROUGHNESS_SCALE * self.stator_relative_roughness
+                        + viscous / us
+                    )
+                    ** (1.0 / 3.0)
+                )
+                stator = 0.5 * rho * us * fs * self.stator_friction_scale
+            if ur == 0.0:
+                rotor = 0.0
+            else:
+                fr = alpha * (
+                    1.0
+                    + (MOODY_ROUGHNESS_SCALE * self.relative_roughness + viscous / ur)
+                    ** (1.0 / 3.0)
+                )
+                rotor = 0.5 * rho * ur * fr
         return u * (stator + rotor), w * stator + w_rel * rotor, w_rel * rotor
 
     def _solve_base(self, speed):
@@ -1451,12 +1781,30 @@ class HolePatternSeal(SealElement):
     swirl ``preswirl`` times the rotor surface speed, and leaves through an
     exit loss; the entrance pressure is searched until the pressure behind
     the exit equals ``outlet_pressure``, or the flow is at the choke limit.
-    The wall shear is Moody's law with the hydraulic diameter ``2 H``: the
-    rotor with the roughness ``relative_roughness``, the stator as a smooth
-    wall at a quarter of the Moody value. The cells act as an isentropically
-    compressed storage volume of depth ``cell_depth``; ``cell_length`` and
-    ``cell_width`` are not used. The first-order equations of a whirling
-    rotor are solved with quasi-steady entrance and exit relations.
+    The wall shear follows the Fanning convention ``tau = 0.5 * rho * V**2 * f``
+    with hydraulic diameter ``2 H`` and Reynolds number
+    ``Re = 2 * rho * V * H / mu``. Two friction laws are supported:
+
+    - ``friction_model="blasius"``: separate per-surface Blasius laws
+      ``f_s = ns * Re_s**ms`` and ``f_r = nr * Re_r**mr`` (ISOTSEAL /
+      Childs and Wade 2004 convention). When ``hole_diameter``, ``hole_depth``
+      and ``hole_area_ratio`` are given without ``stator_blasius``, the stator
+      parameters are estimated automatically by
+      :func:`estimate_hole_pattern_blasius` and the rotor defaults to
+      Yamada's smooth-wall pair ``(0.0586, -0.217)``.
+    - ``friction_model="moody"``: Moody's Fanning friction factor on both
+      walls, with ``relative_roughness`` on the rotor and
+      ``stator_relative_roughness`` / ``stator_friction_scale`` on the stator.
+
+    When ``friction_model`` is None, ``"blasius"`` is selected automatically
+    if ``stator_blasius``, ``rotor_blasius``, ``hole_diameter``, ``hole_depth``
+    or ``hole_area_ratio`` is given, and ``"moody"`` otherwise. The cells act
+    as an isentropically compressed storage volume of depth ``cell_depth``
+    (computed automatically as ``hole_depth * hole_area_ratio`` when those are
+    supplied and ``cell_depth`` is omitted); ``cell_length`` and ``cell_width``
+    are stored for backwards compatibility and not used by the solver. The
+    first-order equations of a whirling rotor are solved with quasi-steady
+    entrance and exit relations.
 
     At each (speed, whirl frequency Omega) point the element stores the
     stiffness at Omega, ``kxx = kyy`` and ``kxy = -kyx``, and the damping at
@@ -1496,24 +1844,28 @@ class HolePatternSeal(SealElement):
         Seal radial clearance (m).
     axial_length : float, pint.Quantity
         Axial length of the seal (m).
-    relative_roughness : float
+    relative_roughness : float, optional
         Roughness of the rotor surface divided by the radial clearance,
-        dimensionless. It enters the rotor friction factor; the stator is
-        treated as smooth.
-    cell_length : float, pint.Quantity
+        dimensionless. Used when ``friction_model="moody"``.
+        Default is 0.0.
+    cell_length : float, pint.Quantity, optional
         Typical length of a cell in the axial direction (m). Not used by the
-        model: the cells act only through their depth.
-    cell_width : float, pint.Quantity
+        solver; defaults to ``hole_diameter`` when supplied.
+        Default is None.
+    cell_width : float, pint.Quantity, optional
         Typical length of a cell in the azimuthal direction (m). Not used by
-        the model: the cells act only through their depth.
-    cell_depth : float, pint.Quantity
-        Depth of the cells (m). For a hole pattern, use the volume-equivalent
-        depth: hole depth times hole-area ratio.
-    inlet_pressure : float
+        the solver; defaults to ``hole_diameter`` when supplied.
+        Default is None.
+    cell_depth : float, pint.Quantity, optional
+        Volume-equivalent depth of the cells (m). For a hole pattern, this is
+        ``hole_depth * hole_area_ratio`` and is computed automatically when
+        both ``hole_depth`` and ``hole_area_ratio`` are given.
+        Default is None.
+    inlet_pressure : float, pint.Quantity
         Inlet pressure (Pa).
-    outlet_pressure : float
+    outlet_pressure : float, pint.Quantity
         Outlet pressure (Pa).
-    inlet_temperature : float
+    inlet_temperature : float, pint.Quantity
         Inlet temperature (K).
     speed : list, pint.Quantity
         Shaft rotational speeds (rad/s). The base state is solved for each
@@ -1588,6 +1940,43 @@ class HolePatternSeal(SealElement):
         Not used: the outlet-pressure search has no relaxed secant step. Kept
         so that existing scripts and saved files build.
         Default is 0.1.
+    friction_model : {"blasius", "moody"}, optional
+        Wall friction model. When None, selects ``"blasius"`` if any Blasius
+        coefficient or hole-pattern geometry (``hole_diameter``,
+        ``hole_depth``, ``hole_area_ratio``) is provided, and ``"moody"``
+        otherwise.
+        Default is None.
+    stator_blasius : tuple of float, optional
+        Explicit stator Blasius coefficients ``(ns, ms)`` for
+        ``f_s = ns * Re_s**ms`` when ``friction_model="blasius"``. Overrides
+        the automatic lookup from hole geometry.
+        Default is None.
+    rotor_blasius : tuple of float, optional
+        Explicit rotor Blasius coefficients ``(nr, mr)`` for
+        ``f_r = nr * Re_r**mr`` when ``friction_model="blasius"``. Defaults to
+        Yamada's smooth-wall values ``(0.0586, -0.217)``.
+        Default is None.
+    hole_diameter : float, pint.Quantity, optional
+        Diameter of the stator holes or honeycomb cell width (m). Used with
+        ``hole_depth`` and ``hole_area_ratio`` to estimate ``stator_blasius``.
+        Default is None.
+    hole_depth : float, pint.Quantity, optional
+        Physical depth of the stator holes (m). Used with ``hole_area_ratio``
+        to compute ``cell_depth = hole_depth * hole_area_ratio`` when
+        ``cell_depth`` is omitted, and with ``hole_diameter`` to estimate
+        ``stator_blasius``.
+        Default is None.
+    hole_area_ratio : float, pint.Quantity, optional
+        Fraction of the stator surface area occupied by holes, dimensionless
+        in ``[0, 1]``.
+        Default is None.
+    stator_relative_roughness : float, optional
+        Stator surface roughness divided by the radial clearance,
+        dimensionless. Used only when ``friction_model="moody"``.
+        Default is 0.0.
+    stator_friction_scale : float, optional
+        Positive multiplier applied to the stator Fanning friction factor.
+        Default is 1.0.
     tag : str, optional
         A tag to name the element.
         Default is None.
@@ -1615,6 +2004,14 @@ class HolePatternSeal(SealElement):
         Per speed: ``nz + 4`` pressures ``[p_in, p2, stations, p5]`` (Pa).
     seal_leakage : list of float
         Per speed: leakage (kg/s).
+    friction_model : str
+        Resolved friction model (``"blasius"`` or ``"moody"``).
+    stator_blasius : tuple of float or None
+        Resolved stator Blasius coefficients ``(ns, ms)`` when
+        ``friction_model == "blasius"``, or None for ``"moody"``.
+    rotor_blasius : tuple of float or None
+        Resolved rotor Blasius coefficients ``(nr, mr)`` when
+        ``friction_model == "blasius"``, or None for ``"moody"``.
 
     References
     ----------
@@ -1665,14 +2062,14 @@ class HolePatternSeal(SealElement):
         shaft_diameter,
         radial_clearance,
         axial_length,
-        relative_roughness,
-        cell_length,
-        cell_width,
-        cell_depth,
         inlet_pressure,
         outlet_pressure,
         inlet_temperature,
         speed,
+        relative_roughness=0.0,
+        cell_length=None,
+        cell_width=None,
+        cell_depth=None,
         frequency=None,
         gas_composition=None,
         gas_model="ideal",
@@ -1689,6 +2086,14 @@ class HolePatternSeal(SealElement):
         tolerance=0.0001,
         first_step_size=0.01,
         relaxation_factor=0.1,
+        friction_model=None,
+        stator_blasius=None,
+        rotor_blasius=None,
+        hole_diameter=None,
+        hole_depth=None,
+        hole_area_ratio=None,
+        stator_relative_roughness=0.0,
+        stator_friction_scale=1.0,
         **kwargs,
     ):
         if gas_model not in ("ideal", "real"):
@@ -1708,6 +2113,132 @@ class HolePatternSeal(SealElement):
             )
         if nz < 2:
             raise ValueError("nz must be at least 2.")
+
+        if hole_diameter is not None:
+            hole_diameter = float(hole_diameter)
+            if not (math.isfinite(hole_diameter) and hole_diameter > 0.0):
+                raise ValueError(
+                    f"hole_diameter must be positive, got {hole_diameter!r}."
+                )
+        if hole_depth is not None:
+            hole_depth = float(hole_depth)
+            if not (math.isfinite(hole_depth) and hole_depth >= 0.0):
+                raise ValueError(
+                    f"hole_depth must be non-negative, got {hole_depth!r}."
+                )
+        if hole_area_ratio is not None:
+            hole_area_ratio = float(hole_area_ratio)
+            if not (math.isfinite(hole_area_ratio) and 0.0 <= hole_area_ratio <= 1.0):
+                raise ValueError(
+                    f"hole_area_ratio must lie in [0, 1], got {hole_area_ratio!r}."
+                )
+
+        if cell_depth is None:
+            if hole_depth is not None and hole_area_ratio is not None:
+                cell_depth = hole_depth * hole_area_ratio
+            else:
+                raise TypeError(
+                    "HolePatternSeal needs cell_depth, or both hole_depth and "
+                    "hole_area_ratio."
+                )
+        if cell_depth < 0.0:
+            raise ValueError(f"cell_depth must be non-negative, got {cell_depth!r}.")
+        if cell_length is None and hole_diameter is not None:
+            cell_length = hole_diameter
+        if cell_width is None and hole_diameter is not None:
+            cell_width = hole_diameter
+
+        if not (math.isfinite(relative_roughness) and relative_roughness >= 0.0):
+            raise ValueError(
+                f"relative_roughness must be non-negative, got {relative_roughness!r}."
+            )
+        if not (
+            math.isfinite(stator_relative_roughness)
+            and stator_relative_roughness >= 0.0
+        ):
+            raise ValueError(
+                "stator_relative_roughness must be non-negative, got "
+                f"{stator_relative_roughness!r}."
+            )
+        if not (math.isfinite(stator_friction_scale) and stator_friction_scale > 0.0):
+            raise ValueError(
+                "stator_friction_scale must be positive, got "
+                f"{stator_friction_scale!r}."
+            )
+
+        has_blasius_inputs = (
+            stator_blasius is not None
+            or rotor_blasius is not None
+            or hole_diameter is not None
+            or hole_depth is not None
+            or hole_area_ratio is not None
+        )
+        if friction_model is None:
+            resolved_friction_model = "blasius" if has_blasius_inputs else "moody"
+        elif friction_model in ("blasius", "moody"):
+            resolved_friction_model = friction_model
+        else:
+            raise ValueError(
+                f"Invalid friction_model {friction_model!r}; expected 'blasius' "
+                "or 'moody'."
+            )
+
+        if resolved_friction_model == "moody":
+            if stator_blasius is not None or rotor_blasius is not None:
+                raise ValueError(
+                    "stator_blasius and rotor_blasius cannot be used with "
+                    "friction_model='moody'."
+                )
+            resolved_stator_blasius = None
+            resolved_rotor_blasius = None
+        else:
+            if stator_relative_roughness != 0.0:
+                raise ValueError(
+                    "stator_relative_roughness is only used with "
+                    "friction_model='moody'."
+                )
+            if rotor_blasius is not None:
+                resolved_rotor_blasius = _validate_blasius_pair(
+                    rotor_blasius, "rotor_blasius"
+                )
+            else:
+                resolved_rotor_blasius = DEFAULT_ROTOR_BLASIUS
+
+            if stator_blasius is not None:
+                resolved_stator_blasius = _validate_blasius_pair(
+                    stator_blasius, "stator_blasius"
+                )
+            elif (
+                hole_diameter is not None
+                and hole_depth is not None
+                and hole_area_ratio is not None
+            ):
+                resolved_stator_blasius = estimate_hole_pattern_blasius(
+                    hole_diameter=hole_diameter,
+                    hole_depth=hole_depth,
+                    hole_area_ratio=hole_area_ratio,
+                    radial_clearance=radial_clearance,
+                )
+            elif cell_depth == 0.0 or hole_depth == 0.0 or hole_area_ratio == 0.0:
+                resolved_stator_blasius = DEFAULT_ROTOR_BLASIUS
+            else:
+                missing_geom = [
+                    name
+                    for name, val in (
+                        ("hole_diameter", hole_diameter),
+                        ("hole_depth", hole_depth),
+                        ("hole_area_ratio", hole_area_ratio),
+                    )
+                    if val is None
+                ]
+                warn(
+                    "friction_model='blasius' without stator_blasius or complete "
+                    f"hole geometry (missing {', '.join(missing_geom)}); using "
+                    f"the Childs & Wade (2004) baseline stator_blasius="
+                    f"{DEFAULT_STATOR_BLASIUS}.",
+                    UserWarning,
+                )
+                resolved_stator_blasius = DEFAULT_STATOR_BLASIUS
 
         self.n = n
         self.shaft_diameter = shaft_diameter
@@ -1732,6 +2263,14 @@ class HolePatternSeal(SealElement):
         self.tolerance = tolerance
         self.first_step_size = first_step_size
         self.relaxation_factor = relaxation_factor
+        self.friction_model = resolved_friction_model
+        self.stator_blasius = resolved_stator_blasius
+        self.rotor_blasius = resolved_rotor_blasius
+        self.hole_diameter = hole_diameter
+        self.hole_depth = hole_depth
+        self.hole_area_ratio = hole_area_ratio
+        self.stator_relative_roughness = float(stator_relative_roughness)
+        self.stator_friction_scale = float(stator_friction_scale)
 
         if gas_composition is not None:
             state, molar_mass, gamma, R = extract_gas_properties(
@@ -1809,6 +2348,11 @@ class HolePatternSeal(SealElement):
             tolerance=tolerance,
             first_step_size=first_step_size,
             gas=self.gas,
+            friction_model=self.friction_model,
+            stator_blasius=self.stator_blasius,
+            rotor_blasius=self.rotor_blasius,
+            stator_relative_roughness=self.stator_relative_roughness,
+            stator_friction_scale=self.stator_friction_scale,
         )
 
         coefficients_dict = {}
@@ -1860,3 +2404,190 @@ class HolePatternSeal(SealElement):
                 "speeds out. First failure: "
                 f"{failures[0][1]}"
             ) from error
+
+    @classmethod
+    @check_units
+    def from_leakage(
+        cls,
+        target_leakage,
+        calibration_speed=None,
+        *,
+        friction_model="blasius",
+        stator_blasius=None,
+        rotor_blasius=None,
+        scale_bounds=(0.05, 50.0),
+        **kwargs,
+    ):
+        """Build a seal with stator friction calibrated to a known leakage rate.
+
+        Searches for the stator friction multiplier at which the steady base
+        flow at ``calibration_speed`` matches ``target_leakage``. For
+        ``friction_model="blasius"``, the Reynolds exponent ``ms`` is kept
+        fixed at its baseline value (from ``stator_blasius``, hole-pattern
+        geometry lookup, or :data:`DEFAULT_STATOR_BLASIUS`) and ``ns`` is
+        scaled. For ``friction_model="moody"``, ``stator_friction_scale`` is
+        calibrated directly. The root search uses only steady base-state
+        solves and reuses a single gas object, then constructs the full seal
+        element at all requested speeds and whirl frequencies.
+
+        Parameters
+        ----------
+        target_leakage : float, pint.Quantity
+            Measured or vendor mass leakage rate at ``calibration_speed``
+            (kg/s).
+        calibration_speed : float, pint.Quantity, optional
+            Rotor speed at which ``target_leakage`` was measured (rad/s).
+            Defaults to the first entry of ``speed``.
+        friction_model : {"blasius", "moody"}, optional
+            Friction model to calibrate. Default is ``"blasius"``.
+        stator_blasius : tuple of float, optional
+            Baseline ``(ns, ms)`` when ``friction_model="blasius"``. The
+            calibrated seal keeps ``ms`` and adjusts ``ns``. Default is None.
+        rotor_blasius : tuple of float, optional
+            Rotor Blasius pair ``(nr, mr)`` when ``friction_model="blasius"``.
+            Default is None.
+        scale_bounds : tuple of float, optional
+            Lower and upper bounds ``(min_scale, max_scale)`` on the positive
+            multiplier applied to the baseline stator friction factor.
+            Default is ``(0.05, 50.0)``.
+        **kwargs
+            Arguments passed to :class:`HolePatternSeal`.
+
+        Returns
+        -------
+        seal : HolePatternSeal
+            Solved seal whose ``stator_blasius`` (or ``stator_friction_scale``
+            under Moody) matches ``target_leakage`` at ``calibration_speed``.
+
+        Raises
+        ------
+        ValueError
+            If ``target_leakage`` cannot be reached within ``scale_bounds``,
+            or if ``target_leakage`` / ``scale_bounds`` / ``friction_model``
+            are invalid.
+        """
+        target_leakage = float(target_leakage)
+        if not (math.isfinite(target_leakage) and target_leakage > 0.0):
+            raise ValueError(
+                f"target_leakage must be positive, got {target_leakage!r}."
+            )
+        if friction_model not in ("blasius", "moody"):
+            raise ValueError(
+                f"Invalid friction_model {friction_model!r}; expected 'blasius' "
+                "or 'moody'."
+            )
+        if len(scale_bounds) != 2:
+            raise ValueError("scale_bounds must be a (min_scale, max_scale) pair.")
+        s_min, s_max = float(scale_bounds[0]), float(scale_bounds[1])
+        if not (math.isfinite(s_min) and math.isfinite(s_max) and 0.0 < s_min < s_max):
+            raise ValueError(
+                f"scale_bounds must satisfy 0 < min_scale < max_scale, got {scale_bounds!r}."
+            )
+        if "speed" not in kwargs or kwargs["speed"] is None:
+            raise TypeError("from_leakage requires 'speed'.")
+
+        template_kwargs = dict(kwargs)
+        template_kwargs.pop("frequency", None)
+        template_kwargs.pop("kxx", None)
+        template_kwargs.pop("cxx", None)
+        if friction_model == "blasius":
+            if stator_blasius is None and not all(
+                template_kwargs.get(k) is not None
+                for k in ("hole_diameter", "hole_depth", "hole_area_ratio")
+            ):
+                base_stator = DEFAULT_STATOR_BLASIUS
+            else:
+                base_stator = stator_blasius
+            template = cls(
+                friction_model="blasius",
+                stator_blasius=base_stator,
+                rotor_blasius=rotor_blasius,
+                kxx=0.0,
+                cxx=0.0,
+                **template_kwargs,
+            )
+            ns0, ms0 = template.stator_blasius
+        else:
+            template = cls(
+                friction_model="moody",
+                stator_blasius=stator_blasius,
+                rotor_blasius=rotor_blasius,
+                kxx=0.0,
+                cxx=0.0,
+                **template_kwargs,
+            )
+            base_scale = template.stator_friction_scale
+
+        if template.solver.gas is None:
+            template.solver.gas = TabulatedGas.from_composition(
+                template.gas_composition,
+                template.inlet_pressure,
+                template.inlet_temperature,
+                template.outlet_pressure,
+            )
+
+        speeds = np.atleast_1d(np.asarray(template.speed, dtype=float))
+        cal_speed = (
+            float(speeds[0]) if calibration_speed is None else float(calibration_speed)
+        )
+
+        def leakage_at(scale):
+            if friction_model == "blasius":
+                template.solver.stator_blasius = (ns0 * scale, ms0)
+            else:
+                template.solver.stator_friction_scale = base_scale * scale
+            return float(template.solver.base_state(cal_speed).leakage)
+
+        def residual(log_scale):
+            return leakage_at(math.exp(log_scale)) - target_leakage
+
+        log_min, log_max = math.log(s_min), math.log(s_max)
+        log_start = min(max(0.0, log_min), log_max)
+        r_start = residual(log_start)
+        if abs(r_start) <= 1.0e-9 * target_leakage:
+            scale = math.exp(log_start)
+        else:
+            low, high = None, None
+            if r_start > 0.0:
+                low = log_start
+                step = math.log(2.0)
+                trial = low
+                while trial < log_max:
+                    trial = min(trial + step, log_max)
+                    r_trial = residual(trial)
+                    if r_trial <= 0.0:
+                        high = trial
+                        break
+                    low = trial
+            else:
+                high = log_start
+                step = math.log(2.0)
+                trial = high
+                while trial > log_min:
+                    trial = max(trial - step, log_min)
+                    r_trial = residual(trial)
+                    if r_trial >= 0.0:
+                        low = trial
+                        break
+                    high = trial
+
+            if low is None or high is None:
+                leak_min_f = leakage_at(s_min)
+                leak_max_f = leakage_at(s_max)
+                raise ValueError(
+                    f"target_leakage={target_leakage:.6g} kg/s could not be "
+                    f"bracketed within scale_bounds={scale_bounds!r} "
+                    f"(achieved leakage range [{leak_max_f:.6g}, {leak_min_f:.6g}] "
+                    "kg/s). Adjust scale_bounds, clearance, or loss coefficients."
+                )
+
+            root = brentq(residual, low, high, xtol=1.0e-6, rtol=1.0e-6, maxiter=100)
+            scale = math.exp(root)
+
+        build_kwargs = dict(kwargs)
+        if friction_model == "blasius":
+            build_kwargs["stator_blasius"] = (ns0 * scale, ms0)
+            build_kwargs["rotor_blasius"] = template.rotor_blasius
+        else:
+            build_kwargs["stator_friction_scale"] = base_scale * scale
+        return cls(friction_model=friction_model, **build_kwargs)

@@ -228,3 +228,24 @@ def test_hybrid_whirl_frequency_grid():
     )
     assert grid.laby.kxx_interpolated.kind == "grid"
     assert grid.hole_pattern.kxx_interpolated.kind == "grid"
+
+
+def test_hybrid_with_blasius_hole_pattern_parameters():
+    """HybridSeal forwards Blasius hole-pattern friction parameters cleanly."""
+    holep_params = dict(
+        HOLEPATTERN_PARAMS,
+        stator_blasius=(0.0785, -0.1101),
+        rotor_blasius=(0.0586, -0.217),
+        nz=18,
+    )
+    hybrid = HybridSeal(
+        **COMMON_PARAMS,
+        hole_pattern_parameters=holep_params,
+        labyrinth_parameters=LABYRINTH_PARAMS,
+    )
+    assert hybrid.hole_pattern.friction_model == "blasius"
+    assert hybrid.hole_pattern.stator_blasius == (0.0785, -0.1101)
+    assert_allclose(
+        hybrid.laby.seal_leakage[0], hybrid.hole_pattern.seal_leakage[0], rtol=1e-5
+    )
+    _assert_hole_pattern_stage_physics(hybrid)
