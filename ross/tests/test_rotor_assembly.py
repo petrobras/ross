@@ -4238,7 +4238,7 @@ def test_run_with_motor_shaft_torque_across_a_gear_mesh(a, b):
         if a <= sh.n_l and sh.n_r <= 4:
             expected[:, i] = -T
         if 5 <= sh.n_l and sh.n_r <= b:
-            expected[:, i] = T * r_a / r_b
+            expected[:, i] = -T * r_a / r_b
 
     without = _torque_passed_to_the_integrator(rotor, t, None)
     with_torques = _torque_passed_to_the_integrator(rotor, t, F)

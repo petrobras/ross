@@ -5762,6 +5762,7 @@ class Rotor(object):
         F_theta = F[:, dofs_theta] - node_inertia * node_accel
         upstream = np.zeros_like(F_theta)
         order = np.arange(len(nodes))[::direction]
+        upstream[:, order[0]] = F_theta[:, order[0]]
         for prev, cur in zip(order[:-1], order[1:], strict=True):
             ratio = relative_ratio(nodes[prev]) / relative_ratio(nodes[cur])
             upstream[:, cur] = upstream[:, prev] * ratio + F_theta[:, cur]
@@ -5775,8 +5776,8 @@ class Rotor(object):
 
         node_index = {n: i for i, n in enumerate(nodes)}
         feed_nodes = [node_index[sh.n_l if direction == 1 else sh.n_r] for sh in shafts]
-        internal_torque = upstream[:, feed_nodes] * np.round(
-            kt / kt_section, decimals=6
+        internal_torque = (
+            -direction * upstream[:, feed_nodes] * np.round(kt / kt_section, decimals=6)
         )
         prescribed_torque = np.array([getattr(sh, "torque", 0.0) for sh in shafts])
         kwargs["torque"] = internal_torque - prescribed_torque
