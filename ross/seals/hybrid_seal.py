@@ -81,18 +81,31 @@ class HybridSeal(SealElement):
             Seal clearance (m).
         - axial_length : float, pint.Quantity
             Axial length of the seal (m).
-        - relative_roughness : float
+        - relative_roughness : float, optional
             Roughness of the rotor surface divided by the radial clearance,
-            dimensionless. The stator is treated as smooth.
-        - cell_length : float, pint.Quantity
+            dimensionless (used under ``friction_model="moody"``). Default is 0.0.
+        - cell_length : float, pint.Quantity, optional
             Typical length of a cell in the axial direction (m). Not used by
-            the model: the cells act only through their depth.
-        - cell_width : float, pint.Quantity
+            the solver.
+        - cell_width : float, pint.Quantity, optional
             Typical length of a cell in the azimuthal direction (m). Not used
-            by the model: the cells act only through their depth.
-        - cell_depth : float, pint.Quantity
-            Depth of the cells (m). For a hole pattern, use the
-            volume-equivalent depth: hole depth times hole-area ratio.
+            by the solver.
+        - cell_depth : float, pint.Quantity, optional
+            Volume-equivalent depth of the cells (m). Computed automatically
+            from ``hole_depth * hole_area_ratio`` when omitted.
+        - friction_model : {"blasius", "moody"}, optional
+            Wall friction model (see :class:`~ross.seals.holepattern_seal.HolePatternSeal`).
+        - stator_blasius, rotor_blasius : tuple of float, optional
+            Explicit Blasius ``(n, m)`` pairs when ``friction_model="blasius"``.
+        - hole_diameter, hole_depth : float, pint.Quantity, optional
+            Stator hole diameter and depth (m) for automatic Blasius lookup.
+        - hole_area_ratio : float, pint.Quantity, optional
+            Fraction of stator area occupied by holes, in ``[0, 1]``.
+        - stator_relative_roughness : float, optional
+            Stator roughness divided by radial clearance under Moody. Default is 0.0.
+        - stator_friction_scale : float, optional
+            Positive multiplier applied to the stator Fanning friction factor.
+            Default is 1.0.
         - gas_model : str, optional
             "ideal" (perfect gas with the Sutherland viscosity) or "real"
             (properties tabulated from the equation of state of ccp; requires
@@ -231,7 +244,7 @@ class HybridSeal(SealElement):
     ...   labyrinth_parameters=laby_params,
     ... )
     >>> hybrid.seal_leakage  # doctest: +ELLIPSIS
-    0.0128...
+    0.0127...
     """
 
     @check_units

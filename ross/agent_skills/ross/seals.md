@@ -49,25 +49,41 @@ laby = rs.LabyrinthSeal(
 ```python
 holep = rs.HolePatternSeal(
     n=3,
-    shaft_diameter=0.145,
-    radial_clearance=0.0003,
-    axial_length=0.04699,
-    relative_roughness=0.0001,
-    cell_length=0.003175,
-    cell_width=0.003175,
-    cell_depth=0.0025,
-    inlet_pressure=689_000,
-    outlet_pressure=94_300,
-    inlet_temperature=322.0,
-    speed=Q_([8000], "RPM"),
+    shaft_diameter=0.1147,
+    radial_clearance=Q_(0.20, "mm"),
+    axial_length=0.0857,
+    hole_diameter=Q_(3.18, "mm"),
+    hole_depth=Q_(3.30, "mm"),
+    hole_area_ratio=0.684,
+    inlet_pressure=70e5,
+    outlet_pressure=34.3e5,
+    inlet_temperature=292.2,
+    speed=Q_([20200], "RPM"),
     gas_composition={"Nitrogen": 0.79, "Oxygen": 0.21},
-    preswirl=0.8,
-    entrance_loss_coefficient=0.5,
-    exit_loss_coefficient=1.0,
-    nz=18,  # axial discretization (default 80; 18 keeps examples fast)
+    preswirl=0.598,
+    entrance_loss_coefficient=0.1,
+    exit_loss_coefficient=0.5,
 )
 ```
 
+- **Friction models**: `friction_model="blasius"` (per-surface Fanning law
+  `f = n * Re**m` with `Re = 2 * rho * V * H / mu`) or `"moody"` (Fanning Moody
+  law with `relative_roughness` on the rotor and `stator_relative_roughness` /
+  `stator_friction_scale` on the stator). When `friction_model=None` (default),
+  `"blasius"` is chosen automatically if hole geometry (`hole_diameter`,
+  `hole_depth`, `hole_area_ratio`) or Blasius tuples (`stator_blasius`,
+  `rotor_blasius`) are supplied, and `"moody"` otherwise
+- **Automatic Blasius lookup**: passing `hole_diameter`, `hole_depth` and
+  `hole_area_ratio` computes `cell_depth = hole_depth * hole_area_ratio` and
+  estimates `stator_blasius = (ns, ms)` in `log(f)` space from published Texas
+  A&M datasets (`rs.estimate_hole_pattern_blasius(...)`, clamping with a warning
+  outside the tabulated range); `rotor_blasius` defaults to Yamada's smooth-wall
+  pair `(0.0586, -0.217)`. Inspect the resolved pairs via `holep.stator_blasius`
+  and `holep.rotor_blasius`, or pass explicit tuples for ISOTSEAL parity
+- **Leakage calibration**: if a measured or vendor leakage rate is known,
+  `rs.HolePatternSeal.from_leakage(target_leakage=..., ...)` solves for the
+  stator friction multiplier (`ns` under Blasius, `stator_friction_scale` under
+  Moody) that matches the target leakage at `calibration_speed`
 - `kxx`, `kxy`, `cxx`, `cxy` are the coefficients at the whirl frequency
   `excitation_ratio * speed`; the mass terms are zero. Use `frequency=` for
   frequency-dependent analyses
@@ -83,8 +99,9 @@ holep = rs.HolePatternSeal(
 - `holep.choked`: one flag per speed; a choked seal returns the choke-limit flow
 - More than 4 speeds are solved in worker processes: a script then needs an
   `if __name__ == "__main__":` guard (a notebook does not)
-- `cell_depth` is the only cell input: for a hole pattern use hole depth times
-  hole-area ratio; `cell_length` and `cell_width` are not used by the model
+- Legacy calls passing `cell_length`, `cell_width` and `cell_depth` (without
+  hole geometry or Blasius pairs) remain backwards compatible and use
+  `friction_model="moody"`
 
 ## Hybrid Seal
 
