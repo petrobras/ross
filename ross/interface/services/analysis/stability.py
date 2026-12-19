@@ -7,6 +7,8 @@ to the stability. The model without seals is rebuilt from the same elements and
 receives the same degree-of-freedom conversion as the one the card asked for.
 """
 
+from copy import deepcopy as copy
+
 import plotly.graph_objects as go
 import ross as rs
 from plotly.subplots import make_subplots
@@ -68,17 +70,18 @@ def _bare(rotor):
             tag=rotor.tag,
         )
     bearings = [b for b in rotor.bearing_elements if not isinstance(b, rs.SealElement)]
-    return rs.Rotor(
+    bare = rs.Rotor(
         rotor.shaft_elements,
         rotor.disk_elements,
         bearings,
         point_mass_elements=rotor.point_mass_elements,
-        motor_element=rotor.motor_element,
         min_w=rotor.min_w,
         max_w=rotor.max_w,
         rated_w=rotor.rated_w,
         tag=rotor.tag,
     )
+    bare.motor = copy(rotor.motor)
+    return bare
 
 
 def modal_rows(modal):
