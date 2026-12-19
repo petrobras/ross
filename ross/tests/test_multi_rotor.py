@@ -658,7 +658,9 @@ def test_mesh_damping_matrix(multi_rotor):
 
     assert c_m[0] > 0
     assert_allclose(c_m, c_m[0])
-    assert_allclose(mesh_block[~nonzero], 0.0, atol=1e-12)
+    assert_allclose(
+        mesh_block[~nonzero], 0.0, atol=1e-12 * np.abs(mesh_block).max()
+    )  # round-off from sin(beta - pi)
     first_ndof = damped.rotors["driving"].ndof
     assert np.any(actual[:first_ndof, first_ndof:] != 0.0)
     assert_allclose(actual, actual.T)
@@ -1432,3 +1434,55 @@ def test_housing_save_load(multi_rotor_housing, tmp_path, suffix):
     assert loaded.link_nodes == multi_rotor_housing.link_nodes
     assert_allclose(loaded.K(0), multi_rotor_housing.K(0))
     assert_allclose(loaded.M(0), multi_rotor_housing.M(0))
+
+
+def test_helical_mesh_axial_component():
+    """Axial share of the mesh line of action must be cos(a_n) sin(b) (normal-plane formulation)."""
+    from ross.units import Q_
+
+    steel = rs.Material(name="steel_helical_test", rho=7850, E=2.1e11, G_s=8.1e10)
+    a_n, m_n = np.radians(25.0), 3.5e-3
+
+    def coupling_direction(beta):
+        def rotor(z):
+            gear = rs.GearElement(
+                n=0,
+                m=10.0,
+                Id=0.1,
+                Ip=0.2,
+                n_teeth=z,
+                pitch_diameter=m_n * z / np.cos(beta),
+                pr_angle=Q_(25.0, "deg"),
+                helix_angle=beta,
+            )
+            shaft = [rs.ShaftElement(L=0.2, idl=0.0, odl=0.1, material=steel)]
+            brgs = [rs.BearingElement(n=i, kxx=1e8, kyy=1e8, cxx=0) for i in (0, 1)]
+            return rs.Rotor(shaft, [gear], brgs)
+
+        Ks = []
+        for km in (1e8, 2e8):
+            mr = rs.MultiRotor(
+                rotor(541),
+                rotor(33),
+                coupled_nodes=(0, 0),
+                gear_mesh_stiffness=km,
+                orientation_angle=0.0,
+            )
+            Ks.append(np.asarray(mr.K(0.0)))
+        dofs = list(mr.mesh.driving_gear.dof_global_index.values())
+        Kc = (Ks[1] - Ks[0])[np.ix_(dofs, dofs)] / 1e8
+        w, V = np.linalg.eigh(Kc)
+        return V[:, np.argmax(np.abs(w))]  # x, y, z, alpha, beta, theta
+
+    beta = np.radians(12.5)
+    v = coupling_direction(beta)
+    ratio = abs(v[2]) / np.hypot(v[0], v[1])
+    expected = (
+        np.cos(a_n) * np.sin(beta) / np.hypot(np.cos(a_n) * np.cos(beta), np.sin(a_n))
+    )
+    assert_allclose(
+        ratio, expected, rtol=1e-6
+    )  # 0.2000; old sin(a_n) formulation gave 0.0933
+
+    v0 = coupling_direction(0.0)
+    assert abs(v0[2]) < 1e-12  # spur gear: no axial coupling
