@@ -2,16 +2,20 @@
 
 This walkthrough pairs the **bulk-flow compressible gas theory** of hole-pattern and honeycomb annular seals {cite}`nelson1984analysis,nelson1985rotordynamic,kleynhans1996acoustic,kleynhans1996,childs2004rotordynamic` with its **exact implementation** in `ross/seals/holepattern_seal.py` and `ross/seals/gas_model.py`. [tutorial_seals](../user_guide/tutorial_seals.ipynb) shows how to build and use the seal; this page explains the governing equations, friction laws, gas closures, base-flow and perturbation solvers, and coefficient conventions line by line.
 
-**Notation.** $z$ axial coordinate, $\theta$ circumferential angle, $H$ radial clearance, $R$ rotor radius, $\omega$ rotor speed, $\Omega$ whirl frequency, $u$ and $w$ axial and circumferential bulk velocities, $G = \rho u$ mass flux, $d$ hole diameter, $h_d$ physical hole depth, $\gamma$ hole area ratio, $H_d = \gamma h_d$ volume-equivalent cell depth, $\xi_i$ and $\xi_e$ entrance and exit loss coefficients. Subscript $0$ is the base flow, subscript $1$ the first-order perturbation.
+**Notation.** $\class{sym-z}{z}$ axial coordinate, $\class{sym-theta}{\theta}$ circumferential angle, $\class{sym-h}{H}$ radial clearance, $\class{sym-r}{R}$ rotor radius, $\class{sym-omega}{\omega}$ rotor speed, $\class{sym-bigomega}{\Omega}$ whirl frequency, $\class{sym-u}{u}$ and $\class{sym-w}{w}$ axial and circumferential bulk velocities, $\class{sym-g}{G} = \class{sym-rho}{\rho} \class{sym-u}{u}$ mass flux, $\class{sym-d}{d}$ hole diameter, $\class{sym-hdepth}{h_d}$ physical hole depth, $\class{sym-gamma}{\gamma}$ hole area ratio, $\class{sym-hd}{H_d} = \class{sym-gamma}{\gamma} \class{sym-hdepth}{h_d}$ volume-equivalent cell depth, $\class{sym-xii}{\xi_i}$ and $\class{sym-xie}{\xi_e}$ entrance and exit loss coefficients. Subscript $0$ is the base flow, subscript $1$ the first-order perturbation.
+
+```{raw} html
+<div class="eq-hover-hint">Hover over any underlined symbol or highlighted equation term on this page (or click <strong>? Symbols</strong> in the bottom-right corner) to inspect its meaning, SI unit, ideal-gas limit, and Python variable.</div>
+```
 
 ---
 
 ## 1. Physical Anatomy, Cell Storage & Wall Friction Laws
 
-A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor with a stator wall machined with an array of blind circular holes (or hexagonal cells). Unlike a labyrinth seal—which throttles flow across discrete teeth—a hole-pattern seal acts as a single continuous annular control volume of constant radial clearance $H$ and flow area $2\pi R H$ (leakage $\dot{m} = G \cdot 2\pi R H$), modified in two coupled ways by the stator holes:
+A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor with a stator wall machined with an array of blind circular holes (or hexagonal cells). Unlike a labyrinth seal—which throttles flow across discrete teeth—a hole-pattern seal acts as a single continuous annular control volume of constant radial clearance $\class{sym-h}{H}$ and flow area $2\pi \class{sym-r}{R} \class{sym-h}{H}$ (leakage $\class{sym-mdot}{\dot{m}} = \class{sym-g}{G} \cdot 2\pi \class{sym-r}{R} \class{sym-h}{H}$), modified in two coupled ways by the stator holes:
 
-1. **Steady flow (high stator roughness $f_s$):** The blind holes carry no net axial through-flow. Instead, recirculating vortices at the hole mouths strongly retard the wall flow, increasing the stator Fanning friction factor $f_s$ far above a smooth wall—cutting leakage and reducing circumferential swirl development.
-2. **Whirling perturbation (acoustic gas storage $H_d$):** When the rotor whirls off-center at frequency $\Omega$, local pressure fluctuations $p_1$ compress and expand gas into and out of the blind holes. Each unit area of stator stores $H_d \rho_1 = H_d \rho_0 \kappa_s p_1$, where $\kappa_s = 1 / (\rho a^2)$ is the isentropic compressibility and $H_d = \gamma h_d$ is the volume-equivalent depth (`cell_depth = hole_depth * hole_area_ratio`; `cell_length` and `cell_width` are stored for backwards compatibility and not used by the solver). That phase-lagged acoustic breathing makes both stiffness $K(\Omega)$ and damping $C(\Omega)$ strongly frequency dependent.
+1. **Steady flow (high stator roughness $\class{sym-fs}{f_s}$):** The blind holes carry no net axial through-flow. Instead, recirculating vortices at the hole mouths strongly retard the wall flow, increasing the stator Fanning friction factor $\class{sym-fs}{f_s}$ far above a smooth wall—cutting leakage and reducing circumferential swirl development.
+2. **Whirling perturbation (acoustic gas storage $\class{sym-hd}{H_d}$):** When the rotor whirls off-center at frequency $\class{sym-bigomega}{\Omega}$, local pressure fluctuations $\class{sym-p1}{p_1}$ compress and expand gas into and out of the blind holes. Each unit area of stator stores $\class{sym-hd}{H_d} \class{sym-rho1}{\rho_1} = \class{sym-hd}{H_d} \class{sym-rho}{\rho_0} \class{sym-kappas}{\kappa_s} \class{sym-p1}{p_1}$, where $\class{sym-kappas}{\kappa_s} = 1 / (\class{sym-rho}{\rho} \class{sym-a}{a}^2)$ is the isentropic compressibility and $\class{sym-hd}{H_d} = \class{sym-gamma}{\gamma} \class{sym-hdepth}{h_d}$ is the volume-equivalent depth (`cell_depth = hole_depth * hole_area_ratio`; `cell_length` and `cell_width` are stored for backwards compatibility and not used by the solver). That phase-lagged acoustic breathing makes both stiffness $\class{sym-kxx}{K(\Omega)}$ and damping $\class{sym-cxx}{C(\Omega)}$ strongly frequency dependent.
 
 ```{raw} html
 <figure class="figure-card">
@@ -94,33 +98,33 @@ A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor
 
 ### Wall Shear & Friction Models (`HolePatternSolver.shear`, lines 694–764)
 
-Both friction models use the **Fanning shear stress** $\tau = \frac{1}{2}\rho f U \mathbf{U}$ with hydraulic diameter $2H$, wall-relative bulk speeds $U_s = \sqrt{u^2 + w^2}$ and $U_r = \sqrt{u^2 + (w - R\omega)^2}$, and local Reynolds numbers $\mathrm{Re}_s = 2\rho U_s H/\mu$ and $\mathrm{Re}_r = 2\rho U_r H/\mu$:
+Both friction models use the **Fanning shear stress** $\class{sym-tau}{\tau} = \frac{1}{2}\class{sym-rho}{\rho} \class{sym-f}{f} \class{sym-ubulk}{U \mathbf{U}}$ with hydraulic diameter $2\class{sym-h}{H}$, wall-relative bulk speeds $\class{sym-us}{U_s} = \sqrt{\class{sym-u}{u}^2 + \class{sym-w}{w}^2}$ and $\class{sym-ur}{U_r} = \sqrt{\class{sym-u}{u}^2 + (\class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega})^2}$, and local Reynolds numbers $\class{sym-res}{\mathrm{Re}_s} = 2\class{sym-rho}{\rho} \class{sym-us}{U_s} \class{sym-h}{H}/\class{sym-mu}{\mu}$ and $\class{sym-rer}{\mathrm{Re}_r} = 2\class{sym-rho}{\rho} \class{sym-ur}{U_r} \class{sym-h}{H}/\class{sym-mu}{\mu}$:
 
 $$
 \begin{aligned}
-\tau_x &= \tfrac{1}{2}\rho u \left(\alpha_s U_s f_s + U_r f_r\right), \qquad
-\tau_\theta = \tfrac{1}{2}\rho \left(\alpha_s w U_s f_s + (w - R\omega) U_r f_r\right), \\
-\tau_{r\theta} &= \tfrac{1}{2}\rho (w - R\omega) U_r f_r,
+\class{sym-taux}{\tau_x} &= \tfrac{1}{2}\class{sym-rho}{\rho} \class{sym-u}{u} \left(\class{term-shear-tx-stat}{\class{sym-alphas}{\alpha_s} \class{sym-us}{U_s} \class{sym-fs}{f_s}} + \class{term-shear-tx-rot}{\class{sym-ur}{U_r} \class{sym-fr}{f_r}}\right), \qquad
+\class{sym-taut}{\tau_\theta} = \tfrac{1}{2}\class{sym-rho}{\rho} \left(\class{term-shear-tt-stat}{\class{sym-alphas}{\alpha_s} \class{sym-w}{w} \class{sym-us}{U_s} \class{sym-fs}{f_s}} + \class{term-shear-tt-rot}{(\class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega}) \class{sym-ur}{U_r} \class{sym-fr}{f_r}}\right), \\
+\class{sym-taurt}{\tau_{r\theta}} &= \class{term-shear-trt}{\tfrac{1}{2}\class{sym-rho}{\rho} (\class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega}) \class{sym-ur}{U_r} \class{sym-fr}{f_r}},
 \end{aligned}
 $$
 
-where $\alpha_s$ is `stator_friction_scale` (default `1.0`). When `friction_model=None` (`holepattern_seal.py:2169–2184`), ROSS selects `"blasius"` automatically if any Blasius pair or hole geometry (`hole_diameter`, `hole_depth`, `hole_area_ratio`) is provided, and `"moody"` otherwise.
+where $\class{sym-alphas}{\alpha_s}$ is `stator_friction_scale` (default `1.0`). When `friction_model=None` (`holepattern_seal.py:2169–2184`), ROSS selects `"blasius"` automatically if any Blasius pair or hole geometry (`hole_diameter`, `hole_depth`, `hole_area_ratio`) is provided, and `"moody"` otherwise.
 
-- **Blasius (`friction_model="blasius"`, lines 726–739):** Per-surface power laws $f_s = n_s \mathrm{Re}_s^{m_s}$ and $f_r = n_r \mathrm{Re}_r^{m_r}$, matching Hirs / ISOTSEAL {cite}`childs2004rotordynamic`. The smooth rotor defaults to Yamada's correlation $(n_r, m_r) = (0.0586, -0.217)$ {cite}`yamada1962resistance`. When `stator_blasius` is omitted and hole geometry is given, `estimate_hole_pattern_blasius()` (`holepattern_seal.py:145–320`) estimates $(n_s, m_s)$ from five primary-source ASME textured-stator datasets (`BLASIUS_LITERATURE_DATA`, lines 32–92) {cite}`childs1985analysis,ha1992friction,dsouza2002comparison,childs2004rotordynamic,vannarsdall2014static`:
-  1. Each dataset is evaluated in $\log f_s$ at reference Reynolds numbers $\mathrm{Re}_1 = 10^4$ and $\mathrm{Re}_2 = 10^5$.
-  2. $\log f_s$ is interpolated with inverse-distance-squared weights over normalized dimensionless coordinates $(\gamma,\; \log(h_d/d),\; \log(H/d))$, avoiding the parameter-correlation overshoot of interpolating $(n_s, m_s)$ directly.
-  3. Effective $(n_s, m_s)$ are recovered from the two interpolated $\log f_s$ values. Out-of-range ratios are clamped to the tabulated bounds with a `UserWarning`.
-  4. When measured or vendor leakage is known, `HolePatternSeal.from_leakage()` (lines 2408–2593) uses Brent's method on steady base-state solves (reusing one gas object) to scale $n_s$ at fixed $m_s$ until leakage matches.
+- **Blasius (`friction_model="blasius"`, lines 726–739):** Per-surface power laws $\class{sym-fs}{f_s} = \class{sym-ns}{n_s} \class{sym-res}{\mathrm{Re}_s}^{\class{sym-ms}{m_s}}$ and $\class{sym-fr}{f_r} = \class{sym-nr}{n_r} \class{sym-rer}{\mathrm{Re}_r}^{\class{sym-mr}{m_r}}$, matching Hirs / ISOTSEAL {cite}`childs2004rotordynamic`. The smooth rotor defaults to Yamada's correlation $(\class{sym-nr}{n_r}, \class{sym-mr}{m_r}) = (0.0586, -0.217)$ {cite}`yamada1962resistance`. When `stator_blasius` is omitted and hole geometry is given, `estimate_hole_pattern_blasius()` (`holepattern_seal.py:145–320`) estimates $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ from five primary-source ASME textured-stator datasets (`BLASIUS_LITERATURE_DATA`, lines 32–92) {cite}`childs1985analysis,ha1992friction,dsouza2002comparison,childs2004rotordynamic,vannarsdall2014static`:
+  1. Each dataset is evaluated in $\log \class{sym-fs}{f_s}$ at reference Reynolds numbers $\class{sym-re12}{\mathrm{Re}_1} = 10^4$ and $\class{sym-re12}{\mathrm{Re}_2} = 10^5$.
+  2. $\log \class{sym-fs}{f_s}$ is interpolated with inverse-distance-squared weights over normalized dimensionless coordinates $(\class{sym-gamma}{\gamma},\; \log(\class{sym-hdepth}{h_d}/\class{sym-d}{d}),\; \log(\class{sym-h}{H}/\class{sym-d}{d}))$, avoiding the parameter-correlation overshoot of interpolating $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ directly.
+  3. Effective $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ are recovered from the two interpolated $\log \class{sym-fs}{f_s}$ values. Out-of-range ratios are clamped to the tabulated bounds with a `UserWarning`.
+  4. When measured or vendor leakage is known, `HolePatternSeal.from_leakage()` (lines 2408–2593) uses Brent's method on steady base-state solves (reusing one gas object) to scale $\class{sym-ns}{n_s}$ at fixed $\class{sym-ms}{m_s}$ until leakage matches.
 - **Moody (`friction_model="moody"`, lines 740–763):** Fanning Moody formula on both walls,
 
 $$
 \begin{aligned}
-f_r &= 0.001375\left[1 + \left(10^4 \frac{e_r}{H} + \frac{5\cdot 10^5 \mu}{\rho H U_r}\right)^{1/3}\right], \\
-f_s &= 0.001375\left[1 + \left(10^4 \frac{e_s}{H} + \frac{5\cdot 10^5 \mu}{\rho H U_s}\right)^{1/3}\right],
+\class{sym-fr}{f_r} &= 0.001375\left[1 + \left(\class{term-moody-rough-r}{10^4 \frac{\class{sym-er}{e_r}}{\class{sym-h}{H}}} + \class{term-moody-visc-r}{\frac{5\cdot 10^5 \class{sym-mu}{\mu}}{\class{sym-rho}{\rho} \class{sym-h}{H} \class{sym-ur}{U_r}}}\right)^{1/3}\right], \\
+\class{sym-fs}{f_s} &= 0.001375\left[1 + \left(\class{term-moody-rough-s}{10^4 \frac{\class{sym-es}{e_s}}{\class{sym-h}{H}}} + \class{term-moody-visc-s}{\frac{5\cdot 10^5 \class{sym-mu}{\mu}}{\class{sym-rho}{\rho} \class{sym-h}{H} \class{sym-us}{U_s}}}\right)^{1/3}\right],
 \end{aligned}
 $$
 
-with `relative_roughness` $= e_r / H$ on the rotor and `stator_relative_roughness` $= e_s / H$ on the stator.
+with `relative_roughness` $= \class{sym-er}{e_r} / \class{sym-h}{H}$ on the rotor and `stator_relative_roughness` $= \class{sym-es}{e_s} / \class{sym-h}{H}$ on the stator.
 
 ```{raw} html
 <figure class="figure-card">
@@ -166,34 +170,34 @@ The solver is written entirely against the `StateGas` interface in `ross/seals/g
 
 | Method | Returns |
 |---|---|
-| `point(p, T)` | `GasPoint` holding $\rho, (\partial\rho/\partial p)_T, (\partial\rho/\partial T)_p, h, c_p, (\partial h/\partial p)_T, \mu, (\partial\mu/\partial p)_T, (\partial\mu/\partial T)_p$ |
-| `entropy(p, T)` | Specific entropy $s$ (only differences enter the equations) |
-| `temperature_ph(p, h, guess)` | Temperature inversion at constant $(p, h)$ |
-| `temperature_ps(p, s, guess)` | Temperature inversion at constant $(p, s)$ |
-| `widened(error)` | A gas object covering a wider $(p, T)$ domain, or re-raises `GasRangeError` |
+| `point(p, T)` | `GasPoint` holding $\class{sym-rho}{\rho}, \class{sym-rhop}{(\partial\rho/\partial p)_T}, \class{sym-rhot}{(\partial\rho/\partial T)_p}, \class{sym-henth}{h}, \class{sym-cp}{c_p}, \class{sym-hp}{(\partial h/\partial p)_T}, \class{sym-mu}{\mu}, \class{sym-mup}{(\partial\mu/\partial p)_T}, \class{sym-mutp}{(\partial\mu/\partial T)_p}$ |
+| `entropy(p, T)` | Specific entropy $\class{sym-s}{s}$ (only differences enter the equations) |
+| `temperature_ph(p, h, guess)` | Temperature inversion at constant $(\class{sym-p}{p}, \class{sym-henth}{h})$ |
+| `temperature_ps(p, s, guess)` | Temperature inversion at constant $(\class{sym-p}{p}, \class{sym-s}{s})$ |
+| `widened(error)` | A gas object covering a wider $(\class{sym-p}{p}, \class{sym-temp}{T})$ domain, or re-raises `GasRangeError` |
 
 `GasPoint` derives all thermodynamic slopes used by the bulk-flow and perturbation equations:
 
 | Quantity | General Expression | Perfect-Gas Limit |
 |---|---|---|
-| `rho_p_s` | $(\partial\rho/\partial p)_s = a^{-2} = \rho_p - T \rho_T^2 / (\rho^2 c_p)$ | $1 / (\gamma R T)$ |
-| `sound_speed` | $a = (\rho_p - T \rho_T^2 / (\rho^2 c_p))^{-1/2}$ | $\sqrt{\gamma R T}$ |
-| `kappa_s` | $1 / (\rho a^2)$ | $1 / (\gamma p)$ |
-| `p_rho`, `p_t` | $1 / \rho_p$, $-\rho_T / \rho_p$ | $R T$, $\rho R$ |
-| `h_rho`, `h_t` | $h_p / \rho_p$, $c_p - h_p \rho_T / \rho_p$ | $0$, $c_p$ |
-| `mu_rho`, `mu_t` | $\mu_p / \rho_p$, $\mu_T - \mu_p \rho_T / \rho_p$ | $0$, $d\mu/dT$ |
+| `rho_p_s` | $\class{sym-rhops}{(\partial\rho/\partial p)_s} = \class{sym-a}{a}^{-2} = \class{sym-rhop}{\rho_p} - \class{sym-temp}{T} \class{sym-rhot}{\rho_T}^2 / (\class{sym-rho}{\rho}^2 \class{sym-cp}{c_p})$ | $1 / (\class{sym-gammagas}{\gamma} \class{sym-rgas}{R} \class{sym-temp}{T})$ |
+| `sound_speed` | $\class{sym-a}{a} = (\class{sym-rhop}{\rho_p} - \class{sym-temp}{T} \class{sym-rhot}{\rho_T}^2 / (\class{sym-rho}{\rho}^2 \class{sym-cp}{c_p}))^{-1/2}$ | $\sqrt{\class{sym-gammagas}{\gamma} \class{sym-rgas}{R} \class{sym-temp}{T}}$ |
+| `kappa_s` | $\class{sym-kappas}{1 / (\rho a^2)}$ | $1 / (\class{sym-gammagas}{\gamma} \class{sym-p}{p})$ |
+| `p_rho`, `p_t` | $\class{sym-prho}{1 / \rho_p}$, $\class{sym-pt}{-\rho_T / \rho_p}$ | $\class{sym-rgas}{R} \class{sym-temp}{T}$, $\class{sym-rho}{\rho} \class{sym-rgas}{R}$ |
+| `h_rho`, `h_t` | $\class{sym-hrho}{h_p / \rho_p}$, $\class{sym-ht}{c_p - h_p \rho_T / \rho_p}$ | $0$, $\class{sym-cp}{c_p}$ |
+| `mu_rho`, `mu_t` | $\class{sym-murho}{\mu_p / \rho_p}$, $\class{sym-mut}{\class{sym-mutp}{\mu_T} - \class{sym-mup}{\mu_p} \class{sym-rhot}{\rho_T} / \class{sym-rhop}{\rho_p}}$ | $0$, $d\class{sym-mu}{\mu}/d\class{sym-temp}{T}$ |
 
 ### 2.1 `gas_model="ideal"`: `SutherlandGas`
 
-Models a perfect gas ($p = \rho R T$, $R = 8314 / M$, constant $\gamma$) with Sutherland viscosity $\mu = b T^{3/2} / (S + T)$ in closed form. When `gas_composition` is supplied, $M$ comes from the mixture, $\gamma = c_p/c_v$ is evaluated at the real inlet state, and $(b, S)$ are fitted to the equation-of-state viscosity at inlet pressure over 260–380 K (`holepattern_seal.py:2275–2305`). For dense gases the fit can yield $S < 0$, placing a pole at $T = -S$; states at or below it raise `GasRangeError` and fail that speed with a warning.
+Models a perfect gas ($\class{sym-p}{p} = \class{sym-rho}{\rho} \class{sym-rgas}{R} \class{sym-temp}{T}$, $\class{sym-rgas}{R} = 8314 / \class{sym-molarmass}{M}$, constant $\class{sym-gammagas}{\gamma}$) with Sutherland viscosity $\class{sym-mu}{\mu} = \class{sym-suthb}{b} \class{sym-temp}{T}^{3/2} / (\class{sym-suths}{S} + \class{sym-temp}{T})$ in closed form. When `gas_composition` is supplied, $\class{sym-molarmass}{M}$ comes from the mixture, $\class{sym-gammagas}{\gamma = c_p/c_v}$ is evaluated at the real inlet state, and $(\class{sym-suthb}{b}, \class{sym-suths}{S})$ are fitted to the equation-of-state viscosity at inlet pressure over 260–380 K (`holepattern_seal.py:2275–2305`). For dense gases the fit can yield $\class{sym-suths}{S} < 0$, placing a pole at $\class{sym-temp}{T} = -\class{sym-suths}{S}$; states at or below it raise `GasRangeError` and fail that speed with a warning.
 
 ### 2.2 `gas_model="real"`: `TabulatedGas`
 
 Queries the `ccp` equation of state (`ccp.config.EOS`: CoolProp HEOS {cite}`bell2014pure` or REFPROP {cite}`lemmon2018refprop`) on a **41 × 41 bicubic spline grid** without extrapolation:
 
-- **Sheared along the inlet isentrope:** Node $(i, j)$ sits at $(p_i,\; T_{\text{lo}}(p_i) + \Delta T_j)$, where the cold edge $T_{\text{lo}}(p)$ tracks the inlet isentrope **5 K colder** and the uniform band $\Delta T$ clears the warmer of inlet and isenthalpic temperature by 25 K at the lowest pressure. A constant-$T$ rectangular grid would drop far below the isentrope at high pressure and clip the saturation dome between nodes.
+- **Sheared along the inlet isentrope:** Node $(i, j)$ sits at $(\class{sym-p}{p_i},\; \class{sym-tlo}{T_{\text{lo}}}(\class{sym-p}{p_i}) + \class{sym-dtband}{\Delta T_j})$, where the cold edge $\class{sym-tlo}{T_{\text{lo}}}(\class{sym-p}{p})$ tracks the inlet isentrope **5 K colder** and the uniform band $\class{sym-dtband}{\Delta T}$ clears the warmer of inlet and isenthalpic temperature by 25 K at the lowest pressure. A constant-$\class{sym-temp}{T}$ rectangular grid would drop far below the isentrope at high pressure and clip the saturation dome between nodes.
 - **Imposed phase vs. free flash:** Mixture tables fill via `ccp.State` with imposed `"supercritical_gas"` phase (much faster and free of spurious two-phase splits); pure-fluid tables fill by free flash. All single-phase guards use free flashes.
-- **Floor raising & widening:** An inlet that is not single-phase gas raises `ValueError` immediately. If the cold edge hits two-phase states before $0.9\,p_{\text{out}}$, 12 bisections raise the table floor (`floor_raised=True`). During a solve, leaving the table on the hot/high-$p$ side triggers `widened()` up to 5 times (`_solve_base`, lines 766–776); leaving a raised floor fails that speed with NaN and a warning.
+- **Floor raising & widening:** An inlet that is not single-phase gas raises `ValueError` immediately. If the cold edge hits two-phase states before $0.9\,\class{sym-pout}{p_{\text{out}}}$, 12 bisections raise the table floor (`floor_raised=True`). During a solve, leaving the table on the hot/high-$\class{sym-p}{p}$ side triggers `widened()` up to 5 times (`_solve_base`, lines 766–776); leaving a raised floor fails that speed with NaN and a warning.
 
 ```{raw} html
 <figure class="figure-card">
@@ -245,7 +249,6 @@ Both the steady base-flow solver (Section 3) and the whirling perturbation solve
     Click each conservation law to highlight the fluxes, pressure forces, wall shears, or shaft windage work acting on one <code>dz × R dθ</code> slice. Blind stator cells have impermeable side walls (zero axial or circumferential through-flow) and exchange mass vertically only when pressure changes in time (<code>∂ₜp ≠ 0</code>).
   </figcaption>
 </figure>
-<div class="eq-hover-hint">Hover over any underlined symbol or highlighted equation term below (or click <strong>? Symbols</strong> in the bottom-right corner) to inspect its meaning, SI unit, ideal-gas limit, and Python variable.</div>
 ```
 
 Dividing the balance on the $(dz \times R\,d\theta)$ slice by its footprint area $R\,d\theta\,dz$ gives the four parent PDEs (with material derivative $\frac{D}{Dt} = \partial_t + \frac{w}{R}\partial_\theta + u\,\partial_z$ and specific total enthalpy $\class{sym-etot}{E} = \class{sym-henth}{h_{\text{enth}}} + \tfrac{1}{2}(\class{sym-u}{u}^2 + \class{sym-w}{w}^2)$):
@@ -271,41 +274,41 @@ $$
 \end{aligned}
 $$
 
-The walls are adiabatic; the spinning rotor does windage work $-R\omega\tau_{r\theta}/(HG)$ per unit mass on the gas (positive whenever $w < R\omega$, because $\tau_{r\theta} \propto w - R\omega < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
+The walls are adiabatic; the spinning rotor does windage work $-\class{sym-r}{R}\class{sym-omega}{\omega}\class{sym-taurt}{\tau_{r\theta}}/(\class{sym-h}{H}\class{sym-g}{G})$ per unit mass on the gas (positive whenever $\class{sym-w}{w} < \class{sym-r}{R}\class{sym-omega}{\omega}$, because $\class{sym-taurt}{\tau_{r\theta}} \propto \class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega} < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
 
 <details class="deriv-drawer">
 <summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: from the 4 control-volume laws to the (p', T', w') RK4 system &amp; Mach-1 choking</span><span class="pill-badge">holepattern_seal.py:828–841</span></summary>
 <div class="deriv-body">
 
 <div class="derivation-step">
-  <div class="derivation-step-head"><span class="step-num">1</span>Drop unsteady and circumferential derivatives ($\partial_t = 0, \partial_\theta = 0, h = H$)</div>
-  <p>With $\partial_t = \partial_\theta = 0$ and constant $H$, blind-cell storage $H_d \rho \kappa_s \partial_t p$ vanishes identically, mass conservation reduces to $(H\rho u)' = 0 \implies \rho u = G = \text{const}$, and the remaining three balances divide by $H$ to give:</p>
+  <div class="derivation-step-head"><span class="step-num">1</span>Drop unsteady and circumferential derivatives ($\partial_t = 0, \partial_\theta = 0, \class{sym-hfilm}{h} = \class{sym-h}{H}$)</div>
+  <p>With $\partial_t = \partial_\theta = 0$ and constant $\class{sym-h}{H}$, blind-cell storage $\class{sym-hd}{H_d} \class{sym-rho}{\rho} \class{sym-kappas}{\kappa_s} \partial_t \class{sym-p}{p}$ vanishes identically, mass conservation reduces to $(\class{sym-h}{H}\class{sym-rho}{\rho} \class{sym-u}{u})' = 0 \implies \class{sym-rho}{\rho} \class{sym-u}{u} = \class{sym-g}{G} = \text{const}$, and the remaining three balances divide by $\class{sym-h}{H}$ to give:</p>
 
 $$
-G w' = -\frac{\tau_\theta}{H}, \qquad G u' + p' = -\frac{\tau_x}{H}, \qquad G\left(h_{\text{enth}}' + u u' + w w'\right) = -\frac{R\omega\tau_{r\theta}}{H}.
+\class{term-d3-swirl}{\class{sym-g}{G} \class{sym-w}{w}' = -\frac{\class{sym-taut}{\tau_\theta}}{\class{sym-h}{H}}}, \qquad \class{term-d3-axial}{\class{sym-g}{G} \class{sym-u}{u}' + \class{sym-p}{p}' = -\frac{\class{sym-taux}{\tau_x}}{\class{sym-h}{H}}}, \qquad \class{term-d3-energy}{\class{sym-g}{G}\left(\class{sym-henth}{h_{\text{enth}}}' + \class{sym-u}{u} \class{sym-u}{u}' + \class{sym-w}{w} \class{sym-w}{w}'\right) = -\frac{\class{sym-r}{R}\class{sym-omega}{\omega}\class{sym-taurt}{\tau_{r\theta}}}{\class{sym-h}{H}}}.
 $$
 </div>
 
 <div class="derivation-step">
-  <div class="derivation-step-head"><span class="step-num">2</span>Eliminate $u'$ and $h_{\text{enth}}'$ using the equation-of-state slopes of $(p, T)$</div>
-  <p>Because density $\rho(p, T)$ and static enthalpy $h_{\text{enth}}(p, T)$ are queried from <code>GasPoint</code>, the chain rule along $z$ gives $\rho' = \rho_p p' + \rho_T T'$ and $h_{\text{enth}}' = h_p p' + c_p T'$. Differentiating $u = G / \rho$ yields:</p>
+  <div class="derivation-step-head"><span class="step-num">2</span>Eliminate $\class{sym-u}{u}'$ and $\class{sym-henth}{h_{\text{enth}}}'$ using the equation-of-state slopes of $(\class{sym-p}{p}, \class{sym-temp}{T})$</div>
+  <p>Because density $\class{sym-rho}{\rho}(\class{sym-p}{p}, \class{sym-temp}{T})$ and static enthalpy $\class{sym-henth}{h_{\text{enth}}}(\class{sym-p}{p}, \class{sym-temp}{T})$ are queried from <code>GasPoint</code>, the chain rule along $\class{sym-z}{z}$ gives $\class{sym-rho}{\rho}' = \class{sym-rhop}{\rho_p} \class{sym-p}{p}' + \class{sym-rhot}{\rho_T} \class{sym-temp}{T}'$ and $\class{sym-henth}{h_{\text{enth}}}' = \class{sym-hp}{h_p} \class{sym-p}{p}' + \class{sym-cp}{c_p} \class{sym-temp}{T}'$. Differentiating $\class{sym-u}{u} = \class{sym-g}{G} / \class{sym-rho}{\rho}$ yields:</p>
 
 $$
-u' = -\frac{G}{\rho^2}\rho' = -\frac{u}{\rho}\left(\rho_p p' + \rho_T T'\right) \quad\Longrightarrow\quad G u' = -u^2\rho_p\,p' - u^2\rho_T\,T', \qquad u u' = -\frac{u^2\rho_p}{\rho}p' - \frac{u^2\rho_T}{\rho}T'.
+\class{sym-u}{u}' = -\frac{\class{sym-g}{G}}{\class{sym-rho}{\rho}^2}\class{sym-rho}{\rho}' = -\frac{\class{sym-u}{u}}{\class{sym-rho}{\rho}}\left(\class{sym-rhop}{\rho_p} \class{sym-p}{p}' + \class{sym-rhot}{\rho_T} \class{sym-temp}{T}'\right) \quad\Longrightarrow\quad \class{term-d3-gu}{\class{sym-g}{G} \class{sym-u}{u}' = -\class{sym-u}{u}^2\class{sym-rhop}{\rho_p}\,\class{sym-p}{p}' - \class{sym-u}{u}^2\class{sym-rhot}{\rho_T}\,\class{sym-temp}{T}'}, \qquad \class{term-d3-uu}{\class{sym-u}{u} \class{sym-u}{u}' = -\frac{\class{sym-u}{u}^2\class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\class{sym-p}{p}' - \frac{\class{sym-u}{u}^2\class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\class{sym-temp}{T}'}.
 $$
 
-  <p>Substituting $G u'$ into $G u' + p' = -\tau_x/H$ and $h_{\text{enth}}' + u u'$ into the energy balance directly produces the $2\times 2$ linear system for $(p', T')$ in <code>base_rhs()</code>.</p>
+  <p>Substituting $\class{sym-g}{G} \class{sym-u}{u}'$ into $\class{sym-g}{G} \class{sym-u}{u}' + \class{sym-p}{p}' = -\class{sym-taux}{\tau_x}/\class{sym-h}{H}$ and $\class{sym-henth}{h_{\text{enth}}}' + \class{sym-u}{u} \class{sym-u}{u}'$ into the energy balance directly produces the $2\times 2$ linear system for $(\class{sym-p}{p}', \class{sym-temp}{T}')$ in <code>base_rhs()</code>.</p>
 </div>
 
 <div class="derivation-step">
-  <div class="derivation-step-head"><span class="step-num">3</span>Why the $2\times 2$ determinant vanishes at sonic speed ($u = a$)</div>
-  <p>Using the general thermodynamic identity $h_p = \frac{1}{\rho}\left(1 + \frac{T\rho_T}{\rho}\right)$, the $2\times 2$ matrix determinant <code>det = a11 * a22 - a12 * a21</code> simplifies to:</p>
+  <div class="derivation-step-head"><span class="step-num">3</span>Why the $2\times 2$ determinant vanishes at sonic speed ($\class{sym-u}{u} = \class{sym-a}{a}$)</div>
+  <p>Using the general thermodynamic identity $\class{sym-hp}{h_p} = \frac{1}{\class{sym-rho}{\rho}}\left(1 + \frac{\class{sym-temp}{T}\class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right)$, the $2\times 2$ matrix determinant <code>det = a11 * a22 - a12 * a21</code> simplifies to:</p>
 
 $$
-\det = (1 - u^2\rho_p)\left(c_p - \frac{u^2\rho_T}{\rho}\right) + u^2\rho_T\left(h_p - \frac{u^2\rho_p}{\rho}\right) = c_p\left[1 - u^2\left(\rho_p - \frac{T\rho_T^2}{\rho^2 c_p}\right)\right] = c_p\left(1 - \frac{u^2}{a^2}\right).
+\class{sym-det}{\det} = (1 - \class{sym-u}{u}^2\class{sym-rhop}{\rho_p})\left(\class{sym-cp}{c_p} - \frac{\class{sym-u}{u}^2\class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right) + \class{sym-u}{u}^2\class{sym-rhot}{\rho_T}\left(\class{sym-hp}{h_p} - \frac{\class{sym-u}{u}^2\class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\right) = \class{sym-cp}{c_p}\left[1 - \class{sym-u}{u}^2\left(\class{sym-rhop}{\rho_p} - \frac{\class{sym-temp}{T}\class{sym-rhot}{\rho_T}^2}{\class{sym-rho}{\rho}^2 \class{sym-cp}{c_p}}\right)\right] = \class{term-d3-sonic}{\class{sym-cp}{c_p}\left(1 - \frac{\class{sym-u}{u}^2}{\class{sym-a}{a}^2}\right)}.
 $$
 
-  <p>As axial Mach number $M_z = u/a \to 1$, $\det \to 0$ and $(p', T')$ become singular—the exact Fanno-flow sonic choking limit guarded by <code>CHOKED_MZ2_LIMIT = 0.98</code>.</p>
+  <p>As axial Mach number $\class{sym-mz}{M_z} = \class{sym-u}{u}/\class{sym-a}{a} \to 1$, $\class{sym-det}{\det} \to 0$ and $(\class{sym-p}{p}', \class{sym-temp}{T}')$ become singular—the exact Fanno-flow sonic choking limit guarded by <code>CHOKED_MZ2_LIMIT = 0.98</code>.</p>
 </div>
 
 </div>
@@ -327,9 +330,9 @@ $$
 </div>
 ```
 
-- **Entrance (`entrance`, lines 1011–1045):** Gas accelerates isentropically from $(\class{sym-pin}{p_{\text{in}}}, T_{\text{in}})$ to trial entrance pressure $\class{sym-p2}{p_2}$, fixing mass flux $\class{sym-g}{G} = \rho_2 u_2$, then loses $\class{sym-xii}{\xi_i} \rho_2 u_2^2 / 2$ of total pressure. `_isentropic_flux_pressure()` (lines 889–1009) solves $\rho\sqrt{2(h_0 - h)} = G$ on the reduced-total-pressure isentrope for station 0 $(\class{sym-p3}{p_3}, T_3, u_3)$, keeping flow angle via $w_3 = \text{preswirl}\cdot R\omega\,u_3/u_2$.
-- **Exit (`exit_pressure`, lines 1047–1097):** Station `nz` $(\class{sym-p4}{p_4}, T_4, u_4)$ stagnates isentropically using axial kinetic energy only ($h_{40} = h_4 + u_4^2/2$), loses $\class{sym-xie}{\xi_e} \rho_4 u_4^2 / 2$ of total pressure, and yields the exit static pressure $\class{sym-p5}{p_5}$ that carries $\rho_4 u_4$ at that total pressure.
-- **Search & choking (`base_state`, lines 1199–1350):** Starting from $p_2 = (1 - \Delta_0)\,p_{\text{in}}$ (where $\Delta_0$ is `first_step_size`), the search brackets $p_5 = \class{sym-pout}{p_{\text{out}}}$ and converges with `brentq`. A trial is flagged choked if $u^2/\class{sym-a}{a}^2 > 0.98$ (`CHOKED_MZ2_LIMIT`) at any RK4 stage (`"land"`) or if no subsonic entrance/exit state exists (`"entrance"`, `"exit"`). When trials choke before $p_5$ reaches $p_{\text{out}}$, bisection locates the smallest unchoked $p_2$ to $4\times 10^{-16} p_{\text{in}}$—making the choked solution independent of iteration history. With $\xi_e > 0$, choking occurs in the exit relation while $u_4 / a_4 < 1$.
+- **Entrance (`entrance`, lines 1011–1045):** Gas accelerates isentropically from $(\class{sym-pin}{p_{\text{in}}}, \class{sym-pin}{T_{\text{in}}})$ to trial entrance pressure $\class{sym-p2}{p_2}$, fixing mass flux $\class{sym-g}{G} = \class{sym-rho}{\rho_2} \class{sym-u}{u_2}$, then loses $\class{sym-xii}{\xi_i} \class{sym-rho}{\rho_2} \class{sym-u}{u_2}^2 / 2$ of total pressure. `_isentropic_flux_pressure()` (lines 889–1009) solves $\class{sym-rho}{\rho}\sqrt{2(\class{sym-h0stag}{h_0} - \class{sym-henth}{h})} = \class{sym-g}{G}$ on the reduced-total-pressure isentrope for station 0 $(\class{sym-p3}{p_3}, \class{sym-temp}{T_3}, \class{sym-u}{u_3})$, keeping flow angle via $\class{sym-w}{w_3} = \class{sym-preswirl}{\text{preswirl}}\cdot \class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-u}{u_3}/\class{sym-u}{u_2}$.
+- **Exit (`exit_pressure`, lines 1047–1097):** Station `nz` $(\class{sym-p4}{p_4}, \class{sym-temp}{T_4}, \class{sym-u}{u_4})$ stagnates isentropically using axial kinetic energy only ($\class{sym-h40}{h_{40}} = \class{sym-henth}{h_4} + \class{sym-u}{u_4}^2/2$), loses $\class{sym-xie}{\xi_e} \class{sym-rho}{\rho_4} \class{sym-u}{u_4}^2 / 2$ of total pressure, and yields the exit static pressure $\class{sym-p5}{p_5}$ that carries $\class{sym-rho}{\rho_4} \class{sym-u}{u_4}$ at that total pressure.
+- **Search & choking (`base_state`, lines 1199–1350):** Starting from $\class{sym-p2}{p_2} = (1 - \class{sym-delta0}{\Delta_0})\,\class{sym-pin}{p_{\text{in}}}$ (where $\class{sym-delta0}{\Delta_0}$ is `first_step_size`), the search brackets $\class{sym-p5}{p_5} = \class{sym-pout}{p_{\text{out}}}$ and converges with `brentq`. A trial is flagged choked if $\class{sym-u}{u}^2/\class{sym-a}{a}^2 > 0.98$ (`CHOKED_MZ2_LIMIT`) at any RK4 stage (`"land"`) or if no subsonic entrance/exit state exists (`"entrance"`, `"exit"`). When trials choke before $\class{sym-p5}{p_5}$ reaches $\class{sym-pout}{p_{\text{out}}}$, bisection locates the smallest unchoked $\class{sym-p2}{p_2}$ to $4\times 10^{-16} \class{sym-pin}{p_{\text{in}}}$—making the choked solution independent of iteration history. With $\class{sym-xie}{\xi_e} > 0$, choking occurs in the exit relation while $\class{sym-u}{u_4} / \class{sym-a}{a_4} < 1$.
 
 ```{raw} html
 <figure class="figure-card">
@@ -397,44 +400,44 @@ $$
 <div class="deriv-body">
 
 <div class="derivation-step">
-  <div class="derivation-step-head"><span class="step-num">1</span>Perturb products $(\rho h)$, $(\rho h u)$, and $(\rho h w)$ to first order</div>
-  <p>Substitute $h = H + h_1$, $\rho = \rho_0 + \rho_1$, $u = u_0 + u_1$, $w = w_0 + w_1$, $p = p_0 + p_1$ into Figure 4's four parent PDEs, subtract the zeroth-order Section 3 base balance, and discard quadratic products like $\rho_1 u_1$:</p>
+  <div class="derivation-step-head"><span class="step-num">1</span>Perturb products $(\class{sym-rho}{\rho} \class{sym-hfilm}{h})$, $(\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-u}{u})$, and $(\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-w}{w})$ to first order</div>
+  <p>Substitute $\class{sym-hfilm}{h} = \class{sym-h}{H} + \class{sym-h1}{h_1}$, $\class{sym-rho}{\rho} = \class{sym-rho}{\rho_0} + \class{sym-rho1}{\rho_1}$, $\class{sym-u}{u} = \class{sym-u}{u_0} + \class{sym-u1}{u_1}$, $\class{sym-w}{w} = \class{sym-w}{w_0} + \class{sym-w1}{w_1}$, $\class{sym-p}{p} = \class{sym-p}{p_0} + \class{sym-p1}{p_1}$ into Figure 4's four parent PDEs, subtract the zeroth-order Section 3 base balance, and discard quadratic products like $\class{sym-rho1}{\rho_1} \class{sym-u1}{u_1}$:</p>
 
 $$
-(\rho h)_1 = H\rho_1 + \rho_0 h_1, \qquad
-(\rho h u)_1 = H u_0 \rho_1 + H\rho_0 u_1 + \underbrace{\rho_0 u_0}_{G} h_1, \qquad
-(\rho h w)_1 = w_0 H\rho_1 + \rho_0 H w_1 + \rho_0 w_0 h_1.
+\class{term-d4-rhoh}{(\class{sym-rho}{\rho} \class{sym-hfilm}{h})_1 = \class{sym-h}{H}\class{sym-rho1}{\rho_1} + \class{sym-rho}{\rho_0} \class{sym-h1}{h_1}}, \qquad
+\class{term-d4-rhohu}{(\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-u}{u})_1 = \class{sym-h}{H} \class{sym-u}{u_0} \class{sym-rho1}{\rho_1} + \class{sym-h}{H}\class{sym-rho}{\rho_0} \class{sym-u1}{u_1} + \class{sym-g}{\underbrace{\rho_0 u_0}_{G}} \class{sym-h1}{h_1}}, \qquad
+\class{term-d4-rhohw}{(\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-w}{w})_1 = \class{sym-w}{w_0} \class{sym-h}{H}\class{sym-rho1}{\rho_1} + \class{sym-rho}{\rho_0} \class{sym-h}{H} \class{sym-w1}{w_1} + \class{sym-rho}{\rho_0} \class{sym-w}{w_0} \class{sym-h1}{h_1}}.
 $$
 
-  <p>Notice how $(\rho h u)_1$ reappears identically inside all three convective equations—multiplying the base axial gradients $E_0'$, $u_0'$, and $w_0'$—because perturbing $\rho h u\,\partial_z f$ gives $(\rho h u)_0 \partial_z f_1 + (\rho h u)_1 f_0'$.</p>
+  <p>Notice how $(\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-u}{u})_1$ reappears identically inside all three convective equations—multiplying the base axial gradients $\class{sym-e0}{E_0}'$, $\class{sym-u}{u_0}'$, and $\class{sym-w}{w_0}'$—because perturbing $\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-u}{u}\,\partial_z f$ gives $(\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-u}{u})_0 \partial_z f_1 + (\class{sym-rho}{\rho} \class{sym-hfilm}{h} \class{sym-u}{u})_1 f_0'$.</p>
 </div>
 
 <div class="derivation-step">
   <div class="derivation-step-head"><span class="step-num">2</span>Perturb pressure gradients and wall shear stresses</div>
-  <p>In axial momentum, $(h\,\partial_z p)_1 = H p_1' + p_0' h_1$. In circumferential momentum, $\partial_\theta p_0 = 0$ (axisymmetric base flow), so $(\frac{h}{R}\partial_\theta p)_1 = \frac{H}{R}\partial_\theta p_1$. Each shear perturbation $\tau_1$ expands around the base state via station-local central differences (<code>_shear_derivatives</code>, lines 1413–1436):</p>
+  <p>In axial momentum, $(\class{sym-hfilm}{h}\,\partial_z \class{sym-p}{p})_1 = \class{sym-h}{H} \class{sym-p1}{p_1}' + \class{sym-p}{p_0}' \class{sym-h1}{h_1}$. In circumferential momentum, $\partial_\theta \class{sym-p}{p_0} = 0$ (axisymmetric base flow), so $(\frac{\class{sym-hfilm}{h}}{\class{sym-r}{R}}\partial_\theta \class{sym-p}{p})_1 = \frac{\class{sym-h}{H}}{\class{sym-r}{R}}\partial_\theta \class{sym-p1}{p_1}$. Each shear perturbation $\class{sym-tau1}{\tau_1}$ expands around the base state via station-local central differences (<code>_shear_derivatives</code>, lines 1413–1436):</p>
 
 $$
-\tau_1 = \frac{\partial\tau}{\partial H}h_1 + \frac{\partial\tau}{\partial\rho}\rho_1 + \frac{\partial\tau}{\partial\mu}\mu_1 + \frac{\partial\tau}{\partial u}u_1 + \frac{\partial\tau}{\partial w}w_1.
+\class{sym-tau1}{\tau_1} = \class{term-d4-tauchain}{\frac{\partial\class{sym-tau}{\tau}}{\partial \class{sym-h}{H}}\class{sym-h1}{h_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial\class{sym-rho}{\rho}}\class{sym-rho1}{\rho_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial\class{sym-mu}{\mu}}\class{sym-mu1}{\mu_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial \class{sym-u}{u}}\class{sym-u1}{u_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial \class{sym-w}{w}}\class{sym-w1}{w_1}}.
 $$
 </div>
 
 <div class="derivation-step">
-  <div class="derivation-step-head"><span class="step-num">3</span>Separate $(\theta, t)$ into 4 real harmonics so $\partial_t$ and $\partial_\theta$ become algebraic swaps</div>
-  <p>For circular or planar rotor motion at frequency $\Omega$, the first circumferential harmonic spans four real basis functions: $\cos\theta\sin\Omega t$, $\cos\theta\cos\Omega t$, $\sin\theta\sin\Omega t$, and $\sin\theta\cos\Omega t$. Differentiating in $t$ simply multiplies by $\pm\Omega$ and swaps $\sin\Omega t \leftrightarrow \cos\Omega t$ (<code>i_t</code>, <code>sgn_t</code>), while differentiating in $\theta$ swaps $\cos\theta \leftrightarrow \sin\theta$ (<code>i_th</code>, <code>sgn_th</code>). Only $\partial_z$ remains as a derivative, turning the 4 PDEs into $\mathbf{C}_{\text{of}}(z)\,\frac{dX}{dz} = \mathbf{r}(z, \Omega)$.</p>
+  <div class="derivation-step-head"><span class="step-num">3</span>Separate $(\class{sym-theta}{\theta}, t)$ into 4 real harmonics so $\partial_t$ and $\partial_\theta$ become algebraic swaps</div>
+  <p>For circular or planar rotor motion at frequency $\class{sym-bigomega}{\Omega}$, the first circumferential harmonic spans four real basis functions: $\cos\class{sym-theta}{\theta}\sin\class{sym-bigomega}{\Omega} t$, $\cos\class{sym-theta}{\theta}\cos\class{sym-bigomega}{\Omega} t$, $\sin\class{sym-theta}{\theta}\sin\class{sym-bigomega}{\Omega} t$, and $\sin\class{sym-theta}{\theta}\cos\class{sym-bigomega}{\Omega} t$. Differentiating in $t$ simply multiplies by $\pm\class{sym-bigomega}{\Omega}$ and swaps $\sin\class{sym-bigomega}{\Omega} t \leftrightarrow \cos\class{sym-bigomega}{\Omega} t$ (<code>i_t</code>, <code>sgn_t</code>), while differentiating in $\class{sym-theta}{\theta}$ swaps $\cos\class{sym-theta}{\theta} \leftrightarrow \sin\class{sym-theta}{\theta}$ (<code>i_th</code>, <code>sgn_th</code>). Only $\partial_z$ remains as a derivative, turning the 4 PDEs into $\class{sym-cof}{\mathbf{C}_{\text{of}}}(\class{sym-z}{z})\,\frac{d\class{sym-xvec}{X}}{d\class{sym-z}{z}} = \class{sym-rhs}{\mathbf{r}}(\class{sym-z}{z}, \class{sym-bigomega}{\Omega})$.</p>
 </div>
 
 </div>
 </details>
 
-At each station `i`, `_march()` (`holepattern_seal.py:1438–1616`) rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{dz} = \mathbf{r}(i, \Omega)$ and integrates from $z=0$ to $z=L$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\tau/\partial H, \partial\tau/\partial\rho, \partial\tau/\partial\mu, \partial\tau/\partial u, \partial\tau/\partial w)$ are computed once per station by central differences (`_shear_derivatives`, lines 1413–1436).
+At each station `i`, `_march()` (`holepattern_seal.py:1438–1616`) rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{d\class{sym-z}{z}} = \class{sym-rhs}{\mathbf{r}}(i, \class{sym-bigomega}{\Omega})$ and integrates from $\class{sym-z}{z}=0$ to $\class{sym-z}{z}=\class{sym-l}{L}$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\class{sym-tau}{\tau}/\partial \class{sym-h}{H}, \partial\class{sym-tau}{\tau}/\partial\class{sym-rho}{\rho}, \partial\class{sym-tau}{\tau}/\partial\class{sym-mu}{\mu}, \partial\class{sym-tau}{\tau}/\partial \class{sym-u}{u}, \partial\class{sym-tau}{\tau}/\partial \class{sym-w}{w})$ are computed once per station by central differences (`_shear_derivatives`, lines 1413–1436).
 
 ### Two-Point Boundary Relations (`_boundary_relations` & `forces`, lines 1618–1735)
 
-Because the perturbed entrance state varies along the mass-flux family $X(0) \propto (d\rho_3/du_3,\; dT_3/du_3,\; 1,\; dw_3/du_3)$, ROSS does not impose $X(0) = 0$:
+Because the perturbed entrance state varies along the mass-flux family $\class{sym-xvec}{X}(0) \propto (d\class{sym-rho}{\rho_3}/d\class{sym-u}{u_3},\; d\class{sym-temp}{T_3}/d\class{sym-u}{u_3},\; 1,\; d\class{sym-w}{w_3}/d\class{sym-u}{u_3})$, ROSS does not impose $\class{sym-xvec}{X}(0) = 0$:
 
-1. **1 forced march:** $h_1 \ne 0$, $X(0) = 0$ → gives forced exit residual $\mathbf{m}_0$ and force $\mathbf{f}_0$.
-2. **4 free marches:** $h_1 = 0$, unit amplitude on each of the 4 harmonic entrance modes → gives $4\times 4$ exit response $\mathbf{M}_{\text{free}}$ and forces $\mathbf{f}_{1..4}$.
-3. **Exit superposition:** Solving $\mathbf{M}_{\text{free}}^T \mathbf{a} = -\mathbf{m}_0$ enforces the linearized quasi-steady exit condition ($\delta p_5 = 0$ unchoked, $\delta(u_4/a_4) = 0$ land-choked, or constant sonic exit flux ratio $\delta(\rho_4 u_4 / G^*) = 0$ exit-choked), and the final force is $\mathbf{f} = \mathbf{f}_0 + \mathbf{a}\cdot\mathbf{f}_{1..4}$.
+1. **1 forced march:** $\class{sym-h1}{h_1} \ne 0$, $\class{sym-xvec}{X}(0) = 0$ → gives forced exit residual $\class{sym-m0}{\mathbf{m}_0}$ and force $\class{sym-f0}{\mathbf{f}_0}$.
+2. **4 free marches:** $\class{sym-h1}{h_1} = 0$, unit amplitude on each of the 4 harmonic entrance modes → gives $4\times 4$ exit response $\class{sym-mfree}{\mathbf{M}_{\text{free}}}$ and forces $\class{sym-ffree}{\mathbf{f}_{1..4}}$.
+3. **Exit superposition:** Solving $\class{sym-mfree}{\mathbf{M}_{\text{free}}}^T \class{sym-avec}{\mathbf{a}} = -\class{sym-m0}{\mathbf{m}_0}$ enforces the linearized quasi-steady exit condition ($\delta \class{sym-p5}{p_5} = 0$ unchoked, $\delta(\class{sym-u}{u_4}/\class{sym-a}{a_4}) = 0$ land-choked, or constant sonic exit flux ratio $\delta(\class{sym-rho}{\rho_4} \class{sym-u}{u_4} / \class{sym-gstar}{G^*}) = 0$ exit-choked), and the final force is $\class{sym-fvec}{\mathbf{f}} = \class{sym-f0}{\mathbf{f}_0} + \class{sym-avec}{\mathbf{a}}\cdot\class{sym-ffree}{\mathbf{f}_{1..4}}$.
 
 ```{raw} html
 <figure class="figure-card">
@@ -467,22 +470,22 @@ Because the perturbed entrance state varies along the mass-flux family $X(0) \pr
 
 ### Frequency-Dependent Coefficients & Why `mxx = 0` (`coefficients`, lines 1737–1770)
 
-At each tabulated `(speed ω, whirl frequency Ω)` point, ROSS stores the stiffness and damping directly at $\Omega$:
+At each tabulated `(speed ω, whirl frequency Ω)` point, ROSS stores the stiffness and damping directly at $\class{sym-bigomega}{\Omega}$:
 
 $$
 \begin{aligned}
-k_{xx} &= k_{yy} = -f_{x,\cos}(\Omega), &
-k_{xy} &= -k_{yx} = f_{y,\cos}(\Omega), \\[4pt]
-c_{xx} &= c_{yy} = \frac{f_{x,\sin}(\Omega)}{\Omega}, &
-c_{xy} &= -c_{yx} = -\frac{f_{y,\sin}(\Omega)}{\Omega},
+\class{term-coef-kxx}{\class{sym-kxx}{k_{xx}} = \class{sym-kxx}{k_{yy}} = -\class{sym-fxcos}{f_{x,\cos}}(\class{sym-bigomega}{\Omega})}, &\qquad
+\class{term-coef-kxy}{\class{sym-kxy}{k_{xy}} = -\class{sym-kxy}{k_{yx}} = \class{sym-fycos}{f_{y,\cos}}(\class{sym-bigomega}{\Omega})}, \\[4pt]
+\class{term-coef-cxx}{\class{sym-cxx}{c_{xx}} = \class{sym-cxx}{c_{yy}} = \frac{\class{sym-fxsin}{f_{x,\sin}}(\class{sym-bigomega}{\Omega})}{\class{sym-bigomega}{\Omega}}}, &\qquad
+\class{term-coef-cxy}{\class{sym-cxy}{c_{xy}} = -\class{sym-cxy}{c_{yx}} = -\frac{\class{sym-fysin}{f_{y,\sin}}(\class{sym-bigomega}{\Omega})}{\class{sym-bigomega}{\Omega}}},
 \end{aligned}
 $$
 
 and sets all added-mass terms to zero (`mxx = myy = mxy = myx = 0.0`):
 
-- **Why no mass terms:** Cell gas storage makes $K(\Omega)$ rise steeply with whirl frequency (from $0.41\text{ MN/m}$ at $\Omega = 0$ to $35.9\text{ MN/m}$ at synchronous speed on the Childs & Wade 0.20 mm seal). Writing $K(\Omega) = K(0) - M\Omega^2$ produces a large negative virtual mass ($M \approx -7.92\text{ kg}$). In modal analysis the rotor multiplies $M$ by $\lambda^2$ instead of $-\Omega^2$, which introduces spurious eigenvalues and can make the mass matrix indefinite. Storing $K(\Omega)$ and $C(\Omega)$ is exact at every grid point and matches `LabyrinthSeal`, so `HybridSeal` sums both stages cleanly.
-- **Effective damping & crossover frequency:** Stability of a forward-whirling mode depends on the net tangential damping $C_{\text{eff}}(\Omega) = C(\Omega) - k(\Omega)/\Omega$. Below the **crossover frequency** $f_x$ where $C_{\text{eff}}(2\pi f_x) = 0$, swirl-driven cross-coupling destabilizes the rotor; above $f_x$, direct damping dominates.
-- **1-D vs. 2-D tables:** Without `frequency=`, the element builds a 1-D table over `speed` evaluated at $\Omega = r_e\,\omega$ (`excitation_ratio`). Frequency-dependent analyses (`run_freq_response`, `run_modal(..., matched_whirl=True)`) require passing `frequency=`. For $|\Omega| < 10^{-9}\max(|\omega|, 1)$, ROSS evaluates at that floor to obtain the smooth zero-frequency limit.
+- **Why no mass terms:** Cell gas storage makes $\class{sym-kxx}{K(\Omega)}$ rise steeply with whirl frequency (from $0.41\text{ MN/m}$ at $\class{sym-bigomega}{\Omega} = 0$ to $35.9\text{ MN/m}$ at synchronous speed on the Childs & Wade 0.20 mm seal). Writing $\class{sym-kxx}{K(\Omega)} = K(0) - \class{sym-mvirt}{M}\class{sym-bigomega}{\Omega}^2$ produces a large negative virtual mass ($\class{sym-mvirt}{M} \approx -7.92\text{ kg}$). In modal analysis the rotor multiplies $\class{sym-mvirt}{M}$ by $\class{sym-lambda}{\lambda}^2$ instead of $-\class{sym-bigomega}{\Omega}^2$, which introduces spurious eigenvalues and can make the mass matrix indefinite. Storing $\class{sym-kxx}{K(\Omega)}$ and $\class{sym-cxx}{C(\Omega)}$ is exact at every grid point and matches `LabyrinthSeal`, so `HybridSeal` sums both stages cleanly.
+- **Effective damping & crossover frequency:** Stability of a forward-whirling mode depends on the net tangential damping $\class{sym-ceff}{C_{\text{eff}}(\Omega)} = \class{sym-cxx}{C(\Omega)} - \class{sym-kxy}{k(\Omega)}/\class{sym-bigomega}{\Omega}$. Below the **crossover frequency** $\class{sym-fcross}{f_x}$ where $\class{sym-ceff}{C_{\text{eff}}}(2\pi \class{sym-fcross}{f_x}) = 0$, swirl-driven cross-coupling destabilizes the rotor; above $\class{sym-fcross}{f_x}$, direct damping dominates.
+- **1-D vs. 2-D tables:** Without `frequency=`, the element builds a 1-D table over `speed` evaluated at $\class{sym-bigomega}{\Omega} = \class{sym-rexc}{r_e}\,\class{sym-omega}{\omega}$ (`excitation_ratio`). Frequency-dependent analyses (`run_freq_response`, `run_modal(..., matched_whirl=True)`) require passing `frequency=`. For $|\class{sym-bigomega}{\Omega}| < 10^{-9}\max(|\class{sym-omega}{\omega}|, 1)$, ROSS evaluates at that floor to obtain the smooth zero-frequency limit.
 
 ```{raw} html
 <figure class="figure-card">
@@ -542,13 +545,13 @@ Element               (ross/element.py)
 | **Perturbation & forces** | `_station_tables`, `_shear_derivatives`, `_march` (Heun), `_boundary_relations`, `forces`, `coefficients` | `holepattern_seal.py:1394–1770` |
 | **Element & calibration** | `HolePatternSeal.__init__` (friction resolution, parallel speed pool) and `HolePatternSeal.from_leakage()` | `holepattern_seal.py:1773–2593` |
 
-`seal.p[k]` stores `nz + 4` pressures $[p_{\text{in}}, p_2, p_0 \ldots p_{nz}, p_5]$ for `plot_pressure_distribution()`.
+`seal.p[k]` stores `nz + 4` pressures $[\class{sym-pin}{p_{\text{in}}}, \class{sym-p2}{p_2}, \class{sym-p3}{p_0} \ldots \class{sym-p4}{p_{nz}}, \class{sym-p5}{p_5}]$ for `plot_pressure_distribution()`.
 
 ### Ideal vs. Real Dense-Gas Comparison
 
-At high pressure, real-gas compressibility ($Z < 1$) and viscosity alter both leakage and stiffness. On the 0.20 mm Childs & Wade geometry running pure methane from 20 to 10 MPa at 300 K (`preswirl=0.2`, 15 200 rpm, HEOS):
+At high pressure, real-gas compressibility ($\class{sym-zcomp}{Z} < 1$) and viscosity alter both leakage and stiffness. On the 0.20 mm Childs & Wade geometry running pure methane from 20 to 10 MPa at 300 K (`preswirl=0.2`, 15 200 rpm, HEOS):
 
-| `gas_model` | Leakage (kg/s) | $k_{xx}$ (MN/m) | $k_{xy}$ (MN/m) | $c_{xx}$ (kN·s/m) |
+| `gas_model` | Leakage (kg/s) | $\class{sym-kxx}{k_{xx}}$ (MN/m) | $\class{sym-kxy}{k_{xy}}$ (MN/m) | $\class{sym-cxx}{c_{xx}}$ (kN·s/m) |
 |---|---:|---:|---:|---:|
 | `"ideal"` (`SutherlandGas`) | 0.9423 | 53.40 | 14.17 | 54.30 |
 | `"real"` (`TabulatedGas`, HEOS) | 1.0904 | 64.10 | 14.31 | 55.79 |
@@ -664,18 +667,18 @@ fig.show()</textarea>
 
 | Item | Resolution in Current Implementation |
 |---|---|
-| **D1–D5** | Circumferential pressure gradient carries $H/R$; exact Sutherland viscosity temperature derivative; station-local friction derivatives; complete rotor shear force perturbation; exact stator viscosity derivative. |
+| **D1–D5** | Circumferential pressure gradient carries $\class{sym-h}{H}/\class{sym-r}{R}$; exact Sutherland viscosity temperature derivative; station-local friction derivatives; complete rotor shear force perturbation; exact stator viscosity derivative. |
 | **D6–D10** | Base flow conserves total enthalpy including swirl; entrance/exit relations converged with sonic limit located; choking is a deterministic limit; exit uses local total enthalpy; force integral includes station 0. |
-| **M1–M3** | Two-point boundary superposition replaces initial-value march; cells act as gas storage ($H_d \kappa_s p_1$) rather than effective clearance; full linearized energy equation replaces frozen total enthalpy. |
+| **M1–M3** | Two-point boundary superposition replaces initial-value march; cells act as gas storage ($\class{sym-hd}{H_d} \class{sym-kappas}{\kappa_s} \class{sym-p1}{p_1}$) rather than effective clearance; full linearized energy equation replaces frozen total enthalpy. |
 | **M4** | Per-surface Fanning Blasius friction law, literature lookup (`estimate_hole_pattern_blasius`), leakage calibration (`from_leakage`), and corrected Moody stator factor (PR #1537). |
-| **Convention** | Stored `kxx`, `kxy` are the stiffness at whirl frequency $\Omega$ with zero mass terms (`mxx = 0`). |
+| **Convention** | Stored `kxx`, `kxy` are the stiffness at whirl frequency $\class{sym-bigomega}{\Omega}$ with zero mass terms (`mxx = 0`). |
 
 ### Limitations & Open Questions
 
-- **Stator friction database:** `estimate_hole_pattern_blasius` interpolates five published textured-stator datasets in $\log f_s$ space and clamps with a warning outside their dimensionless bounds. For untested hole patterns or clearances, pass explicit `stator_blasius=(ns, ms)` or calibrate against measured/vendor leakage with `HolePatternSeal.from_leakage()`.
-- **Ideal-gas viscosity (M5):** The Sutherland fit at inlet pressure over 260–380 K can have a pole ($S < 0$) for dense gases, and $\gamma = c_p/c_v$ at the real inlet state governs the gap between `"ideal"` and `"real"` predictions.
-- **Cell thermodynamics:** Cells are compressed isentropically ($\kappa_s$) and exchange gas at local total enthalpy; isothermal cell compression {cite}`kleynhans1996acoustic` gives lower stiffness and damping.
-- **Exit recovery & near-choke band:** Only axial kinetic energy is recovered before the exit loss. Within roughly $10^{-3}$ of the choked $p_5$, an unchoked seal switches to the sonic-exit perturbation row, causing a small step at the band edge.
+- **Stator friction database:** `estimate_hole_pattern_blasius` interpolates five published textured-stator datasets in $\log \class{sym-fs}{f_s}$ space and clamps with a warning outside their dimensionless bounds. For untested hole patterns or clearances, pass explicit `stator_blasius=(ns, ms)` or calibrate against measured/vendor leakage with `HolePatternSeal.from_leakage()`.
+- **Ideal-gas viscosity (M5):** The Sutherland fit at inlet pressure over 260–380 K can have a pole ($\class{sym-suths}{S} < 0$) for dense gases, and $\class{sym-gammagas}{\gamma = c_p/c_v}$ at the real inlet state governs the gap between `"ideal"` and `"real"` predictions.
+- **Cell thermodynamics:** Cells are compressed isentropically ($\class{sym-kappas}{\kappa_s}$) and exchange gas at local total enthalpy; isothermal cell compression {cite}`kleynhans1996acoustic` gives lower stiffness and damping.
+- **Exit recovery & near-choke band:** Only axial kinetic energy is recovered before the exit loss. Within roughly $10^{-3}$ of the choked $\class{sym-p5}{p_5}$, an unchoked seal switches to the sonic-exit perturbation row, causing a small step at the band edge.
 - **Single-phase scope & real-gas guards:** Constant clearance and single-phase gas only. The raised floor (isentrope 5 K colder) is conservative, mixture guards sample the cold edge at pressure nodes, near-critical splines can lose thermodynamic stability, and HEOS viscosity fails at some cold, dense natural-gas states (REFPROP builds them).
 
 ---
