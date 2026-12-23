@@ -128,6 +128,7 @@ release_notes/release_notes
 :maxdepth: 1
 contributing
 design_system
+documentation_guide
 ```
 
 ```{toctree}

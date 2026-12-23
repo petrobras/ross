@@ -244,6 +244,13 @@ following `.readthedocs.yml`; no GitHub Action is involved. `latest` is built
 from the `main` branch, every tag pushed to GitHub gets its own version
 (`en/v3.0.0`) and `stable` points at the highest release tag.
 
+For guidelines on authoring tutorials, examples, and interactive **Theory &
+Implementation** walkthroughs—including Three.js 3D cutaways, token-styled SVG
+figures and animations, differential control-volume derivations, MathJax
+equation and variable hover tooltips, and in-browser Pyodide code cells—see
+`docs/documentation_guide.md` (and `docs/design_system.md` for the shared design
+tokens).
+
 If you want to test the documentation locally:
 
 - Install [pandoc](https://pandoc.org/installing.html), which is needed to convert the notebook files;

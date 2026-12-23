@@ -162,6 +162,7 @@ This applies to docstrings, documentation pages, notebooks and PR text.
   - add emoji.
 - Derivations and theory belong in the documentation pages, with references in `docs/references.bib`. A docstring points to them.
 - Extend an existing tutorial or example before adding a new page.
+- Follow `docs/documentation_guide.md` (and `docs/design_system.md`) when building or updating tutorials, examples, and interactive `docs/theory_and_code/` walkthroughs (Three.js 3D cutaways consistent with `ross/interface`, token-styled SVG figures and animations, control-volume physical bridges with collapsed `<details>` derivations, MathJax `\class{sym-...}` / `\class{term-...}` hover tooltips and the `? Symbols` drawer, and live Pyodide cells).
 
 ### Pull requests
 
