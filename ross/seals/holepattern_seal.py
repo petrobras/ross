@@ -1832,7 +1832,7 @@ class HolePatternSeal(SealElement):
     table raises a ``ValueError`` that lists the failed speeds and the first
     error.
 
-    See the theory page ``docs/theory_and_code/holepattern_seal.ipynb``.
+    See the theory page ``docs/theory_and_code/holepattern_seal.md``.
 
     Parameters
     ----------

@@ -1,6 +1,6 @@
 # Seals
 
-Source: `docs/user_guide/tutorial_seals.ipynb`, `docs/theory_and_code/labyrinth_seal.ipynb`, `docs/theory_and_code/holepattern_seal.ipynb`
+Source: `docs/user_guide/tutorial_seals.ipynb`, `docs/theory_and_code/labyrinth_seal.md`, `docs/theory_and_code/holepattern_seal.md`
 
 Three physics-based seal models are available, all `SealElement` subclasses that
 drop straight into `Rotor`: `LabyrinthSeal` (multi-tooth throttling seal),
