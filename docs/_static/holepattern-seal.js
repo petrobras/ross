@@ -1051,23 +1051,1253 @@
   }
 
   // =========================================================================
-  // Figure 1 · Interactive Hole-Pattern Seal Anatomy & Cell-Breathing Animation
+  // Lazy Three.js ESM loader (jsDelivr +esm shares one Three.js module instance
+  // without colliding with Sphinx Book Theme's RequireJS AMD loader)
+  // =========================================================================
+  let threeLibPromise = null;
+  function loadThreeLib() {
+    if (!threeLibPromise) {
+      threeLibPromise = Promise.all([
+        import("https://cdn.jsdelivr.net/npm/three@0.175.0/+esm"),
+        import("https://cdn.jsdelivr.net/npm/three@0.175.0/examples/jsm/controls/OrbitControls.js/+esm"),
+        import("https://cdn.jsdelivr.net/npm/three@0.175.0/examples/jsm/environments/RoomEnvironment.js/+esm"),
+      ]).then(([THREE, ctrl, env]) => ({
+        THREE,
+        OrbitControls: ctrl.OrbitControls,
+        RoomEnvironment: env.RoomEnvironment,
+      }));
+    }
+    return threeLibPromise;
+  }
+
+  // =========================================================================
+  // Three.js 3D Hole-Pattern & Honeycomb Seal Cutaway Builder
+  // Adapted from ross/interface/frontend/components/rotor3d_shapes.js & rotor3d.js
+  // =========================================================================
+  function createSeal3DViewer(stageEl, statusEl) {
+    if (!stageEl) return null;
+
+    // Exact cutaway angles & constants from ross/interface/frontend/components/rotor3d_shapes.js
+    const CUT = { from: Math.PI, to: 2.5 * Math.PI }; // leaves x < 0, y > 0 open so z runs left-to-right
+    const SEAL_FLANGE = 1.2;
+    const SEAL_HEX = 0x77aca2; // ROSS SealElement default color
+    const SHAFT_HEX = 0x9aa7b4;
+    const STEEL_HEX = 0xb4bcc4; // STEEL in rotor3d_solids.js
+
+    let lib = null;
+    let renderer = null;
+    let scene = null;
+    let camera = null;
+    let controls = null;
+    let rootGroup = null;
+    let statorGroup = null;
+    let rotorGroup = null;
+    let whirlRingGroup = null;
+    let flowGroup = null;
+    let outlineMat = null;
+
+    let cellInstMeshes = []; // [{ mesh, meta: [{ a, z }] }]
+    let flowArrows = [];
+    let disposables = [];
+
+    let surfaceType = "hole_pattern";
+    let rotorMode = "cut"; // "cut" | "full" | "ghost" | "none"
+    let currentGeomKey = "";
+    let currentClearDrawn = 0.065;
+    let spinAngle = 0;
+    let lastSpinPhase = 0;
+    let isReady = false;
+    let isVisible = true;
+
+    function track(item) {
+      if (item) disposables.push(item);
+      return item;
+    }
+
+    function clearModelDisposables() {
+      disposables.forEach((d) => {
+        if (d && typeof d.dispose === "function") d.dispose();
+      });
+      disposables = [];
+      cellInstMeshes = [];
+      flowArrows = [];
+      if (statorGroup) statorGroup.clear();
+      if (rotorGroup) rotorGroup.clear();
+      if (whirlRingGroup) whirlRingGroup.clear();
+      if (flowGroup) flowGroup.clear();
+    }
+
+    function themeToken(name, fallback) {
+      const v = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return v || fallback;
+    }
+
+    // Solid of revolution around z-axis with sharp corner normals (from rotor3d_solids.js)
+    function revolveProfile(THREE, profile, segments) {
+      const bands = profile.length - 1;
+      const position = new Float32Array(bands * segments * 18);
+      const normal = new Float32Array(bands * segments * 18);
+      const cos = [];
+      const sin = [];
+      for (let j = 0; j <= segments; j++) {
+        const a = (j / segments) * Math.PI * 2;
+        cos.push(Math.cos(a));
+        sin.push(Math.sin(a));
+      }
+      let k = 0;
+      for (let i = 0; i < bands; i++) {
+        const [ra, za] = profile[i];
+        const [rb, zb] = profile[i + 1];
+        const len = Math.hypot(rb - ra, zb - za) || 1;
+        const nr = (zb - za) / len;
+        const nz = -(rb - ra) / len;
+        for (let j = 0; j < segments; j++) {
+          const quad = [
+            [ra, za, j],
+            [rb, zb, j + 1],
+            [rb, zb, j],
+            [ra, za, j],
+            [ra, za, j + 1],
+            [rb, zb, j + 1],
+          ];
+          for (const [r, z, m] of quad) {
+            position[k] = r * cos[m];
+            position[k + 1] = r * sin[m];
+            position[k + 2] = z;
+            normal[k] = nr * cos[m];
+            normal[k + 1] = nr * sin[m];
+            normal[k + 2] = nz;
+            k += 3;
+          }
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(position, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
+      return track(g);
+    }
+
+    // Analytical 3D annular sector (rIn..rOut, a0..a1, z0..z1) — exact normals, zero Earcut chord artifacts
+    function sectorSolid(THREE, rIn, rOut, a0, a1, z0, z1) {
+      const segA = 64;
+      const triCount = segA * 8 + 4;
+      const pos = new Float32Array(triCount * 9);
+      const norm = new Float32Array(triCount * 9);
+      let k = 0;
+      const put = (x, y, z, nx, ny, nz) => {
+        pos[k] = x;
+        pos[k + 1] = y;
+        pos[k + 2] = z;
+        norm[k] = nx;
+        norm[k + 1] = ny;
+        norm[k + 2] = nz;
+        k += 3;
+      };
+      const tri = (a, b, c, na, nb, nc) => {
+        put(a[0], a[1], a[2], na[0], na[1], na[2]);
+        put(b[0], b[1], b[2], nb[0], nb[1], nb[2]);
+        put(c[0], c[1], c[2], nc[0], nc[1], nc[2]);
+      };
+
+      for (let i = 0; i < segA; i++) {
+        const t0 = a0 + (i / segA) * (a1 - a0);
+        const t1 = a0 + ((i + 1) / segA) * (a1 - a0);
+        const c0 = Math.cos(t0), s0 = Math.sin(t0);
+        const c1 = Math.cos(t1), s1 = Math.sin(t1);
+
+        const P00 = [rOut * c0, rOut * s0, z0];
+        const P01 = [rOut * c0, rOut * s0, z1];
+        const P10 = [rOut * c1, rOut * s1, z0];
+        const P11 = [rOut * c1, rOut * s1, z1];
+
+        const Q00 = [rIn * c0, rIn * s0, z0];
+        const Q01 = [rIn * c0, rIn * s0, z1];
+        const Q10 = [rIn * c1, rIn * s1, z0];
+        const Q11 = [rIn * c1, rIn * s1, z1];
+
+        const nOut0 = [c0, s0, 0], nOut1 = [c1, s1, 0];
+        const nIn0 = [-c0, -s0, 0], nIn1 = [-c1, -s1, 0];
+        const nFront = [0, 0, -1], nBack = [0, 0, 1];
+
+        // Outer cylinder
+        tri(P00, P10, P11, nOut0, nOut1, nOut1);
+        tri(P00, P11, P01, nOut0, nOut1, nOut0);
+        // Inner cylinder
+        tri(Q00, Q11, Q10, nIn0, nIn1, nIn1);
+        tri(Q00, Q01, Q11, nIn0, nIn0, nIn1);
+        // Front face (z0)
+        tri(Q00, Q10, P10, nFront, nFront, nFront);
+        tri(Q00, P10, P00, nFront, nFront, nFront);
+        // Back face (z1)
+        tri(Q01, P11, Q11, nBack, nBack, nBack);
+        tri(Q01, P01, P11, nBack, nBack, nBack);
+      }
+
+      // Cut plane at a0 (outward normal into open cutaway: [sin a0, -cos a0, 0])
+      const ca0 = Math.cos(a0), sa0 = Math.sin(a0);
+      const nCut0 = [sa0, -ca0, 0];
+      const A0 = [rIn * ca0, rIn * sa0, z0], A1 = [rOut * ca0, rOut * sa0, z0];
+      const A2 = [rOut * ca0, rOut * sa0, z1], A3 = [rIn * ca0, rIn * sa0, z1];
+      tri(A0, A1, A2, nCut0, nCut0, nCut0);
+      tri(A0, A2, A3, nCut0, nCut0, nCut0);
+
+      // Cut plane at a1 (outward normal into open cutaway: [-sin a1, cos a1, 0])
+      const ca1 = Math.cos(a1), sa1 = Math.sin(a1);
+      const nCut1 = [-sa1, ca1, 0];
+      const B0 = [rIn * ca1, rIn * sa1, z0], B1 = [rOut * ca1, rOut * sa1, z0];
+      const B2 = [rOut * ca1, rOut * sa1, z1], B3 = [rIn * ca1, rIn * sa1, z1];
+      tri(B0, B2, B1, nCut1, nCut1, nCut1);
+      tri(B0, B3, B2, nCut1, nCut1, nCut1);
+
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      return track(g);
+    }
+
+    function sectorCap(THREE, rIn, rOut, a0, a1, z, normalZ) {
+      const segA = 64;
+      const pos = new Float32Array(segA * 2 * 9);
+      const norm = new Float32Array(segA * 2 * 9);
+      const nz = normalZ >= 0 ? 1 : -1;
+      let k = 0;
+      const put = (x, y) => {
+        pos[k] = x;
+        pos[k + 1] = y;
+        pos[k + 2] = z;
+        norm[k] = 0;
+        norm[k + 1] = 0;
+        norm[k + 2] = nz;
+        k += 3;
+      };
+      for (let i = 0; i < segA; i++) {
+        const t0 = a0 + (i / segA) * (a1 - a0);
+        const t1 = a0 + ((i + 1) / segA) * (a1 - a0);
+        const c0 = Math.cos(t0), s0 = Math.sin(t0);
+        const c1 = Math.cos(t1), s1 = Math.sin(t1);
+        if (nz < 0) {
+          put(rIn * c0, rIn * s0); put(rIn * c1, rIn * s1); put(rOut * c1, rOut * s1);
+          put(rIn * c0, rIn * s0); put(rOut * c1, rOut * s1); put(rOut * c0, rOut * s0);
+        } else {
+          put(rIn * c0, rIn * s0); put(rOut * c1, rOut * s1); put(rIn * c1, rIn * s1);
+          put(rIn * c0, rIn * s0); put(rOut * c0, rOut * s0); put(rOut * c1, rOut * s1);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      return track(g);
+    }
+
+    // Concave cylindrical bore patch with exact (u, v) mapping for alphaMap hole punching
+    function arcSurface(THREE, radius, a0, a1, z0, z1, segA, segZ) {
+      const quads = segA * segZ;
+      const pos = new Float32Array(quads * 18);
+      const norm = new Float32Array(quads * 18);
+      const uv = new Float32Array(quads * 12);
+      let kp = 0;
+      let ku = 0;
+      const pushV = (ia, iz) => {
+        const u = ia / segA;
+        const v = iz / segZ;
+        const a = a0 + u * (a1 - a0);
+        const z = z0 + v * (z1 - z0);
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        pos[kp] = radius * ca;
+        pos[kp + 1] = radius * sa;
+        pos[kp + 2] = z;
+        norm[kp] = -ca;
+        norm[kp + 1] = -sa;
+        norm[kp + 2] = 0;
+        kp += 3;
+        uv[ku] = u;
+        uv[ku + 1] = v;
+        ku += 2;
+      };
+      for (let ia = 0; ia < segA; ia++) {
+        for (let iz = 0; iz < segZ; iz++) {
+          pushV(ia, iz);
+          pushV(ia, iz + 1);
+          pushV(ia + 1, iz + 1);
+          pushV(ia, iz);
+          pushV(ia + 1, iz + 1);
+          pushV(ia + 1, iz);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+      return track(g);
+    }
+
+    // Notched cutaway section plate on CUT.from = π (-r, 0, z; normal +y) or CUT.to = 2.5π (0, +r, z; normal -x)
+    function notchedCutPlate(THREE, rBore, rNotchDepth, rPlateOuter, z0, z1, zRows, halfNotch, which) {
+      const shape = new THREE.Shape();
+      shape.moveTo(rPlateOuter, z0);
+      shape.lineTo(rBore, z0);
+      const sorted = zRows.slice().sort((a, b) => a - b);
+      for (const zr of sorted) {
+        const za = Math.max(z0 + 0.004, zr - halfNotch);
+        const zb = Math.min(z1 - 0.004, zr + halfNotch);
+        if (zb > za + 0.002) {
+          shape.lineTo(rBore, za);
+          shape.lineTo(rNotchDepth, za);
+          shape.lineTo(rNotchDepth, zb);
+          shape.lineTo(rBore, zb);
+        }
+      }
+      shape.lineTo(rBore, z1);
+      shape.lineTo(rPlateOuter, z1);
+      shape.closePath();
+
+      const raw = new THREE.ShapeGeometry(shape);
+      const g = raw.index ? raw.toNonIndexed() : raw;
+      if (g !== raw) raw.dispose();
+      const p = g.attributes.position.array;
+      for (let i = 0; i < p.length; i += 3) {
+        const r = p[i];
+        const z = p[i + 1];
+        if (which === "a0") {
+          // CUT.from = π: (-r, 0, z), (-1,0,0)x(0,0,1) = (0, +1, 0)
+          p[i] = -r;
+          p[i + 1] = 0;
+          p[i + 2] = z;
+        } else {
+          // CUT.to = 2.5π: (0, +r, z), reversed winding gives (-1, 0, 0)
+          p[i] = 0;
+          p[i + 1] = r;
+          p[i + 2] = z;
+        }
+      }
+      if (which === "a1") {
+        for (let i = 0; i < p.length; i += 9) {
+          for (let c = 0; c < 3; c++) {
+            const tmp = p[i + 3 + c];
+            p[i + 3 + c] = p[i + 6 + c];
+            p[i + 6 + c] = tmp;
+          }
+        }
+      }
+      g.computeVertexNormals();
+      return track(g);
+    }
+
+    // Saddle-projected mouth height y(x) so every cup rim vertex sits watertight on cylinder r = rBoreSurf
+    function saddleMouthY(x, rBoreSurf, rMid) {
+      return Math.sqrt(Math.max(0.01, rBoreSurf * rBoreSurf - x * x)) - rMid;
+    }
+
+    // Inward-facing open cup with saddle-curved mouth (seals flush to curved bore r = rBoreSurf with zero gap)
+    // Includes radial ambient-occlusion vertex colors so recessed pockets have true depth shading
+    function inwardCupGeometry(THREE, radius, rBoreSurf, rMid, depth, segs, thetaStart, thetaLength) {
+      const y1 = 0.5 * depth;
+      const aoMouth = 1.0;
+      const aoWallBot = 0.46;
+      const aoFloor = 0.38;
+      const triCount = segs * 3;
+      const pos = new Float32Array(triCount * 9);
+      const norm = new Float32Array(triCount * 9);
+      const col = new Float32Array(triCount * 9);
+      let k = 0;
+      const put = (x, y, z, nx, ny, nz, ao) => {
+        pos[k] = x;
+        pos[k + 1] = y;
+        pos[k + 2] = z;
+        norm[k] = nx;
+        norm[k + 1] = ny;
+        norm[k + 2] = nz;
+        col[k] = ao;
+        col[k + 1] = ao;
+        col[k + 2] = ao;
+        k += 3;
+      };
+      for (let s = 0; s < segs; s++) {
+        const t0 = thetaStart + (s / segs) * thetaLength;
+        const t1 = thetaStart + ((s + 1) / segs) * thetaLength;
+        const s0 = Math.sin(t0), c0 = Math.cos(t0);
+        const s1 = Math.sin(t1), c1 = Math.cos(t1);
+        const x0 = radius * s0, z0 = radius * c0;
+        const x1 = radius * s1, z1 = radius * c1;
+        const y0a = saddleMouthY(x0, rBoreSurf, rMid);
+        const y0b = saddleMouthY(x1, rBoreSurf, rMid);
+
+        const sm = segs <= 8 ? Math.sin(0.5 * (t0 + t1)) : null;
+        const cm = segs <= 8 ? Math.cos(0.5 * (t0 + t1)) : null;
+        const nx0 = sm !== null ? -sm : -s0;
+        const nz0 = cm !== null ? -cm : -c0;
+        const nx1 = sm !== null ? -sm : -s1;
+        const nz1 = cm !== null ? -cm : -c1;
+
+        // Inward side wall: (A, D, C) and (A, C, B) give U x T = (-sin t, 0, -cos t) inward
+        put(x0, y0a, z0, nx0, 0, nz0, aoMouth);
+        put(x0, y1, z0, nx0, 0, nz0, aoWallBot);
+        put(x1, y1, z1, nx1, 0, nz1, aoWallBot);
+
+        put(x0, y0a, z0, nx0, 0, nz0, aoMouth);
+        put(x1, y1, z1, nx1, 0, nz1, aoWallBot);
+        put(x1, y0b, z1, nx1, 0, nz1, aoMouth);
+
+        // Blind floor at y1 facing -y (toward shaft bore)
+        put(0, y1, 0, 0, -1, 0, aoFloor);
+        put(x1, y1, z1, 0, -1, 0, aoWallBot);
+        put(x0, y1, z0, 0, -1, 0, aoWallBot);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      return track(g);
+    }
+
+    // Opaque outward-facing metallic wrapper around each cup so neighboring hole walls can never show through
+    function outerCupShellGeometry(THREE, radius, rBoreSurf, rMid, depth, segs, thetaStart, thetaLength) {
+      const y1 = 0.5 * depth + 0.0008;
+      const triCount = segs * 3;
+      const pos = new Float32Array(triCount * 9);
+      const norm = new Float32Array(triCount * 9);
+      let k = 0;
+      const put = (x, y, z, nx, ny, nz) => {
+        pos[k] = x;
+        pos[k + 1] = y;
+        pos[k + 2] = z;
+        norm[k] = nx;
+        norm[k + 1] = ny;
+        norm[k + 2] = nz;
+        k += 3;
+      };
+      for (let s = 0; s < segs; s++) {
+        const t0 = thetaStart + (s / segs) * thetaLength;
+        const t1 = thetaStart + ((s + 1) / segs) * thetaLength;
+        const s0 = Math.sin(t0), c0 = Math.cos(t0);
+        const s1 = Math.sin(t1), c1 = Math.cos(t1);
+        const x0 = radius * s0, z0 = radius * c0;
+        const x1 = radius * s1, z1 = radius * c1;
+        const y0a = saddleMouthY(x0, rBoreSurf, rMid);
+        const y0b = saddleMouthY(x1, rBoreSurf, rMid);
+
+        // Outward side wall: (A, B, C) and (A, C, D) give T x U = (+sin t, 0, +cos t) outward
+        put(x0, y0a, z0, s0, 0, c0);
+        put(x1, y0b, z1, s1, 0, c1);
+        put(x1, y1, z1, s1, 0, c1);
+
+        put(x0, y0a, z0, s0, 0, c0);
+        put(x1, y1, z1, s1, 0, c1);
+        put(x0, y1, z0, s0, 0, c0);
+
+        // Outer bottom cap facing +y
+        put(0, y1, 0, 0, 1, 0);
+        put(x0, y1, z0, 0, 1, 0);
+        put(x1, y1, z1, 0, 1, 0);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      return track(g);
+    }
+
+    // Hollow 6-sided metallic foil prism for honeycomb cell walls (saddle-projected onto cylindrical bore)
+    function hollowHexPrismGeometry(THREE, rIn, rOut, rBoreSurf, rMid, depth) {
+      const y1 = 0.5 * depth;
+      const segs = 6;
+      const pos = new Float32Array(segs * 6 * 9);
+      const norm = new Float32Array(segs * 6 * 9);
+      let k = 0;
+      const put = (x, y, z, nx, ny, nz) => {
+        pos[k] = x;
+        pos[k + 1] = y;
+        pos[k + 2] = z;
+        norm[k] = nx;
+        norm[k + 1] = ny;
+        norm[k + 2] = nz;
+        k += 3;
+      };
+      for (let s = 0; s < segs; s++) {
+        const t0 = (s / segs) * Math.PI * 2;
+        const t1 = ((s + 1) / segs) * Math.PI * 2;
+        const tm = 0.5 * (t0 + t1);
+        const s0 = Math.sin(t0), c0 = Math.cos(t0);
+        const s1 = Math.sin(t1), c1 = Math.cos(t1);
+        const sm = Math.sin(tm), cm = Math.cos(tm);
+
+        const ox0 = rOut * s0, oz0 = rOut * c0;
+        const ox1 = rOut * s1, oz1 = rOut * c1;
+        const ix0 = rIn * s0, iz0 = rIn * c0;
+        const ix1 = rIn * s1, iz1 = rIn * c1;
+
+        const oy0 = saddleMouthY(ox0, rBoreSurf, rMid);
+        const oy1 = saddleMouthY(ox1, rBoreSurf, rMid);
+        const iy0 = saddleMouthY(ix0, rBoreSurf, rMid);
+        const iy1 = saddleMouthY(ix1, rBoreSurf, rMid);
+
+        // Outer wall: (A, B, C) and (A, C, D) -> T x U outward
+        put(ox0, oy0, oz0, sm, 0, cm);
+        put(ox1, oy1, oz1, sm, 0, cm);
+        put(ox1, y1, oz1, sm, 0, cm);
+        put(ox0, oy0, oz0, sm, 0, cm);
+        put(ox1, y1, oz1, sm, 0, cm);
+        put(ox0, y1, oz0, sm, 0, cm);
+
+        // Inner wall: (A, D, C) and (A, C, B) -> U x T inward
+        put(ix0, iy0, iz0, -sm, 0, -cm);
+        put(ix0, y1, iz0, -sm, 0, -cm);
+        put(ix1, y1, iz1, -sm, 0, -cm);
+        put(ix0, iy0, iz0, -sm, 0, -cm);
+        put(ix1, y1, iz1, -sm, 0, -cm);
+        put(ix1, iy1, iz1, -sm, 0, -cm);
+
+        // Top foil rim facing bore (-y)
+        put(ix0, iy0, iz0, 0, -1, 0);
+        put(ox1, oy1, oz1, 0, -1, 0);
+        put(ox0, oy0, oz0, 0, -1, 0);
+        put(ix0, iy0, iz0, 0, -1, 0);
+        put(ix1, iy1, iz1, 0, -1, 0);
+        put(ox1, oy1, oz1, 0, -1, 0);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      return track(g);
+    }
+
+    function addOutline(THREE, parent, geom) {
+      if (!outlineMat) return;
+      const edges = track(new THREE.EdgesGeometry(geom, 28));
+      const lines = new THREE.LineSegments(edges, outlineMat);
+      parent.add(lines);
+    }
+
+    function buildPerforatedAlphaTexture(THREE, rBore, a0, a1, z0, z1, centres, zRows, rHole) {
+      const W = 2048;
+      const H = 768;
+      const canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "#000000";
+
+      const spanA = a1 - a0;
+      const arcLen = rBore * spanA;
+      const axLen = z1 - z0;
+      const rx = (rHole / arcLen) * W;
+      const ry = (rHole / axLen) * H;
+
+      const punch = (a, z) => {
+        const cx = ((a - a0) / spanA) * W;
+        const cy = (1.0 - (z - z0) / axLen) * H;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      for (const [a, z] of centres) punch(a, z);
+      for (const zr of zRows) {
+        punch(a0, zr);
+        punch(a1, zr);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return track(tex);
+    }
+
+    // Staggered 60° triangular grid of cells on the cutaway bore
+    function computeCellGrid(a0, a1, z0, z1, radius, pitch, marginFactor) {
+      const zStart = z0 + 0.65 * pitch;
+      const zEnd = z1 - 0.65 * pitch;
+      const spacingZ = (Math.sqrt(3) / 2) * pitch;
+      const rows = Math.max(1, Math.floor((zEnd - zStart) / spacingZ) + 1);
+      const firstZ = 0.5 * (zStart + zEnd) - 0.5 * (rows - 1) * spacingZ;
+      const stepA = pitch / radius;
+      const marginA = marginFactor * stepA;
+      const centres = [];
+      const zRows = [];
+      for (let r = 0; r < rows; r++) {
+        const z = firstZ + r * spacingZ;
+        zRows.push(z);
+        const offset = r % 2 === 1 ? 0.5 * stepA : 0.0;
+        for (let a = a0 + marginA + offset; a <= a1 - marginA + 1e-6; a += stepA) {
+          centres.push([a, z]);
+        }
+      }
+      return { centres, zRows };
+    }
+
+    function rebuildGeometry(hdMm, gamma, crMm) {
+      if (!isReady || !lib) return;
+      const { THREE } = lib;
+      const key = `${surfaceType}|${rotorMode}|${hdMm.toFixed(2)}|${gamma.toFixed(2)}|${crMm.toFixed(2)}`;
+      if (key === currentGeomKey) return;
+      currentGeomKey = key;
+
+      clearModelDisposables();
+
+      const rShaft = 1.0;
+      const w = 1.50;
+      const z0 = -0.5 * w;
+      const z1 = 0.5 * w;
+      const zFlange = z0 + 0.80 * w; // textured bore spans z0 .. zFlange (length 1.20)
+
+      // Exaggerate tiny physical radial clearance (~0.0035 R) so gap & whirl orbit read clearly
+      const clearDrawn = 0.044 + ((crMm - 0.10) / 0.30) * 0.068;
+      currentClearDrawn = clearDrawn;
+      const rBore = rShaft + clearDrawn;
+      const hasCells = hdMm > 0.04 && gamma > 0.02;
+      const depthDrawn = hasCells ? Math.max(0.018, (hdMm / 4.5) * 0.19) : 0.0;
+      const rBack = rBore + depthDrawn;
+      // Keep backing inner cylinder just outside flat cup floor corners sqrt(rBack^2 + rCell^2)
+      const rBackingIn = hasCells ? Math.hypot(rBack, 0.095) + 0.003 : rBore;
+      // Match SYMBOL.seal (radius: 1.25 * r) & SEAL_FLANGE (1.2 * R) from rotor3d_layout.js
+      const rOuter = Math.max(1.25 * rShaft, rBackingIn + 0.11);
+      const rFlange = SEAL_FLANGE * rOuter;
+      const rFlangeIn = rShaft + 0.52 * clearDrawn; // stepped flange collar (1.02 * r vs 1.04 * r in cutAwayStator)
+
+      // Match FINISHES.metal ({ metalness: 0.78, roughness: 0.3 }) from rotor3d_parts.js
+      const statorMat = track(
+        new THREE.MeshStandardMaterial({
+          color: SEAL_HEX,
+          metalness: 0.78,
+          roughness: 0.30,
+        })
+      );
+      const statorDoubleMat = track(
+        new THREE.MeshStandardMaterial({
+          color: SEAL_HEX,
+          metalness: 0.78,
+          roughness: 0.30,
+          side: THREE.DoubleSide,
+        })
+      );
+      const steelMat = track(
+        new THREE.MeshStandardMaterial({
+          color: STEEL_HEX,
+          metalness: 0.78,
+          roughness: 0.30,
+        })
+      );
+      const cellCupMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          metalness: 0.25,
+          roughness: 0.62,
+        })
+      );
+
+      // 1. Outer cutaway stator housing + bolted flange (matches cutAwayStator in rotor3d_shapes.js:487-500)
+      const backingGeom = sectorSolid(THREE, rBackingIn, rOuter, CUT.from, CUT.to, z0, zFlange);
+      const backingMesh = new THREE.Mesh(backingGeom, statorMat);
+      backingMesh.castShadow = true;
+      backingMesh.receiveShadow = true;
+      statorGroup.add(backingMesh);
+      addOutline(THREE, statorGroup, backingGeom);
+
+      const flangeGeom = sectorSolid(THREE, rFlangeIn, rFlange, CUT.from, CUT.to, zFlange, z1);
+      const flangeMesh = new THREE.Mesh(flangeGeom, statorMat);
+      flangeMesh.castShadow = true;
+      flangeMesh.receiveShadow = true;
+      statorGroup.add(flangeMesh);
+      addOutline(THREE, statorGroup, flangeGeom);
+
+      // 6 steel hex bolts on outer flange face (exact formula from cutAwayStator in rotor3d_shapes.js:494-499)
+      const nBolts = 6;
+      const rBoltCircle = 0.5 * (1 + SEAL_FLANGE) * rOuter;
+      const boltRadius = 0.06 * rOuter;
+      const boltHeight = 0.05 * rOuter;
+      for (let i = 0; i < nBolts; i++) {
+        const a = CUT.from + ((i + 0.5) / nBolts) * (CUT.to - CUT.from);
+        const boltG = track(new THREE.CylinderGeometry(boltRadius, boltRadius, boltHeight, 6));
+        boltG.rotateX(Math.PI / 2);
+        boltG.translate(rBoltCircle * Math.cos(a), rBoltCircle * Math.sin(a), z1 + 0.5 * boltHeight);
+        const flatBolt = boltG.index ? track(boltG.toNonIndexed()) : boltG;
+        flatBolt.computeVertexNormals();
+        const bm = new THREE.Mesh(flatBolt, steelMat);
+        statorGroup.add(bm);
+        addOutline(THREE, statorGroup, flatBolt);
+      }
+
+      // 2. Textured bore liner (Hole-Pattern vs. Honeycomb)
+      const dummy = new THREE.Object3D();
+      const zAxis = new THREE.Vector3(0, 0, 1);
+
+      if (hasCells && surfaceType === "hole_pattern") {
+        // Match pitch = 0.14 * r and margin = 0.6 * step from cellCentres in rotor3d_shapes.js:507-531
+        const pitch = 0.14 * rBore;
+        const cellArea = (Math.sqrt(3) / 2) * pitch * pitch;
+        const rHole = Math.min(0.455 * pitch, Math.max(0.014, Math.sqrt((gamma * cellArea) / Math.PI)));
+        const { centres, zRows } = computeCellGrid(CUT.from, CUT.to, z0, zFlange, rBore, pitch, 0.82);
+
+        // Perforated inner bore cylinder shell
+        const alphaTex = buildPerforatedAlphaTexture(THREE, rBore, CUT.from, CUT.to, z0, zFlange, centres, zRows, rHole);
+        const boreMat = track(
+          new THREE.MeshStandardMaterial({
+            color: SEAL_HEX,
+            metalness: 0.78,
+            roughness: 0.30,
+            alphaMap: alphaTex,
+            alphaTest: 0.5,
+            side: THREE.DoubleSide,
+          })
+        );
+        const boreGeom = arcSurface(THREE, rBore, CUT.from, CUT.to, z0, zFlange, 120, 40);
+        statorGroup.add(new THREE.Mesh(boreGeom, boreMat));
+
+        // Watertight front inlet cap & rear shoulder between rBore and rBackingIn
+        const frontCap = sectorCap(THREE, rBore, rBackingIn, CUT.from, CUT.to, z0, -1);
+        const backCap = sectorCap(THREE, rBore, rBackingIn, CUT.from, CUT.to, zFlange, 1);
+        statorGroup.add(new THREE.Mesh(frontCap, statorDoubleMat));
+        statorGroup.add(new THREE.Mesh(backCap, statorDoubleMat));
+        addOutline(THREE, statorGroup, frontCap);
+
+        // Double-sided notched cutaway section faces on CUT.from and CUT.to
+        const cutPlate0 = notchedCutPlate(THREE, rBore, rBack, rBackingIn, z0, zFlange, zRows, rHole, "a0");
+        const cutPlate1 = notchedCutPlate(THREE, rBore, rBack, rBackingIn, z0, zFlange, zRows, rHole, "a1");
+        statorGroup.add(new THREE.Mesh(cutPlate0, statorDoubleMat));
+        statorGroup.add(new THREE.Mesh(cutPlate1, statorDoubleMat));
+        addOutline(THREE, statorGroup, cutPlate0);
+        addOutline(THREE, statorGroup, cutPlate1);
+
+        // Full 3D recessed blind hole cups across bore (saddle-curved mouth + opaque outer stator shell)
+        const rMid = rBore + 0.5 * depthDrawn;
+        const rCup = rHole * 1.028;
+        const rBoreSeal = rBore + 0.0005;
+        if (centres.length > 0) {
+          const cupGeo = inwardCupGeometry(THREE, rCup, rBoreSeal, rMid, depthDrawn, 20, 0, Math.PI * 2);
+          const shellGeo = outerCupShellGeometry(THREE, rCup * 1.008, rBoreSeal + 0.0006, rMid, depthDrawn, 20, 0, Math.PI * 2);
+          const inst = new THREE.InstancedMesh(cupGeo, cellCupMat, centres.length);
+          const shellInst = new THREE.InstancedMesh(shellGeo, statorMat, centres.length);
+          const meta = [];
+          centres.forEach(([a, z], idx) => {
+            dummy.position.set(rMid * Math.cos(a), rMid * Math.sin(a), z);
+            dummy.quaternion.setFromAxisAngle(zAxis, a - 0.5 * Math.PI);
+            dummy.updateMatrix();
+            inst.setMatrixAt(idx, dummy.matrix);
+            shellInst.setMatrixAt(idx, dummy.matrix);
+            inst.setColorAt(idx, new THREE.Color(0x16191c));
+            meta.push({ a, z });
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          shellInst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          statorGroup.add(inst, shellInst);
+          cellInstMeshes.push({ mesh: inst, meta });
+        }
+
+        // Half-cylinder recessed pockets along CUT.from = π and CUT.to = 2.5π (saddle-sealed + outer stator shell)
+        if (zRows.length > 0) {
+          const halfGeo0 = inwardCupGeometry(THREE, rCup, rBoreSeal, rMid, depthDrawn, 14, Math.PI, Math.PI);
+          const halfShell0 = outerCupShellGeometry(THREE, rCup * 1.008, rBoreSeal + 0.0006, rMid, depthDrawn, 14, Math.PI, Math.PI);
+          const halfInst0 = new THREE.InstancedMesh(halfGeo0, cellCupMat, zRows.length);
+          const halfShellInst0 = new THREE.InstancedMesh(halfShell0, statorMat, zRows.length);
+          const meta0 = [];
+          zRows.forEach((zr, idx) => {
+            dummy.position.set(rMid * Math.cos(CUT.from), rMid * Math.sin(CUT.from), zr);
+            dummy.quaternion.setFromAxisAngle(zAxis, CUT.from - 0.5 * Math.PI);
+            dummy.updateMatrix();
+            halfInst0.setMatrixAt(idx, dummy.matrix);
+            halfShellInst0.setMatrixAt(idx, dummy.matrix);
+            halfInst0.setColorAt(idx, new THREE.Color(0x16191c));
+            meta0.push({ a: CUT.from, z: zr });
+          });
+          halfInst0.instanceMatrix.needsUpdate = true;
+          halfShellInst0.instanceMatrix.needsUpdate = true;
+          statorGroup.add(halfInst0, halfShellInst0);
+          cellInstMeshes.push({ mesh: halfInst0, meta: meta0 });
+
+          const halfGeo1 = inwardCupGeometry(THREE, rCup, rBoreSeal, rMid, depthDrawn, 14, 0, Math.PI);
+          const halfShell1 = outerCupShellGeometry(THREE, rCup * 1.008, rBoreSeal + 0.0006, rMid, depthDrawn, 14, 0, Math.PI);
+          const halfInst1 = new THREE.InstancedMesh(halfGeo1, cellCupMat, zRows.length);
+          const halfShellInst1 = new THREE.InstancedMesh(halfShell1, statorMat, zRows.length);
+          const meta1 = [];
+          zRows.forEach((zr, idx) => {
+            dummy.position.set(rMid * Math.cos(CUT.to), rMid * Math.sin(CUT.to), zr);
+            dummy.quaternion.setFromAxisAngle(zAxis, CUT.to - 0.5 * Math.PI);
+            dummy.updateMatrix();
+            halfInst1.setMatrixAt(idx, dummy.matrix);
+            halfShellInst1.setMatrixAt(idx, dummy.matrix);
+            halfInst1.setColorAt(idx, new THREE.Color(0x16191c));
+            meta1.push({ a: CUT.to, z: zr });
+          });
+          halfInst1.instanceMatrix.needsUpdate = true;
+          halfShellInst1.instanceMatrix.needsUpdate = true;
+          statorGroup.add(halfInst1, halfShellInst1);
+          cellInstMeshes.push({ mesh: halfInst1, meta: meta1 });
+        }
+      } else if (hasCells && surfaceType === "honeycomb") {
+        // Brazed hexagonal honeycomb foil cells (matches honeycombSeal in rotor3d_shapes.js:547-579)
+        const size = 0.075 * rShaft;
+        const pitch = Math.sqrt(3) * size;
+        const rMid = rBore + 0.5 * depthDrawn;
+        const rHexNom = size;
+        const rHexOut = rHexNom * 1.015;
+        const effGamma = Math.min(0.90, Math.max(0.10, gamma));
+        const rHexIn = Math.sqrt(effGamma) * rHexNom;
+
+        const { centres } = computeCellGrid(CUT.from, CUT.to, z0, zFlange, rMid, pitch, 0.45);
+        if (centres.length > 0) {
+          const foilGeo = hollowHexPrismGeometry(THREE, rHexIn, rHexOut, rBore, rMid, depthDrawn);
+          const foilInst = new THREE.InstancedMesh(foilGeo, steelMat, centres.length);
+
+          const cupGeo = inwardCupGeometry(THREE, rHexIn * 0.994, rBore + 0.0005, rMid, depthDrawn * 0.99, 6, 0, Math.PI * 2);
+          const cupInst = new THREE.InstancedMesh(cupGeo, cellCupMat, centres.length);
+          const meta = [];
+
+          centres.forEach(([a, z], idx) => {
+            dummy.position.set(rMid * Math.cos(a), rMid * Math.sin(a), z);
+            dummy.quaternion.setFromAxisAngle(zAxis, a - 0.5 * Math.PI);
+            dummy.updateMatrix();
+            foilInst.setMatrixAt(idx, dummy.matrix);
+            cupInst.setMatrixAt(idx, dummy.matrix);
+            cupInst.setColorAt(idx, new THREE.Color(0x16191c));
+            meta.push({ a, z });
+          });
+          foilInst.instanceMatrix.needsUpdate = true;
+          cupInst.instanceMatrix.needsUpdate = true;
+          if (cupInst.instanceColor) cupInst.instanceColor.needsUpdate = true;
+          statorGroup.add(foilInst, cupInst);
+          cellInstMeshes.push({ mesh: cupInst, meta });
+        }
+      }
+
+      // 3. Spinning & Whirling Rotor Shaft ("cut" | "full" | "ghost" | "none")
+      if (rotorMode !== "none") {
+        const zS0 = rotorMode === "cut" ? -0.06 * w : -0.66 * w;
+        const zS1 = 0.66 * w;
+        const ch = 0.045;
+        const shaftProfile = [
+          [0, zS0],
+          [rShaft - ch, zS0],
+          [rShaft, zS0 + ch],
+          [rShaft, zS1 - ch],
+          [rShaft - ch, zS1],
+          [0, zS1],
+          [0, zS0],
+        ];
+        const shaftGeo = revolveProfile(THREE, shaftProfile, 64);
+        const isGhost = rotorMode === "ghost";
+        const shaftMat = track(
+          new THREE.MeshStandardMaterial({
+            color: SHAFT_HEX,
+            metalness: isGhost ? 0.35 : 0.78,
+            roughness: 0.26,
+            transparent: isGhost,
+            opacity: isGhost ? 0.28 : 1.0,
+            depthWrite: !isGhost,
+          })
+        );
+        const shaftMesh = new THREE.Mesh(shaftGeo, shaftMat);
+        shaftMesh.castShadow = !isGhost;
+        shaftMesh.receiveShadow = !isGhost;
+        rotorGroup.add(shaftMesh);
+        if (!isGhost) addOutline(THREE, rotorGroup, shaftGeo);
+
+        // Axial spin-reference flutes / keyway bars on shaft surface so rotation ω is visible
+        if (!isGhost) {
+          const barMat = track(
+            new THREE.MeshStandardMaterial({
+              color: 0x3b556e,
+              metalness: 0.65,
+              roughness: 0.38,
+            })
+          );
+          const barLen = (zS1 - zS0) - 2.4 * ch;
+          const zBarMid = 0.5 * (zS0 + zS1);
+          for (let b = 0; b < 6; b++) {
+            const ba = (b / 6) * Math.PI * 2;
+            const barG = track(new THREE.BoxGeometry(0.028, 0.010, barLen));
+            barG.translate(0, rShaft + 0.001, zBarMid);
+            barG.rotateZ(ba - 0.5 * Math.PI);
+            rotorGroup.add(new THREE.Mesh(barG, barMat));
+          }
+        }
+      }
+
+      // 4. Circular whirl-orbit guide ring & instantaneous displacement vector h₁(t) on front shaft face
+      const zOrbitPlane = (rotorMode === "cut" ? -0.06 * w : -0.66 * w) - 0.012;
+      const rVis = 0.38 * clearDrawn * 3.6;
+      const orbitPts = [];
+      for (let i = 0; i <= 64; i++) {
+        const a = (i / 64) * Math.PI * 2;
+        orbitPts.push(new THREE.Vector3(rVis * Math.cos(a), rVis * Math.sin(a), zOrbitPlane));
+      }
+      const orbitGeo = track(new THREE.BufferGeometry().setFromPoints(orbitPts));
+      const orbitMat = track(new THREE.LineBasicMaterial({ color: 0xd62728, transparent: true, opacity: 0.75 }));
+      const orbitLoop = new THREE.Line(orbitGeo, orbitMat);
+      orbitLoop.name = "orbit-ring";
+      whirlRingGroup.add(orbitLoop);
+
+      const vecGeo = track(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(0, 0, zOrbitPlane),
+          new THREE.Vector3(rVis, 0, zOrbitPlane),
+        ])
+      );
+      const vecLine = new THREE.Line(
+        vecGeo,
+        track(new THREE.LineBasicMaterial({ color: 0xd62728 }))
+      );
+      vecLine.name = "orbit-vec";
+      whirlRingGroup.add(vecLine);
+
+      const tipGeo = track(new THREE.SphereGeometry(0.022, 14, 10));
+      const tipMesh = new THREE.Mesh(tipGeo, track(new THREE.MeshBasicMaterial({ color: 0xd62728 })));
+      tipMesh.name = "orbit-tip";
+      tipMesh.userData.zPlane = zOrbitPlane;
+      whirlRingGroup.add(tipMesh);
+
+      // 5. Animated helical bulk-flow streamlines gliding through the annular clearance
+      const coneGeo = track(new THREE.ConeGeometry(0.019, 0.068, 10));
+      const nStream = 14;
+      for (let s = 0; s < nStream; s++) {
+        const arrowMat = track(
+          new THREE.MeshBasicMaterial({
+            color: 0xff7f0e,
+            transparent: true,
+            opacity: 0.85,
+          })
+        );
+        const cone = new THREE.Mesh(coneGeo, arrowMat);
+        flowGroup.add(cone);
+        flowArrows.push({
+          mesh: cone,
+          seedU: s / nStream,
+          baseTheta: 1.12 * Math.PI + (s % 5) * 0.30 * Math.PI,
+        });
+      }
+    }
+
+    function updateFrame(tPhase, mode, hdMm, gamma, crMm) {
+      if (!isReady || !lib || !renderer) return;
+      rebuildGeometry(hdMm, gamma, crMm);
+
+      const { THREE } = lib;
+      const w = 1.50;
+      const z0 = -0.5 * w;
+      const zFlange = z0 + 0.80 * w;
+
+      // Advance rotor spin smoothly when phase advances
+      let dPhase = tPhase - lastSpinPhase;
+      if (dPhase < -Math.PI) dPhase += 2 * Math.PI;
+      if (Math.abs(dPhase) < 1.0) spinAngle = (spinAngle + dPhase * 1.8) % (2 * Math.PI);
+      lastSpinPhase = tPhase;
+
+      // Eccentric forward whirl displacement of rotor center
+      const eWhirl = mode === "whirl" ? 0.38 * currentClearDrawn : 0.0;
+      const ex = eWhirl * Math.cos(tPhase);
+      const ey = eWhirl * Math.sin(tPhase);
+      rotorGroup.position.set(ex, ey, 0);
+      rotorGroup.rotation.z = spinAngle;
+
+      // Update front whirl indicator vector (hidden in Bore Only mode)
+      const showWhirlHud = mode === "whirl" && rotorMode !== "none";
+      whirlRingGroup.visible = showWhirlHud;
+      flowGroup.visible = rotorMode !== "none";
+      if (showWhirlHud) {
+        const rVis = 0.38 * currentClearDrawn * 3.6;
+        const vx = rVis * Math.cos(tPhase);
+        const vy = rVis * Math.sin(tPhase);
+        const vecLine = whirlRingGroup.getObjectByName("orbit-vec");
+        const tipMesh = whirlRingGroup.getObjectByName("orbit-tip");
+        if (vecLine) {
+          const arr = vecLine.geometry.attributes.position.array;
+          arr[3] = vx;
+          arr[4] = vy;
+          vecLine.geometry.attributes.position.needsUpdate = true;
+        }
+        if (tipMesh) tipMesh.position.set(vx, vy, tipMesh.userData.zPlane || -0.1);
+      }
+
+      // Color every 3D blind hole / honeycomb cell interior by live physics
+      const cBase = new THREE.Color(0x1b2a38);
+      const cComp = new THREE.Color(0xff7f0e); // +p1 compression into cell
+      const cExp = new THREE.Color(0x17becf);  // -p1 expansion out of cell
+      const cLowP = new THREE.Color(0x1f77b4); // steady exit low p0
+      const tmp = new THREE.Color();
+
+      for (const { mesh, meta } of cellInstMeshes) {
+        for (let i = 0; i < meta.length; i++) {
+          const { a, z } = meta[i];
+          const zNorm = Math.min(1, Math.max(0, (z - z0) / (zFlange - z0)));
+          if (mode === "whirl") {
+            // Minimum film thickness sits along (cos tPhase, sin tPhase); acoustic cell storage lags slightly
+            const p1 = Math.cos(a - (tPhase - 0.52)) * (0.55 + 0.45 * Math.sin(Math.PI * (0.15 + 0.75 * zNorm)));
+            if (p1 >= 0) {
+              tmp.copy(cBase).lerp(cComp, Math.min(0.92, p1 * 0.92));
+            } else {
+              tmp.copy(cBase).lerp(cExp, Math.min(0.92, -p1 * 0.92));
+            }
+          } else {
+            // Steady axial Fanno-like pressure drop p0(z) from inlet to outlet
+            const p0Frac = Math.pow(1.0 - 0.82 * zNorm, 0.62);
+            tmp.copy(cLowP).lerp(cComp, p0Frac).lerp(cBase, 0.32);
+          }
+          mesh.setColorAt(i, tmp);
+        }
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
+
+      // Animate helical through-flow arrows in annular clearance
+      const rFlow = 1.0 + 0.52 * currentClearDrawn;
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const tang = new THREE.Vector3();
+      const flowProg = (tPhase / (2 * Math.PI)) % 1.0;
+      for (const fa of flowArrows) {
+        const s = (fa.seedU + flowProg) % 1.0;
+        const z = -0.82 + s * 1.64;
+        const theta = fa.baseTheta + 0.62 * (z + 0.82); // preswirl + rotor drag swirl
+        // Keep streamline arrows inside the cutaway stator sector so they frame the bore cleanly
+        const x = rFlow * Math.cos(theta) + 0.35 * ex;
+        const y = rFlow * Math.sin(theta) + 0.35 * ey;
+        fa.mesh.position.set(x, y, z);
+        tang.set(-rFlow * 0.62 * Math.sin(theta), rFlow * 0.62 * Math.cos(theta), 1.0).normalize();
+        fa.mesh.quaternion.setFromUnitVectors(upVec, tang);
+        if (mode === "whirl") {
+          const p1 = Math.cos(theta - (tPhase - 0.52));
+          fa.mesh.material.color.copy(p1 >= 0 ? cComp : cExp);
+        } else {
+          fa.mesh.material.color.copy(cLowP).lerp(cComp, 1.0 - s);
+        }
+      }
+
+      if (isVisible) renderer.render(scene, camera);
+    }
+
+    function setCameraPreset(preset) {
+      if (!camera || !controls) return;
+      // Camera directions use x < 0, y > 0, z < 0 (matching DIRECTIONS.iso in rotor3d_views.js)
+      // so axial z runs left-to-right just like ROSS's 2D figures and ross-interface 3D view.
+      if (preset === "bore") {
+        camera.position.set(-1.18, 0.88, -1.02);
+        controls.target.set(0.42, -0.42, -0.14);
+      } else if (preset === "axial") {
+        camera.position.set(-0.06, 0.06, -4.55);
+        controls.target.set(0, -0.04, 0);
+      } else {
+        camera.position.set(-3.55, 2.18, -3.70);
+        controls.target.set(0.06, -0.06, 0.04);
+      }
+      controls.update();
+    }
+
+    function resize() {
+      if (!renderer || !camera || !stageEl) return;
+      const rect = stageEl.getBoundingClientRect();
+      const w = Math.max(100, rect.width);
+      const h = Math.max(100, rect.height);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+
+    function restyleTheme() {
+      if (!outlineMat) return;
+      outlineMat.color.set(themeToken("--text-strong", "#0b1826"));
+    }
+
+    const initPromise = loadThreeLib()
+      .then((loaded) => {
+        lib = loaded;
+        const { THREE, OrbitControls, RoomEnvironment } = lib;
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.06;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        if (statusEl) statusEl.style.display = "none";
+        stageEl.insertBefore(renderer.domElement, stageEl.firstChild);
+
+        scene = new THREE.Scene();
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const room = new RoomEnvironment();
+        scene.environment = pmrem.fromScene(room, 0.04).texture;
+        room.dispose();
+        pmrem.dispose();
+
+        camera = new THREE.PerspectiveCamera(34, 1, 0.05, 40);
+        scene.add(camera);
+
+        // Camera-mounted fill light + key directional light & soft floor shadow (from rotor3d.js)
+        const fill = new THREE.DirectionalLight(0xffffff, 0.65);
+        fill.position.set(0.6, 0.9, 0.4);
+        camera.add(fill);
+
+        const sun = new THREE.DirectionalLight(0xffffff, 1.35);
+        sun.position.set(-2.2, 4.2, -1.8);
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(1024, 1024);
+        sun.shadow.camera.near = 0.5;
+        sun.shadow.camera.far = 12;
+        const sh = 2.2;
+        sun.shadow.camera.left = -sh;
+        sun.shadow.camera.right = sh;
+        sun.shadow.camera.top = sh;
+        sun.shadow.camera.bottom = -sh;
+        sun.shadow.bias = -0.0008;
+        scene.add(sun);
+
+        const floor = new THREE.Mesh(
+          new THREE.PlaneGeometry(8, 8),
+          new THREE.ShadowMaterial({ opacity: 0.18 })
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.y = -1.62;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        outlineMat = new THREE.LineBasicMaterial({
+          color: themeToken("--text-strong", "#0b1826"),
+          transparent: true,
+          opacity: 0.28,
+          depthWrite: false,
+        });
+
+        rootGroup = new THREE.Group();
+        statorGroup = new THREE.Group();
+        rotorGroup = new THREE.Group();
+        whirlRingGroup = new THREE.Group();
+        flowGroup = new THREE.Group();
+        rootGroup.add(statorGroup, rotorGroup, whirlRingGroup, flowGroup);
+        scene.add(rootGroup);
+
+        controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = false;
+        controls.minDistance = 1.05;
+        controls.maxDistance = 8.5;
+        controls.screenSpacePanning = true;
+
+        setCameraPreset("iso");
+        resize();
+        isReady = true;
+
+        if (typeof ResizeObserver !== "undefined") {
+          const ro = new ResizeObserver(() => {
+            resize();
+            if (isReady && isVisible) renderer.render(scene, camera);
+          });
+          ro.observe(stageEl);
+        } else {
+          window.addEventListener("resize", resize);
+        }
+
+        if (typeof IntersectionObserver !== "undefined") {
+          const io = new IntersectionObserver((entries) => {
+            entries.forEach((e) => {
+              isVisible = e.isIntersecting;
+            });
+          });
+          io.observe(stageEl);
+        }
+
+        if (typeof MutationObserver !== "undefined") {
+          const mo = new MutationObserver(() => {
+            restyleTheme();
+            if (isReady && isVisible) renderer.render(scene, camera);
+          });
+          mo.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ["data-theme", "data-mode"],
+          });
+        }
+      })
+      .catch((err) => {
+        if (statusEl) {
+          statusEl.textContent = "3D WebGL view unavailable (" + (err && err.message ? err.message : "check connection") + ")";
+        }
+      });
+
+    return {
+      ready: initPromise,
+      onChange(fn) {
+        initPromise.then(() => {
+          if (controls) controls.addEventListener("change", fn);
+        });
+      },
+      setSurface(next) {
+        surfaceType = next;
+        currentGeomKey = "";
+      },
+      getSurface() {
+        return surfaceType;
+      },
+      setRotorMode(next) {
+        rotorMode = next;
+        currentGeomKey = "";
+      },
+      setCameraPreset,
+      resize,
+      updateFrame,
+    };
+  }
+
+  // =========================================================================
+  // Figure 1 · Interactive 3D & 2D Hole-Pattern / Honeycomb Seal Anatomy
   // =========================================================================
   function initAnatomy() {
     const svg = document.getElementById("hp-anatomy-svg");
     if (!svg) return;
 
+    const panel3d = document.getElementById("hp-3d-panel");
+    const panel2d = document.getElementById("hp-2d-panel");
+    const stage3d = document.getElementById("hp-3d-stage");
+    const status3d = document.getElementById("hp-3d-status");
+    const legend3d = document.getElementById("hp-3d-legend");
+
+    const viewBtns = document.querySelectorAll(".seg-btn[data-hp-view]");
     const modeBtns = document.querySelectorAll(".seg-btn[data-hp-mode]");
+    const surfBtns = document.querySelectorAll(".seg-btn[data-hp3d-surf]");
+    const rotorBtns = document.querySelectorAll(".seg-btn[data-hp3d-rotor]");
+    const camBtns = document.querySelectorAll("[data-hp3d-cam]");
+
     const playBtn = document.getElementById("hp-anat-play");
     const sDepth = document.getElementById("hp-anat-hd");
     const sGamma = document.getElementById("hp-anat-gamma");
     const sCr = document.getElementById("hp-anat-cr");
 
+    let viewMode = "3d"; // "3d" | "2d" | "both"
     let mode = "whirl";
     let playing = !prefersReducedMotion;
     let phase = 0;
     let lastTs = null;
     let rafId = null;
+
+    const viewer3d = createSeal3DViewer(stage3d, status3d);
+    if (viewer3d) {
+      viewer3d.ready.then(() => render(phase));
+      viewer3d.onChange(() => {
+        if (!playing) render(phase);
+      });
+    }
+
+    function updateLegendHud() {
+      if (!legend3d) return;
+      const surfLabel =
+        viewer3d && viewer3d.getSurface() === "honeycomb"
+          ? `<span class="seal3d-chip"><span class="seal3d-dot" style="background:#d0d8e0;"></span>Honeycomb foil</span>`
+          : `<span class="seal3d-chip"><span class="seal3d-dot" style="background:#77ACA2;"></span>Stator (#77ACA2)</span>`;
+      if (mode === "whirl") {
+        legend3d.innerHTML =
+          surfLabel +
+          `<span class="seal3d-chip"><span class="seal3d-dot" style="background:var(--plot-orange);"></span>+p₁ compression</span>` +
+          `<span class="seal3d-chip"><span class="seal3d-dot" style="background:var(--plot-cyan);"></span>−p₁ expansion</span>`;
+      } else {
+        legend3d.innerHTML =
+          surfLabel +
+          `<span class="seal3d-chip"><span class="seal3d-dot" style="background:var(--plot-orange);"></span>Inlet high p₀</span>` +
+          `<span class="seal3d-chip"><span class="seal3d-dot" style="background:var(--plot-blue);"></span>Exit low p₀</span>`;
+      }
+    }
+
+    function applyViewVisibility() {
+      if (panel3d) panel3d.style.display = viewMode === "2d" ? "none" : "";
+      if (panel2d) panel2d.style.display = viewMode === "3d" ? "none" : "";
+      if (viewer3d && viewMode !== "2d") {
+        viewer3d.resize();
+      }
+    }
 
     function updatePlayBtn() {
       if (!playBtn) return;
@@ -1079,7 +2309,8 @@
       const hdMm = parseFloat(sDepth.value);
       const gamma = parseFloat(sGamma.value);
       const crMm = parseFloat(sCr.value);
-      const dMm = 3.18;
+      const isHoney = viewer3d && viewer3d.getSurface() === "honeycomb";
+      const dMm = isHoney ? 1.57 : 3.18;
 
       document.getElementById("hp-anat-hd-val").textContent = hdMm.toFixed(2) + " mm";
       document.getElementById("hp-anat-gamma-val").textContent = gamma.toFixed(2);
@@ -1094,6 +2325,11 @@
       document.getElementById("hp-anat-nsms").textContent = `(${est.ns.toFixed(4)}, ${est.ms.toFixed(4)})`;
       document.getElementById("hp-anat-role").textContent =
         mode === "steady" ? "High friction fₛ (no net flux)" : "Acoustic storage H_d·κₛ·∂ₜp₁";
+
+      if (viewer3d && viewMode !== "2d") {
+        viewer3d.updateFrame(tPhase, mode, hdMm, gamma, crMm);
+      }
+      if (viewMode === "3d") return;
 
       // Geometry layout
       const clearPx = 22 + ((crMm - 0.1) / 0.3) * 18;
@@ -1283,11 +2519,58 @@
       }
     }
 
+    viewBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        viewBtns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        viewMode = btn.dataset.hpView;
+        applyViewVisibility();
+        render(phase);
+      });
+    });
+
     modeBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
         modeBtns.forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         mode = btn.dataset.hpMode;
+        updateLegendHud();
+        render(phase);
+      });
+    });
+
+    surfBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        surfBtns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const nextSurf = btn.dataset.hp3dSurf;
+        if (viewer3d) viewer3d.setSurface(nextSurf);
+        if (nextSurf === "honeycomb") {
+          sDepth.value = "2.30";
+          sGamma.value = "0.84";
+          sCr.value = "0.24";
+        } else {
+          sDepth.value = "3.30";
+          sGamma.value = "0.68";
+          sCr.value = "0.20";
+        }
+        updateLegendHud();
+        render(phase);
+      });
+    });
+
+    rotorBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        rotorBtns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        if (viewer3d) viewer3d.setRotorMode(btn.dataset.hp3dRotor);
+        render(phase);
+      });
+    });
+
+    camBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (viewer3d) viewer3d.setCameraPreset(btn.dataset.hp3dCam);
         render(phase);
       });
     });
@@ -1302,6 +2585,8 @@
     }
 
     [sDepth, sGamma, sCr].forEach((el) => el.addEventListener("input", () => render(phase)));
+    applyViewVisibility();
+    updateLegendHud();
     updatePlayBtn();
     render(phase);
     startLoop();
@@ -2335,13 +3620,1171 @@
     startLoop();
   }
 
+  // =========================================================================
+  // Symbol & Equation-Term Dictionary (Hover Tooltips + Floating Glossary)
+  // =========================================================================
+  const SYMBOL_DB = {
+    // Geometry & Kinematics
+    "sym-z": {
+      sym: "z, dz",
+      cat: "Geometry",
+      unit: "m",
+      desc: "Axial coordinate along the rotor spin axis from seal land entrance (z = 0) to exit (z = L). Prime (·)' denotes d/dz.",
+      ideal: "dz = L / nz",
+      code: "solver.dz (holepattern_seal.py:552)",
+    },
+    "sym-theta": {
+      sym: "θ, dθ",
+      cat: "Geometry",
+      unit: "rad",
+      desc: "Circumferential angle around the shaft in the direction of rotor rotation; arc length of a slice is R·dθ.",
+      ideal: "0 … 2π",
+      code: "i_th, sgn_th (holepattern_seal.py:555)",
+    },
+    "sym-r": {
+      sym: "R",
+      cat: "Geometry",
+      unit: "m",
+      desc: "Rotor shaft outer radius (half of shaft_diameter).",
+      ideal: "R = D / 2",
+      code: "solver._shaft_radius",
+    },
+    "sym-h": {
+      sym: "H",
+      cat: "Geometry",
+      unit: "m",
+      desc: "Centered steady radial clearance between the smooth rotor and the textured stator land.",
+      ideal: "Constant along z",
+      code: "solver.radial_clearance",
+    },
+    "sym-hfilm": {
+      sym: "h(θ, t)",
+      cat: "Geometry",
+      unit: "m",
+      desc: "Instantaneous local radial film thickness h = H + h₁(θ, t) when the rotor whirls off-center.",
+      ideal: "h = H − e_x cos θ − e_y sin θ",
+      code: "h0 + hc",
+    },
+    "sym-h1": {
+      sym: "h₁(θ, t)",
+      cat: "Perturbation",
+      unit: "m",
+      desc: "First-order radial clearance perturbation caused by small lateral rotor whirl (e_x, e_y) at frequency Ω.",
+      ideal: "−e_x cos θ − e_y sin θ",
+      code: "hc (_march, line 1452)",
+    },
+    "sym-hdepth": {
+      sym: "h_d",
+      cat: "Geometry",
+      unit: "m",
+      desc: "Physical machined depth of each blind stator hole or brazed honeycomb cell.",
+      ideal: "0 for smooth stator",
+      code: "hole_depth",
+    },
+    "sym-gamma": {
+      sym: "γ (area ratio)",
+      cat: "Geometry",
+      unit: "—",
+      desc: "Fraction of stator bore surface area occupied by open hole or honeycomb cell mouths (0 < γ < 1).",
+      ideal: "≈ 0.68 hole-pattern, ≈ 0.84 honeycomb",
+      code: "hole_area_ratio",
+    },
+    "sym-hd": {
+      sym: "H_d = γ·h_d",
+      cat: "Geometry",
+      unit: "m",
+      desc: "Volume-equivalent blind-cell storage depth: cell gas volume per unit stator bore area.",
+      ideal: "H_d = hole_area_ratio · hole_depth",
+      code: "solver.cell_depth (line 1467)",
+    },
+    "sym-omega": {
+      sym: "ω",
+      cat: "Geometry",
+      unit: "rad/s",
+      desc: "Rotor spin angular speed; rotor surface tangential velocity is R·ω.",
+      ideal: "2π · RPM / 60",
+      code: "surface_speed = R * omega",
+    },
+    "sym-bigomega": {
+      sym: "Ω",
+      cat: "Perturbation",
+      unit: "rad/s",
+      desc: "Rotor lateral whirl angular frequency at which K(Ω) and C(Ω) are evaluated.",
+      ideal: "2π · f_whirl",
+      code: "omega (_march, line 1450)",
+    },
+    "sym-ex": {
+      sym: "e_x",
+      cat: "Perturbation",
+      unit: "m",
+      desc: "Small horizontal rotor whirl displacement perturbation.",
+      ideal: "Linearized unit amplitude",
+      code: "forces() (line 1685)",
+    },
+    "sym-ey": {
+      sym: "e_y",
+      cat: "Perturbation",
+      unit: "m",
+      desc: "Small vertical rotor whirl displacement perturbation.",
+      ideal: "Linearized unit amplitude",
+      code: "forces() (line 1685)",
+    },
+
+    // Flow & Shear
+    "sym-rho": {
+      sym: "ρ",
+      cat: "Flow & Shear",
+      unit: "kg/m³",
+      desc: "Local bulk gas density in the annular clearance film at state (p, T).",
+      ideal: "Ideal gas: p / (R_gas · T)",
+      code: "point.rho (gas_model.py:172)",
+    },
+    "sym-p": {
+      sym: "p",
+      cat: "Flow & Shear",
+      unit: "Pa",
+      desc: "Local static gas pressure in the annular clearance film (and inside the blind cells directly above it).",
+      ideal: "p = ρ · R_gas · T",
+      code: "p (base_rhs, line 815)",
+    },
+    "sym-temp": {
+      sym: "T",
+      cat: "Flow & Shear",
+      unit: "K",
+      desc: "Local static bulk gas temperature.",
+      ideal: "h_enth = c_p · T (perfect gas)",
+      code: "T (base_rhs, line 815)",
+    },
+    "sym-u": {
+      sym: "u",
+      cat: "Flow & Shear",
+      unit: "m/s",
+      desc: "Bulk axial gas velocity along z through the clearance H.",
+      ideal: "u = G / ρ (steady flow)",
+      code: "u = mass_flux / rho (line 824)",
+    },
+    "sym-w": {
+      sym: "w",
+      cat: "Flow & Shear",
+      unit: "m/s",
+      desc: "Bulk circumferential swirl velocity around θ; drives destabilizing cross-coupled stiffness k_xy.",
+      ideal: "w(0) = preswirl · R·ω·(u₃/u₂)",
+      code: "w (base_rhs, line 815)",
+    },
+    "sym-g": {
+      sym: "G = ρ₀u₀",
+      cat: "Flow & Shear",
+      unit: "kg/(m²·s)",
+      desc: "Steady axial mass flux per unit clearance cross-sectional area; total seal leakage is ṁ = G · (2π R H).",
+      ideal: "Constant along z in steady flow",
+      code: "mass_flux (base_rhs, line 815)",
+    },
+    "sym-henth": {
+      sym: "h_enth",
+      cat: "Flow & Shear",
+      unit: "J/kg",
+      desc: "Specific static enthalpy of the gas at (p, T), written h_enth here to distinguish it from film thickness h.",
+      ideal: "c_p · T (perfect gas)",
+      code: "point.h (gas_model.py:178)",
+    },
+    "sym-etot": {
+      sym: "E",
+      cat: "Flow & Shear",
+      unit: "J/kg",
+      desc: "Specific total (stagnation) enthalpy including both axial and swirl kinetic energy: E = h_enth + ½(u² + w²).",
+      ideal: "c_p·T + ½(u² + w²)",
+      code: "total0 (_march, line 1482)",
+    },
+    "sym-taux": {
+      sym: "τ_x",
+      cat: "Flow & Shear",
+      unit: "Pa",
+      desc: "Combined stator + rotor axial wall shear stress opposing axial flow u: ½ρu(αₛ Uₛ fₛ + Uᵣ fᵣ).",
+      ideal: "Always > 0 when u > 0",
+      code: "tau_x (shear, line 759)",
+    },
+    "sym-taut": {
+      sym: "τ_θ",
+      cat: "Flow & Shear",
+      unit: "Pa",
+      desc: "Net stator + rotor circumferential wall shear stress: ½ρ[αₛ w Uₛ fₛ + (w − Rω) Uᵣ fᵣ].",
+      ideal: "Stator brakes swirl; rotor drags swirl",
+      code: "tau_t (shear, line 760)",
+    },
+    "sym-taurt": {
+      sym: "τ_rθ",
+      cat: "Flow & Shear",
+      unit: "Pa",
+      desc: "Circumferential shear on the rotor wall alone: ½ρ(w − Rω)Uᵣ fᵣ. Negative when w < Rω, so −Rω·τ_rθ > 0 heats the gas.",
+      ideal: "∝ (w − Rω)",
+      code: "tau_rt (shear, line 761)",
+    },
+
+    // Gas Slopes: (p, T) basis in Sec. 3 & (ρ, T) basis in Sec. 4
+    "sym-rhop": {
+      sym: "ρ_p = (∂ρ/∂p)_T",
+      cat: "Gas Slopes",
+      unit: "s²/m²",
+      desc: "Isothermal density slope with pressure at fixed T (used in Sec. 3 where p and T are the state variables).",
+      ideal: "Ideal gas: 1 / (R_gas · T)",
+      code: "point.rho_p (gas_model.py:175)",
+    },
+    "sym-rhot": {
+      sym: "ρ_T = (∂ρ/∂T)_p",
+      cat: "Gas Slopes",
+      unit: "kg/(m³·K)",
+      desc: "Isobaric thermal-expansion slope of density with temperature at fixed p (negative because heating expands gas).",
+      ideal: "Ideal gas: −ρ / T",
+      code: "point.rho_T (gas_model.py:177)",
+    },
+    "sym-hp": {
+      sym: "h_p = (∂h/∂p)_T",
+      cat: "Gas Slopes",
+      unit: "m³/kg",
+      desc: "Isothermal enthalpy slope with pressure (Joule–Thomson real-gas departure; identically zero for an ideal gas).",
+      ideal: "Ideal gas: 0",
+      code: "point.h_p (gas_model.py:183)",
+    },
+    "sym-cp": {
+      sym: "c_p = (∂h/∂T)_p",
+      cat: "Gas Slopes",
+      unit: "J/(kg·K)",
+      desc: "Isobaric specific heat capacity of the gas.",
+      ideal: "γ_gas · R_gas / (γ_gas − 1)",
+      code: "point.cp (gas_model.py:181)",
+    },
+    "sym-a": {
+      sym: "a",
+      cat: "Gas Slopes",
+      unit: "m/s",
+      desc: "Local isentropic speed of sound, computed from (∂ρ/∂p)_s = a⁻² = ρ_p − T·ρ_T²/(ρ²·c_p).",
+      ideal: "Ideal gas: √(γ_gas · R_gas · T)",
+      code: "point.sound_speed (gas_model.py:243)",
+    },
+    "sym-kappas": {
+      sym: "κ_s = 1/(ρ a²)",
+      cat: "Gas Slopes",
+      unit: "1/Pa",
+      desc: "Isentropic gas compressibility governing how much gas mass H_d·ρ₀·κ_s·p₁ compresses into the blind holes per pascal of p₁.",
+      ideal: "Ideal gas: 1 / (γ_gas · p)",
+      code: "point.kappa_s (gas_model.py:248)",
+    },
+    "sym-prho": {
+      sym: "p_ρ = (∂p/∂ρ)_T",
+      cat: "Gas Slopes",
+      unit: "m²/s²",
+      desc: "Isothermal pressure slope with density (= 1/ρ_p), used in Sec. 4 because perturbation state X uses ρ₁ instead of p₁.",
+      ideal: "Ideal gas: R_gas · T",
+      code: "point.p_rho (gas_model.py:253)",
+    },
+    "sym-pt": {
+      sym: "p_T = (∂p/∂T)_ρ",
+      cat: "Gas Slopes",
+      unit: "Pa/K",
+      desc: "Isochoric pressure slope with temperature at fixed density (= −ρ_T / ρ_p), used in p₁ = p_ρ·ρ₁ + p_T·T₁.",
+      ideal: "Ideal gas: ρ · R_gas",
+      code: "point.p_t (gas_model.py:258)",
+    },
+    "sym-hrho": {
+      sym: "h_ρ = (∂h/∂ρ)_T",
+      cat: "Gas Slopes",
+      unit: "J·m³/kg²",
+      desc: "Isothermal enthalpy slope with density (= h_p / ρ_p), used to expand E₁ in the (ρ₁, T₁) basis.",
+      ideal: "Ideal gas: 0",
+      code: "point.h_rho (gas_model.py:263)",
+    },
+    "sym-ht": {
+      sym: "h_T = (∂h/∂T)_ρ",
+      cat: "Gas Slopes",
+      unit: "J/(kg·K)",
+      desc: "Isochoric enthalpy slope with temperature at fixed density (= c_p − h_p·ρ_T/ρ_p).",
+      ideal: "Ideal gas: c_p",
+      code: "point.h_t (gas_model.py:268)",
+    },
+    "sym-murho": {
+      sym: "μ_ρ = (∂μ/∂ρ)_T",
+      cat: "Gas Slopes",
+      unit: "Pa·s·m³/kg",
+      desc: "Dense-gas viscosity sensitivity to density at fixed T (= μ_p / ρ_p; non-zero for real supercritical gases).",
+      ideal: "Sutherland ideal gas: 0",
+      code: "point.mu_rho (gas_model.py:273)",
+    },
+    "sym-mut": {
+      sym: "μ_T = (∂μ/∂T)_ρ",
+      cat: "Gas Slopes",
+      unit: "Pa·s/K",
+      desc: "Viscosity sensitivity to temperature at fixed density (= (∂μ/∂T)_p − μ_p·ρ_T/ρ_p).",
+      ideal: "Sutherland dμ/dT",
+      code: "point.mu_t (gas_model.py:278)",
+    },
+
+    // Perturbation variables & operators (Sec. 4)
+    "sym-xvec": {
+      sym: "X = (ρ₁, T₁, u₁, w₁)",
+      cat: "Perturbation",
+      unit: "SI vector",
+      desc: "4-component first-order perturbation state vector marched axially across the seal land by Heun's method.",
+      ideal: "Shape (4, nb, 4) across 4 cos/sin harmonics",
+      code: "state (_march, line 1455)",
+    },
+    "sym-rho1": {
+      sym: "ρ₁",
+      cat: "Perturbation",
+      unit: "kg/m³",
+      desc: "First-order gas density perturbation around base profile ρ₀(z).",
+      ideal: "X[0]",
+      code: "r1 (_march, line 1510)",
+    },
+    "sym-t1": {
+      sym: "T₁",
+      cat: "Perturbation",
+      unit: "K",
+      desc: "First-order gas temperature perturbation around base profile T₀(z).",
+      ideal: "X[1]",
+      code: "t1 (_march, line 1510)",
+    },
+    "sym-u1": {
+      sym: "u₁",
+      cat: "Perturbation",
+      unit: "m/s",
+      desc: "First-order axial velocity perturbation around base profile u₀(z).",
+      ideal: "X[2]",
+      code: "u1 (_march, line 1510)",
+    },
+    "sym-w1": {
+      sym: "w₁",
+      cat: "Perturbation",
+      unit: "m/s",
+      desc: "First-order circumferential swirl velocity perturbation around base profile w₀(z).",
+      ideal: "X[3]",
+      code: "w1 (_march, line 1510)",
+    },
+    "sym-p1": {
+      sym: "p₁ = p_ρ ρ₁ + p_T T₁",
+      cat: "Perturbation",
+      unit: "Pa",
+      desc: "First-order pressure perturbation; integrated around the rotor circumference to obtain direct and cross-coupled seal forces.",
+      ideal: "R_gas(T₀ ρ₁ + ρ₀ T₁)",
+      code: "p1 (_march, line 1511)",
+    },
+    "sym-e0": {
+      sym: "E₀(z)",
+      cat: "Perturbation",
+      unit: "J/kg",
+      desc: "Zeroth-order base-flow specific total enthalpy h₀ + ½(u₀² + w₀²); E₀' is its axial gradient dE₀/dz.",
+      ideal: "c_p T₀ + ½(u₀² + w₀²)",
+      code: "total0, htp (_march, lines 1482, 1608)",
+    },
+    "sym-e1": {
+      sym: "E₁",
+      cat: "Perturbation",
+      unit: "J/kg",
+      desc: "First-order specific total enthalpy perturbation: h_ρ ρ₁ + h_T T₁ + u₀ u₁ + w₀ w₁.",
+      ideal: "c_p T₁ + u₀ u₁ + w₀ w₁",
+      code: "total1 (_march, line 1535)",
+    },
+    "sym-mu1": {
+      sym: "μ₁",
+      cat: "Perturbation",
+      unit: "Pa·s",
+      desc: "First-order dynamic viscosity perturbation μ_ρ ρ₁ + μ_T T₁ feeding into the linearized wall shear stresses.",
+      ideal: "(dμ/dT) T₁",
+      code: "mu1 (_march, line 1549)",
+    },
+    "sym-dt": {
+      sym: "D_t ≡ ∂_t + (w₀/R)∂_θ",
+      cat: "Perturbation",
+      unit: "1/s",
+      desc: "Circumferential swirl-advection derivative following the mean swirl velocity w₀ around the shaft (becomes ±Ω ± w₀/R in harmonics).",
+      ideal: "Zero when Ω = 0 and w₀ = 0",
+      code: "sgn_t*w_om + sgn_th*(w/rad)",
+    },
+    "sym-taux1": {
+      sym: "τ_x,1",
+      cat: "Perturbation",
+      unit: "Pa",
+      desc: "Linearized perturbation of combined axial wall shear stress wrt (h₁, ρ₁, μ₁, u₁, w₁).",
+      ideal: "5-variable chain rule",
+      code: "friction_axial (lines 1550–1556)",
+    },
+    "sym-taut1": {
+      sym: "τ_θ,1",
+      cat: "Perturbation",
+      unit: "Pa",
+      desc: "Linearized perturbation of combined circumferential wall shear stress wrt (h₁, ρ₁, μ₁, u₁, w₁).",
+      ideal: "5-variable chain rule",
+      code: "friction_tangential (lines 1572–1578)",
+    },
+    "sym-taurt1": {
+      sym: "τ_rθ,1",
+      cat: "Perturbation",
+      unit: "Pa",
+      desc: "Linearized perturbation of rotor circumferential shear; enters both windage energy and tangential force on the rotor.",
+      ideal: "5-variable chain rule",
+      code: "rotor_shear() (lines 1484–1492)",
+    },
+    "sym-cof": {
+      sym: "C_of (cof)",
+      cat: "Perturbation",
+      unit: "4×4 matrix",
+      desc: "4×4 station matrix multiplying dX/dz = d(ρ₁, T₁, u₁, w₁)/dz; depends only on base flow, independent of Ω!",
+      ideal: "Inverted once per station step",
+      code: "cof (_march, lines 1513–1590)",
+    },
+
+    // Stations & Entrance/Exit Losses (Sec. 3.2)
+    "sym-pin": {
+      sym: "p_in, T_in",
+      cat: "Stations",
+      unit: "Pa, K",
+      desc: "Upstream stagnation reservoir pressure and temperature entering the seal.",
+      ideal: "Known boundary condition",
+      code: "inlet_pressure, inlet_temperature",
+    },
+    "sym-p2": {
+      sym: "p₂",
+      cat: "Stations",
+      unit: "Pa",
+      desc: "Trial static pressure after isentropic acceleration into the entrance vena contracta (fixes trial mass flux G = ρ₂u₂); adjusted by Brent/bisection until p₅ = p_out.",
+      ideal: "Shooting unknown in base_state()",
+      code: "p2 (entrance, line 1011)",
+    },
+    "sym-p3": {
+      sym: "p₃ = p[0]",
+      cat: "Stations",
+      unit: "Pa",
+      desc: "Static pressure at station 0 (start of the textured land z = 0) right after applying entrance total-pressure loss ξᵢ·½ρ₂u₂².",
+      ideal: "Start of RK4 march",
+      code: "p3 / profile[0] (line 1038)",
+    },
+    "sym-p4": {
+      sym: "p₄ = p[nz]",
+      cat: "Stations",
+      unit: "Pa",
+      desc: "Static pressure at station nz (end of the textured land z = L) at the end of the RK4 march, before exit loss.",
+      ideal: "End of RK4 march",
+      code: "p4 / profile[-1] (line 1047)",
+    },
+    "sym-p5": {
+      sym: "p₅",
+      cat: "Stations",
+      unit: "Pa",
+      desc: "Exit plane static pressure after losing ξₑ·½ρ₄u₄² of axial total pressure; equals p_out when unchoked, or > p_out when choked.",
+      ideal: "Matched to p_out by brentq",
+      code: "p5 (exit_pressure, line 1047)",
+    },
+    "sym-pout": {
+      sym: "p_out",
+      cat: "Stations",
+      unit: "Pa",
+      desc: "Downstream discharge plenum pressure.",
+      ideal: "Known boundary condition",
+      code: "outlet_pressure",
+    },
+    "sym-xii": {
+      sym: "ξᵢ",
+      cat: "Stations",
+      unit: "—",
+      desc: "Entrance sudden-contraction total-pressure loss coefficient (default 0.1 in HolePatternSeal).",
+      ideal: "Δp₀,in = ξᵢ · ½ρ₂u₂²",
+      code: "inlet_loss_coeff (xi_in)",
+    },
+    "sym-xie": {
+      sym: "ξₑ",
+      cat: "Stations",
+      unit: "—",
+      desc: "Exit sudden-expansion loss coefficient (default 0.5; ξₑ = 1 means zero exit dynamic-head recovery, ξₑ = 0 full axial recovery).",
+      ideal: "Δp₀,ex = ξₑ · ½ρ₄u₄²",
+      code: "exit_recovery_coeff (xi_ex)",
+    },
+  };
+
+  const TERM_DB = {
+    // Parent control-volume equations
+    "term-cv-mass-stor": {
+      sym: "Film + blind-cell mass storage",
+      unit: "kg/(m²·s)",
+      desc: "Time rate of gas mass stored per unit bore area inside the clearance film ∂ₜ(ρh) plus isentropic gas compression into the blind holes H_d·ρ·κ_s·∂ₜp.",
+      code: "Drops out in Sec. 3; drives K(Ω), C(Ω) in Sec. 4",
+    },
+    "term-cv-mass-circ": {
+      sym: "Circumferential mass flux gradient",
+      unit: "kg/(m²·s)",
+      desc: "Net swirl mass flow leaving the R·dθ faces per unit area (carries 1/R because arc length is R·dθ).",
+      code: "(1/R)·∂_θ(ρ h w)",
+    },
+    "term-cv-mass-ax": {
+      sym: "Axial mass flux gradient",
+      unit: "kg/(m²·s)",
+      desc: "Net leakage through-flow leaving the dz faces per unit area; integrates to ρ₀u₀ = G = const in steady centered flow.",
+      code: "∂_z(ρ h u)",
+    },
+    "term-cv-ax-acc": {
+      sym: "Fluid axial convective acceleration",
+      unit: "Pa",
+      desc: "Mass per unit area ρh times axial acceleration Du/Dt along the swirling streamline.",
+      code: "ρ h (∂ₜu + (w/R)∂_θu + u ∂_z u)",
+    },
+    "term-cv-ax-pres": {
+      sym: "Axial pressure force per unit area",
+      unit: "Pa",
+      desc: "Net axial pressure push across dz across local film height h (drives leakage from p_in toward p_out).",
+      code: "h · ∂_z p",
+    },
+    "term-cv-ax-shear": {
+      sym: "Combined stator + rotor axial drag",
+      unit: "Pa",
+      desc: "Wall friction resisting axial leakage; hole-pattern roughness boosts stator f_s by 3–4× over a smooth wall.",
+      code: "HolePatternSolver.shear()[0]",
+    },
+    "term-cv-circ-acc": {
+      sym: "Fluid swirl convective acceleration",
+      unit: "Pa",
+      desc: "Mass per unit area ρh times circumferential acceleration Dw/Dt as gas travels through the seal.",
+      code: "ρ h (∂ₜw + (w/R)∂_θw + u ∂_z w)",
+    },
+    "term-cv-circ-pres": {
+      sym: "Circumferential pressure push",
+      unit: "Pa",
+      desc: "Pressure difference around θ across arc R·dθ; vanishes in axisymmetric base flow, drives asymmetric whirl forces in Sec. 4.",
+      code: "(h / R) · ∂_θ p",
+    },
+    "term-cv-circ-shear": {
+      sym: "Net circumferential wall shear",
+      unit: "Pa",
+      desc: "Competition between stationary textured stator braking swirl w and spinning rotor dragging gas toward Rω.",
+      code: "HolePatternSolver.shear()[1]",
+    },
+    "term-cv-en-conv": {
+      sym: "Total-enthalpy transport",
+      unit: "W/m²",
+      desc: "Convective rate of change of total enthalpy E = h_enth + ½(u² + w²) along the flow.",
+      code: "ρ h · DE/Dt",
+    },
+    "term-cv-en-pwork": {
+      sym: "Unsteady pressure compression work",
+      unit: "W/m²",
+      desc: "Thermodynamic p–V compression power ∂ₜp inside film height h (nonzero only during unsteady whirl).",
+      code: "h · ∂ₜp",
+    },
+    "term-cv-en-wind": {
+      sym: "Rotor windage shaft work",
+      unit: "W/m²",
+      desc: "Mechanical power transferred from the spinning shaft (speed Rω) into the gas via rotor shear τ_rθ.",
+      code: "surface_speed * tau_rt",
+    },
+
+    // Section 3 steady RK4 equations
+    "term-s3-swirl-lhs": {
+      sym: "Axial swirl rate dw/dz",
+      unit: "1/s",
+      desc: "Spatial rate at which circumferential swirl w develops or decays along the seal land.",
+      code: "dw (base_rhs, line 830)",
+    },
+    "term-s3-swirl-rhs": {
+      sym: "Torque-to-mass-flux ratio",
+      unit: "1/s",
+      desc: "High textured-stator friction makes τ_θ > 0 even at moderate preswirl, pulling dw/dz < 0 and stabilizing the seal!",
+      code: "-tau_t / (clearance * mass_flux)",
+    },
+    "term-s3-ax-lhs": {
+      sym: "Compressible pressure–inertia coupling",
+      unit: "Pa/m",
+      desc: "Obtained by substituting G·u' = −u²(ρ_p p' + ρ_T T') into p' + G·u'; couples p' and T' as gas expands and accelerates.",
+      code: "a11*dp + a12*dT (lines 832–833)",
+    },
+    "term-s3-ax-rhs": {
+      sym: "Axial friction pressure gradient",
+      unit: "Pa/m",
+      desc: "Axial wall drag per unit clearance height forcing pressure to drop along the land.",
+      code: "b1 = -tau_x / clearance (line 836)",
+    },
+    "term-s3-en-lhs": {
+      sym: "Enthalpy + axial kinetic-energy gradient",
+      unit: "J/(kg·m)",
+      desc: "Obtained from h_enth' + u·u' using h_enth' = h_p p' + c_p T'; combined 2×2 determinant vanishes at Mach 1 (u = a).",
+      code: "a21*dp + a22*dT (lines 834–835)",
+    },
+    "term-s3-en-rhs": {
+      sym: "Rotor windage heating minus swirl KE change",
+      unit: "J/(kg·m)",
+      desc: "Specific shaft windage heat input −Rω·τ_rθ/(HG) minus axial gain in swirl kinetic energy w·w'.",
+      code: "b2 = heat - w * dw (line 837)",
+    },
+
+    // Section 4 linearized perturbation PDEs
+    "term-s4-mass-stor": {
+      sym: "Unsteady squeeze + blind-hole acoustic breathing",
+      unit: "kg/(m²·s)",
+      desc: "THE signature hole-pattern term: H_d·κ_s·∂ₜp₁ stores/releases gas in the blind holes with a phase lag, making K(Ω) and C(Ω) strongly frequency dependent!",
+      code: "sgn_t * w_om * (rho * ht_time + h0 * r1) (line 1519)",
+    },
+    "term-s4-mass-circ": {
+      sym: "Linearized circumferential mass flux",
+      unit: "kg/(m²·s)",
+      desc: "First-order perturbation of (1/R)∂_θ(ρ h w); couples swirl w₀ to circumferential pressure waves.",
+      code: "lines 1520–1525",
+    },
+    "term-s4-mass-ax": {
+      sym: "Linearized axial mass flux",
+      unit: "kg/(m²·s)",
+      desc: "First-order perturbation of ∂_z(ρ h u); its ρ₁' and u₁' derivatives populate row 0 of station matrix cof.",
+      code: "cof[0,0]=u*h0, cof[0,2]=rho*h0 (lines 1516–1528)",
+    },
+    "term-s4-en-conv": {
+      sym: "Linearized total-enthalpy advection",
+      unit: "W/m²",
+      desc: "Swirl advection ρ₀H·D_t E₁ plus axial transport ρ₀u₀H·∂_z E₁ (which populates row 1 of cof).",
+      code: "cof[1,:] & lines 1531–1540",
+    },
+    "term-s4-en-base": {
+      sym: "Mass-flux perturbation × base enthalpy gradient",
+      unit: "W/m²",
+      desc: "Perturbed axial mass flow (ρhu)₁ carrying the base-flow axial total-enthalpy slope E₀'.",
+      code: "htp * (h0*u*r1 + rho*h0*u1 + rho*u*hc) (line 1541)",
+    },
+    "term-s4-en-pwork": {
+      sym: "Linearized unsteady pressure work",
+      unit: "W/m²",
+      desc: "First-order −H·∂ₜp₁ compression work term in the energy equation.",
+      code: "-h0 * sgn_t * w_om * p1 (line 1542)",
+    },
+    "term-s4-en-wind": {
+      sym: "Perturbed rotor windage power",
+      unit: "W/m²",
+      desc: "Perturbation in mechanical heating from the spinning rotor wall Rω·τ_rθ,1.",
+      code: "surface_speed * rotor_shear() (line 1543)",
+    },
+    "term-s4-ax-conv": {
+      sym: "Linearized axial inertia",
+      unit: "Pa",
+      desc: "Unsteady/swirl acceleration ρ₀H·D_t u₁ + axial acceleration ρ₀u₀H·u₁' (in cof[2,2]) + base-gradient terms u₀'·(ρhu)₁.",
+      code: "cof[2,2] & lines 1559–1564",
+    },
+    "term-s4-ax-pres": {
+      sym: "Linearized axial pressure push",
+      unit: "Pa",
+      desc: "H·p₁' (putting H·p_ρ and H·p_T into cof[2,0..1]) plus clearance modulation of base pressure gradient p₀'·h₁.",
+      code: "cof[2,0..1] & lines 1565–1567",
+    },
+    "term-s4-ax-shear": {
+      sym: "Linearized axial wall friction",
+      unit: "Pa",
+      desc: "Sensitivity of axial wall drag τ_x to (h₁, ρ₁, μ₁, u₁, w₁).",
+      code: "friction_axial (lines 1550–1556)",
+    },
+    "term-s4-circ-conv": {
+      sym: "Linearized swirl inertia",
+      unit: "Pa",
+      desc: "Unsteady/swirl acceleration ρ₀H·D_t w₁ + axial transport ρ₀u₀H·w₁' (in cof[3,3]) + base-swirl gradient terms w₀'·(ρhu)₁.",
+      code: "cof[3,3] & lines 1581–1586",
+    },
+    "term-s4-circ-pres": {
+      sym: "Circumferential pressure gradient",
+      unit: "Pa",
+      desc: "(H/R)·∂_θ p₁ driving circumferential flow from the high-pressure side of the eccentric shaft to the low-pressure side.",
+      code: "-(h0 / rad) * sgn_th * p1 (line 1587)",
+    },
+    "term-s4-circ-shear": {
+      sym: "Linearized circumferential wall friction",
+      unit: "Pa",
+      desc: "Sensitivity of circumferential wall shear τ_θ to (h₁, ρ₁, μ₁, u₁, w₁).",
+      code: "friction_tangential (lines 1572–1578)",
+    },
+  };
+
+  // =========================================================================
+  // Figure 4 · Interactive Differential Control-Volume (dz × R dθ) Explorer
+  // =========================================================================
+  function initControlVolumeExplorer() {
+    const svg = document.getElementById("hp-cv-svg");
+    const breakdown = document.getElementById("hp-cv-breakdown");
+    if (!svg || !breakdown) return;
+
+    const lawBtns = document.querySelectorAll(".seg-btn[data-cv-law]");
+    let activeLaw = "mass";
+
+    const LAW_COPY = {
+      mass: {
+        color: "var(--plot-blue)",
+        title: "1. Mass Conservation (Continuity)",
+        cvEq: "∂ₜ(ρh) + H_d·ρ·κₛ·∂ₜp + (1/R)∂_θ(ρhw) + ∂_z(ρhu) = 0",
+        cvNote: "Net mass leaving through the axial (dz) and circumferential (R dθ) faces balances film squeeze ∂ₜ(ρh) plus vertical acoustic gas breathing into the blind stator holes.",
+        s3Eq: "∂ₜ = ∂_θ = 0, h = H  ⇒  d(ρ₀ u₀)/dz = 0  ⇒  ρ₀ u₀ = G",
+        s3Note: "In steady centered flow, ∂ₜp = 0 so blind cells store zero net mass flux; axial mass flux G is constant along the entire seal.",
+        s4Eq: "∂ₜ[ρ₀(h₁ + H_d κₛ p₁) + Hρ₁] + (1/R)∂_θ(ρhw)₁ + ∂_z(ρhu)₁ = 0",
+        s4Note: "Row 0 of cof·dX/dz = rhs (lines 1516–1529). Phase-lagged cell breathing H_d·κₛ·∂ₜp₁ makes stiffness K(Ω) rise strongly with whirl frequency!",
+      },
+      axial: {
+        color: "var(--plot-cyan)",
+        title: "2. Axial Momentum (z-direction)",
+        cvEq: "ρh(∂ₜu + (w/R)∂_θu + u·∂_z u) + h·∂_z p + τ_x = 0",
+        cvNote: "Fluid axial acceleration across dz equals the net axial pressure push −h·∂_z p minus combined stator + rotor axial wall shear drag τ_x.",
+        s3Eq: "G·u' + p' = −τ_x / H  ⇒  (1 − u²ρ_p)p' − u²ρ_T T' = −τ_x / H",
+        s3Note: "Substituting u = G/ρ(p, T) via chain rule eliminates u' in favor of (p', T') in base_rhs() (lines 832–836).",
+        s4Eq: "ρ₀H(D_t u₁ + u₀u₁') + u₀'(ρhu)₁ + H p₁' + p₀'h₁ + τ_x,1 = 0",
+        s4Note: "Row 2 of cof·dX/dz = rhs (lines 1546–1569), coupling axial velocity perturbation u₁' with pressure gradient p₁' = p_ρ ρ₁' + p_T T₁'.",
+      },
+      circumf: {
+        color: "var(--plot-red)",
+        title: "3. Circumferential Momentum (θ-direction)",
+        cvEq: "ρh(∂ₜw + (w/R)∂_θw + u·∂_z w) + (h/R)∂_θp + τ_θ = 0",
+        cvNote: "Fluid swirl acceleration balances circumferential pressure gradient −(h/R)∂_θp (note 1/R from arc length R·dθ) and stator/rotor tangential wall shear τ_θ.",
+        s3Eq: "H·G·w' + τ_θ = 0  ⇒  w' = −τ_θ / (H·G)",
+        s3Note: "Axisymmetric base flow has ∂_θp₀ = 0; high textured-stator roughness f_s brakes swirl w(z) along the land (line 830), lowering k_xy.",
+        s4Eq: "ρ₀H(D_t w₁ + u₀w₁') + w₀'(ρhu)₁ + (H/R)∂_θp₁ + τ_θ,1 = 0",
+        s4Note: "Row 3 of cof·dX/dz = rhs (lines 1571–1589). Asymmetric pressure (H/R)∂_θp₁ drives circumferential flow around the whirling shaft.",
+      },
+      energy: {
+        color: "var(--plot-orange)",
+        title: "4. Total Energy (First Law, Adiabatic Walls)",
+        cvEq: "ρh(∂ₜE + (w/R)∂_θE + u·∂_z E) − h·∂ₜp + Rω·τ_rθ = 0",
+        cvNote: "With insulated walls (q_wall = 0), total enthalpy E = h_enth + ½(u² + w²) changes only via unsteady pressure work +h·∂ₜp and rotor shaft windage work −Rω·τ_rθ.",
+        s3Eq: "G·E' = −Rω·τ_rθ / H  ⇒  (h_p − u²ρ_p/ρ)p' + (c_p − u²ρ_T/ρ)T' = −Rω·τ_rθ/(HG) − w·w'",
+        s3Note: "Expanding E' = h_p p' + c_p T' + u u' + w w' yields the second row of the 2×2 (p', T') system in base_rhs() (lines 834–837).",
+        s4Eq: "ρ₀H·D_t E₁ + ρ₀u₀H·∂_z E₁ + E₀'(ρhu)₁ − H·∂ₜp₁ + Rω·τ_rθ,1 = 0",
+        s4Note: "Row 1 of cof·dX/dz = rhs (lines 1531–1544), capturing full linearized energy & temperature feedback instead of frozen total enthalpy.",
+      },
+    };
+
+    function renderCV() {
+      // Isometric projection helper: (uz in [0,1], ut in [0,1], dy in px)
+      const ox = 194, oy = 188;
+      const vzx = 152, vzy = 34;   // +z (axial, down-right)
+      const vtx = 122, vty = -52;  // +θ (circumferential, up-right)
+      const hFilm = 64;
+      const hCell = 46;
+
+      const pt = (uz, ut, upPx) => [
+        ox + uz * vzx + ut * vtx,
+        oy + uz * vzy + ut * vty - upPx,
+      ];
+      const poly = (pts) => pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+
+      // Rotor top slab (-0.08..1.08 in z, -0.06..1.06 in θ, thickness 18px)
+      const R00 = pt(-0.08, -0.06, 0), R10 = pt(1.08, -0.06, 0), R11 = pt(1.08, 1.06, 0), R01 = pt(-0.08, 1.06, 0);
+      const RB00 = pt(-0.08, -0.06, -18), RB10 = pt(1.08, -0.06, -18), RB11 = pt(1.08, 1.06, -18);
+
+      // Clearance film prism (0..1 in z, 0..1 in θ, 0..hFilm)
+      const B00 = pt(0, 0, 0), B10 = pt(1, 0, 0), B11 = pt(1, 1, 0), B01 = pt(0, 1, 0);
+      const T00 = pt(0, 0, hFilm), T10 = pt(1, 0, hFilm), T11 = pt(1, 1, hFilm), T01 = pt(0, 1, hFilm);
+
+      // Blind stator cell pocket sitting above film roof (0.24..0.76 in z & θ, hFilm .. hFilm + hCell)
+      const C00 = pt(0.24, 0.24, hFilm), C10 = pt(0.76, 0.24, hFilm), C11 = pt(0.76, 0.76, hFilm), C01 = pt(0.24, 0.76, hFilm);
+      const CT00 = pt(0.24, 0.24, hFilm + hCell), CT10 = pt(0.76, 0.24, hFilm + hCell), CT11 = pt(0.76, 0.76, hFilm + hCell), CT01 = pt(0.24, 0.76, hFilm + hCell);
+
+      const isM = activeLaw === "mass";
+      const isA = activeLaw === "axial";
+      const isC = activeLaw === "circumf";
+      const isE = activeLaw === "energy";
+
+      let s = `
+        <defs>
+          <marker id="cv-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-blue)" /></marker>
+          <marker id="cv-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-cyan)" /></marker>
+          <marker id="cv-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-red)" /></marker>
+          <marker id="cv-arr-orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--plot-orange)" /></marker>
+          <marker id="cv-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" /></marker>
+        </defs>`;
+
+      // Coordinate triad (bottom-left)
+      s += `
+        <g transform="translate(26, 236)">
+          <line x1="0" y1="0" x2="40" y2="9" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#cv-arr-muted)" />
+          <text x="45" y="13" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="600">z (axial)</text>
+          <line x1="0" y1="0" x2="31" y2="-13" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#cv-arr-muted)" />
+          <text x="36" y="-11" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="600">R·dθ</text>
+          <line x1="0" y1="0" x2="0" y2="-34" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#cv-arr-muted)" />
+          <text x="-4" y="-39" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="600">r</text>
+        </g>`;
+
+      // 1. Spinning Rotor Slab below film
+      s += `
+        <polygon points="${poly([R00, R10, R11, R01])}" fill="var(--surface-tint)" stroke="var(--plot-blue)" stroke-width="1.3" />
+        <polygon points="${poly([R00, R10, RB10, RB00])}" fill="var(--surface-sunken)" stroke="var(--plot-blue)" stroke-width="1.2" />
+        <polygon points="${poly([R10, R11, RB11, RB10])}" fill="var(--surface-sunken)" stroke="var(--plot-blue)" stroke-width="1.2" />`;
+
+      // Rotor spin velocity vector Rω along +θ on right face of rotor slab
+      const rwA = pt(1.02, 0.16, -9), rwB = pt(1.02, 0.84, -9);
+      s += `<line x1="${rwA[0].toFixed(1)}" y1="${rwA[1].toFixed(1)}" x2="${rwB[0].toFixed(1)}" y2="${rwB[1].toFixed(1)}" stroke="${isE || isC ? "var(--plot-orange)" : "var(--plot-blue)"}" stroke-width="${isE || isC ? "2.4" : "1.6"}" marker-end="url(#${isE || isC ? "cv-arr-orange" : "cv-arr-blue"})" />`;
+      s += `<text x="${(rwA[0] + 22).toFixed(1)}" y="${(rwA[1] + 22).toFixed(1)}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="600">Rotor wall speed Rω</text>`;
+
+      // 2. Back edges of clearance film control volume
+      s += `
+        <line x1="${B01[0]}" y1="${B01[1]}" x2="${T01[0]}" y2="${T01[1]}" stroke="var(--border-strong)" stroke-width="1.1" stroke-dasharray="3 3" />
+        <line x1="${B00[0]}" y1="${B00[1]}" x2="${B01[0]}" y2="${B01[1]}" stroke="var(--border-strong)" stroke-width="1.1" stroke-dasharray="3 3" />
+        <line x1="${B01[0]}" y1="${B01[1]}" x2="${B11[0]}" y2="${B11[1]}" stroke="var(--border-strong)" stroke-width="1.1" stroke-dasharray="3 3" />`;
+
+      // Translucent faces of clearance film (dz × R dθ × h)
+      s += `
+        <polygon points="${poly([B00, B10, T10, T00])}" fill="var(--plot-blue)" fill-opacity="0.08" stroke="var(--text-muted)" stroke-width="1.4" />
+        <polygon points="${poly([B10, B11, T11, T10])}" fill="var(--plot-blue)" fill-opacity="0.12" stroke="var(--text-muted)" stroke-width="1.4" />
+        <polygon points="${poly([T00, T10, T11, T01])}" fill="var(--surface-sunken)" fill-opacity="0.55" stroke="var(--text-strong)" stroke-width="1.5" />`;
+
+      // 3. Blind Stator Cell Volume H_d = γ·h_d perched on stator bore roof
+      s += `
+        <polygon points="${poly([C00, C10, C11, C01])}" fill="${isM ? "var(--plot-orange)" : "var(--surface-card)"}" fill-opacity="${isM ? "0.22" : "0.7"}" stroke="var(--plot-blue)" stroke-width="1.3" stroke-dasharray="3 2" />
+        <polygon points="${poly([C00, C10, CT10, CT00])}" fill="var(--surface-sunken)" fill-opacity="0.78" stroke="var(--border-strong)" stroke-width="1.4" />
+        <polygon points="${poly([C10, C11, CT11, CT10])}" fill="var(--surface-sunken)" fill-opacity="0.88" stroke="var(--border-strong)" stroke-width="1.4" />
+        <polygon points="${poly([CT00, CT10, CT11, CT01])}" fill="var(--surface-sunken)" stroke="var(--text-muted)" stroke-width="1.5" />`;
+      s += `<text x="${(CT01[0] - 28).toFixed(1)}" y="${(CT01[1] - 8).toFixed(1)}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">Blind Stator Cell (H_d = γ·h_d)</text>`;
+
+      // Dimension callouts: dz, R dθ, h = H + h₁
+      const dZ0 = pt(0, -0.14, -22), dZ1 = pt(1, -0.14, -22);
+      s += `<line x1="${dZ0[0]}" y1="${dZ0[1]}" x2="${dZ1[0]}" y2="${dZ1[1]}" stroke="var(--text-muted)" stroke-width="1.2" marker-start="url(#cv-arr-muted)" marker-end="url(#cv-arr-muted)" />`;
+      s += `<text x="${(0.5 * (dZ0[0] + dZ1[0]) - 6).toFixed(1)}" y="${(0.5 * (dZ0[1] + dZ1[1]) + 14).toFixed(1)}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="600">dz</text>`;
+
+      const dT0 = pt(1.16, 0, -18), dT1 = pt(1.16, 1, -18);
+      s += `<line x1="${dT0[0]}" y1="${dT0[1]}" x2="${dT1[0]}" y2="${dT1[1]}" stroke="var(--text-muted)" stroke-width="1.2" marker-start="url(#cv-arr-muted)" marker-end="url(#cv-arr-muted)" />`;
+      s += `<text x="${(0.5 * (dT0[0] + dT1[0]) + 12).toFixed(1)}" y="${(0.5 * (dT0[1] + dT1[1]) + 4).toFixed(1)}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="600">R·dθ</text>`;
+
+      s += `<line x1="${B00[0] - 12}" y1="${B00[1]}" x2="${T00[0] - 12}" y2="${T00[1]}" stroke="var(--text-muted)" stroke-width="1.2" marker-start="url(#cv-arr-muted)" marker-end="url(#cv-arr-muted)" />`;
+      s += `<text x="${B00[0] - 18}" y="${(0.5 * (B00[1] + T00[1]) + 4).toFixed(1)}" text-anchor="end" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">h = H + h₁</text>`;
+
+      // Clean Right-Side Callout Panel inside SVG (x = 532..748) so notes never collide with 3D arrows
+      const bx = 530, by = 24, bw = 218, bh = 88;
+      s += `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="5" fill="var(--surface-sunken)" stroke="var(--border-default)" stroke-width="1.2" />`;
+
+      // 4. Law-specific active vectors on the control volume faces
+      if (isM) {
+        const mzInA = pt(-0.34, 0.48, 0.5 * hFilm), mzInB = pt(0.05, 0.48, 0.5 * hFilm);
+        const mzOutA = pt(0.96, 0.48, 0.5 * hFilm), mzOutB = pt(1.36, 0.48, 0.5 * hFilm);
+        s += `<line x1="${mzInA[0]}" y1="${mzInA[1]}" x2="${mzInB[0]}" y2="${mzInB[1]}" stroke="var(--plot-blue)" stroke-width="2.5" marker-end="url(#cv-arr-blue)" />`;
+        s += `<text x="${mzInA[0] - 5}" y="${mzInA[1] - 5}" text-anchor="end" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="10" font-weight="600">ρhu (in)</text>`;
+        s += `<line x1="${mzOutA[0]}" y1="${mzOutA[1]}" x2="${mzOutB[0]}" y2="${mzOutB[1]}" stroke="var(--plot-blue)" stroke-width="2.5" marker-end="url(#cv-arr-blue)" />`;
+        s += `<text x="${mzOutB[0] + 6}" y="${mzOutB[1] + 4}" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="10" font-weight="600">ρhu + ∂_z(ρhu)dz</text>`;
+
+        const mtInA = pt(0.45, -0.34, 0.45 * hFilm), mtInB = pt(0.45, 0.05, 0.45 * hFilm);
+        const mtOutA = pt(0.45, 0.96, 0.55 * hFilm), mtOutB = pt(0.45, 1.32, 0.55 * hFilm);
+        s += `<line x1="${mtInA[0]}" y1="${mtInA[1]}" x2="${mtInB[0]}" y2="${mtInB[1]}" stroke="var(--plot-cyan)" stroke-width="2.2" marker-end="url(#cv-arr-cyan)" />`;
+        s += `<text x="${mtInA[0] - 6}" y="${mtInA[1] + 11}" text-anchor="end" fill="var(--plot-cyan)" font-family="var(--font-mono)" font-size="10" font-weight="600">ρhw (in)</text>`;
+        s += `<line x1="${mtOutA[0]}" y1="${mtOutA[1]}" x2="${mtOutB[0]}" y2="${mtOutB[1]}" stroke="var(--plot-cyan)" stroke-width="2.2" marker-end="url(#cv-arr-cyan)" />`;
+        s += `<text x="${mtOutB[0] + 6}" y="${mtOutB[1] + 2}" fill="var(--plot-cyan)" font-family="var(--font-mono)" font-size="10" font-weight="600">ρhw + ∂_θ(ρhw)dθ</text>`;
+
+        const cbA = pt(0.5, 0.5, hFilm - 14), cbB = pt(0.5, 0.5, hFilm + 28);
+        s += `<line x1="${cbA[0]}" y1="${cbA[1]}" x2="${cbB[0]}" y2="${cbB[1]}" stroke="var(--plot-orange)" stroke-width="2.6" marker-start="url(#cv-arr-orange)" marker-end="url(#cv-arr-orange)" />`;
+
+        s += `<text x="${bx + 12}" y="${by + 22}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="700">STORAGE TERMS (÷ R dθ dz)</text>`;
+        s += `<text x="${bx + 12}" y="${by + 42}" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Film squeeze: ∂ₜ(ρh)</text>`;
+        s += `<text x="${bx + 12}" y="${by + 60}" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Cell breathing: H_d·ρ·κₛ·∂ₜp</text>`;
+        s += `<text x="${bx + 12}" y="${by + 77}" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="9">  (blind walls: zero z/θ flux)</text>`;
+      } else if (isA) {
+        const pInA = pt(-0.34, 0.5, 0.52 * hFilm), pInB = pt(0.02, 0.5, 0.52 * hFilm);
+        const pOutA = pt(1.36, 0.5, 0.52 * hFilm), pOutB = pt(1.00, 0.5, 0.52 * hFilm);
+        s += `<line x1="${pInA[0]}" y1="${pInA[1]}" x2="${pInB[0]}" y2="${pInB[1]}" stroke="var(--plot-cyan)" stroke-width="2.6" marker-end="url(#cv-arr-cyan)" />`;
+        s += `<text x="${pInA[0] - 6}" y="${pInA[1] - 5}" text-anchor="end" fill="var(--plot-cyan)" font-family="var(--font-mono)" font-size="10" font-weight="600">+p·h</text>`;
+        s += `<line x1="${pOutA[0]}" y1="${pOutA[1]}" x2="${pOutB[0]}" y2="${pOutB[1]}" stroke="var(--plot-cyan)" stroke-width="2.6" marker-end="url(#cv-arr-cyan)" />`;
+        s += `<text x="${pOutA[0] + 6}" y="${pOutA[1] + 4}" fill="var(--plot-cyan)" font-family="var(--font-mono)" font-size="10" font-weight="600">−(p + ∂_z p dz)h</text>`;
+
+        const tsA = pt(0.76, 0.42, hFilm - 4), tsB = pt(0.24, 0.42, hFilm - 4);
+        const trA = pt(0.76, 0.42, 7), trB = pt(0.24, 0.42, 7);
+        s += `<line x1="${tsA[0]}" y1="${tsA[1]}" x2="${tsB[0]}" y2="${tsB[1]}" stroke="var(--plot-red)" stroke-width="2.3" marker-end="url(#cv-arr-red)" />`;
+        s += `<line x1="${trA[0]}" y1="${trA[1]}" x2="${trB[0]}" y2="${trB[1]}" stroke="var(--plot-red)" stroke-width="2.1" marker-end="url(#cv-arr-red)" />`;
+
+        const accA = pt(0.26, 0.52, 0.5 * hFilm), accB = pt(0.78, 0.52, 0.5 * hFilm);
+        s += `<line x1="${accA[0]}" y1="${accA[1]}" x2="${accB[0]}" y2="${accB[1]}" stroke="var(--plot-blue)" stroke-width="2.3" marker-end="url(#cv-arr-blue)" />`;
+
+        s += `<text x="${bx + 12}" y="${by + 22}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="700">AXIAL FORCES (÷ R dθ dz)</text>`;
+        s += `<text x="${bx + 12}" y="${by + 42}" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Inertia: ρh Du/Dt</text>`;
+        s += `<text x="${bx + 12}" y="${by + 60}" fill="var(--plot-cyan)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Net pressure: −h·∂_z p</text>`;
+        s += `<text x="${bx + 12}" y="${by + 77}" fill="var(--plot-red)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Wall drag: −τ_x = −(τ_sx + τ_rx)</text>`;
+      } else if (isC) {
+        const ptInA = pt(0.45, -0.34, 0.5 * hFilm), ptInB = pt(0.45, 0.02, 0.5 * hFilm);
+        const ptOutA = pt(0.45, 1.26, 0.5 * hFilm), ptOutB = pt(0.45, 0.98, 0.5 * hFilm);
+        s += `<line x1="${ptInA[0]}" y1="${ptInA[1]}" x2="${ptInB[0]}" y2="${ptInB[1]}" stroke="var(--plot-red)" stroke-width="2.5" marker-end="url(#cv-arr-red)" />`;
+        s += `<text x="${ptInA[0] - 8}" y="${ptInA[1] + 10}" text-anchor="end" fill="var(--plot-red)" font-family="var(--font-mono)" font-size="10" font-weight="600">+p·h dz</text>`;
+        s += `<line x1="${ptOutA[0]}" y1="${ptOutA[1]}" x2="${ptOutB[0]}" y2="${ptOutB[1]}" stroke="var(--plot-red)" stroke-width="2.5" marker-end="url(#cv-arr-red)" />`;
+        s += `<text x="${ptOutA[0] - 4}" y="${ptOutA[1] - 9}" text-anchor="middle" fill="var(--plot-red)" font-family="var(--font-mono)" font-size="9.5" font-weight="600">−(p + ∂_θp dθ)h dz</text>`;
+
+        const tsA = pt(0.50, 0.78, hFilm - 5), tsB = pt(0.50, 0.22, hFilm - 5);
+        const trA = pt(0.52, 0.22, 8), trB = pt(0.52, 0.78, 8);
+        s += `<line x1="${tsA[0]}" y1="${tsA[1]}" x2="${tsB[0]}" y2="${tsB[1]}" stroke="var(--plot-cyan)" stroke-width="2.3" marker-end="url(#cv-arr-cyan)" />`;
+        s += `<line x1="${trA[0]}" y1="${trA[1]}" x2="${trB[0]}" y2="${trB[1]}" stroke="var(--plot-orange)" stroke-width="2.3" marker-end="url(#cv-arr-orange)" />`;
+
+        s += `<text x="${bx + 12}" y="${by + 22}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="700">SWIRL FORCES (÷ R dθ dz)</text>`;
+        s += `<text x="${bx + 12}" y="${by + 42}" fill="var(--plot-red)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Pressure: −(h/R)·∂_θp</text>`;
+        s += `<text x="${bx + 12}" y="${by + 60}" fill="var(--plot-cyan)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Stator brakes swirl: −τ_sθ</text>`;
+        s += `<text x="${bx + 12}" y="${by + 77}" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Rotor drags swirl: −τ_rθ</text>`;
+      } else if (isE) {
+        const eA = pt(0.20, 0.30, 0.52 * hFilm), eB = pt(0.84, 0.70, 0.52 * hFilm);
+        s += `<line x1="${eA[0]}" y1="${eA[1]}" x2="${eB[0]}" y2="${eB[1]}" stroke="var(--plot-orange)" stroke-width="2.6" marker-end="url(#cv-arr-orange)" />`;
+        s += `<text x="${B00[0] - 18}" y="${T00[1] - 6}" text-anchor="end" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="10" font-weight="600">Transport: ρh DE/Dt</text>`;
+
+        for (const uPos of [0.34, 0.64]) {
+          const w0 = pt(uPos, 0.42, 2), w1 = pt(uPos, 0.42, 24);
+          s += `<line x1="${w0[0]}" y1="${w0[1]}" x2="${w1[0]}" y2="${w1[1]}" stroke="var(--plot-orange)" stroke-width="2.1" marker-end="url(#cv-arr-orange)" />`;
+        }
+
+        s += `<text x="${bx + 12}" y="${by + 22}" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10" font-weight="700">ENERGY TERMS (÷ R dθ dz)</text>`;
+        s += `<text x="${bx + 12}" y="${by + 42}" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Adiabatic walls: q_wall = 0</text>`;
+        s += `<text x="${bx + 12}" y="${by + 60}" fill="var(--plot-orange)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Windage: −Rω·τ_rθ &gt; 0</text>`;
+        s += `<text x="${bx + 12}" y="${by + 77}" fill="var(--plot-blue)" font-family="var(--font-mono)" font-size="10" font-weight="600">• Unsteady p-work: +h·∂ₜp</text>`;
+      }
+
+      svg.innerHTML = s;
+
+      const copy = LAW_COPY[activeLaw];
+      breakdown.innerHTML = `
+        <div class="cv-col" style="border-left: 3px solid ${copy.color};">
+          <div class="cv-col-label">Control-Volume Balance (÷ R dθ dz)</div>
+          <div class="cv-col-eq">${copy.cvEq}</div>
+          <div class="cv-col-note">${copy.cvNote}</div>
+        </div>
+        <div class="cv-col">
+          <div class="cv-col-label">→ Sec. 3 Steady Base Flow (∂ₜ = ∂_θ = 0)</div>
+          <div class="cv-col-eq">${copy.s3Eq}</div>
+          <div class="cv-col-note">${copy.s3Note}</div>
+        </div>
+        <div class="cv-col">
+          <div class="cv-col-label">→ Sec. 4 Linearized Whirl (h = H + h₁)</div>
+          <div class="cv-col-eq">${copy.s4Eq}</div>
+          <div class="cv-col-note">${copy.s4Note}</div>
+        </div>`;
+    }
+
+    lawBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        lawBtns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeLaw = btn.dataset.cvLaw;
+        renderCV();
+      });
+    });
+
+    renderCV();
+  }
+
+  // =========================================================================
+  // Interactive Hover Tooltips for MathJax Symbols, Equation Terms & Stations
+  // =========================================================================
+  function initMathHoverTooltips() {
+    const tip = document.createElement("div");
+    tip.className = "math-tooltip";
+    tip.id = "hp-math-tooltip";
+    tip.setAttribute("role", "tooltip");
+    document.body.appendChild(tip);
+
+    let activeEl = null;
+
+    function extractKey(el, prefix) {
+      if (!el || !el.classList) return null;
+      for (const cls of el.classList) {
+        if (cls.startsWith(prefix)) return cls;
+      }
+      return null;
+    }
+
+    function positionTooltip(targetEl) {
+      const rect = targetEl.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      const pad = 12;
+      let left = rect.left + 0.5 * rect.width - 0.5 * tipRect.width;
+      left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+      let top = rect.top - tipRect.height - 10;
+      if (top < pad) top = rect.bottom + 10;
+      tip.style.left = `${left.toFixed(1)}px`;
+      tip.style.top = `${top.toFixed(1)}px`;
+    }
+
+    function showFor(targetEl, symKey, termKey) {
+      const entry = symKey ? SYMBOL_DB[symKey] : TERM_DB[termKey];
+      if (!entry) return;
+      const parentEntry = symKey && termKey ? TERM_DB[termKey] : null;
+
+      let html = `
+        <div class="math-tip-head">
+          <span class="math-tip-sym">${entry.sym}</span>
+          <span class="math-tip-unit">${entry.unit}</span>
+        </div>
+        <div class="math-tip-desc">${entry.desc}</div>
+        <div class="math-tip-meta">
+          ${entry.ideal ? `<span>${entry.ideal}</span>` : ""}
+          ${entry.code ? `<span class="math-tip-code">${entry.code}</span>` : ""}
+        </div>`;
+      if (parentEntry) {
+        html += `<div class="math-tip-parent">In term: <strong>${parentEntry.sym}</strong> — ${parentEntry.desc}</div>`;
+      }
+      tip.innerHTML = html;
+      tip.classList.add("visible");
+      positionTooltip(targetEl);
+    }
+
+    function clearHover() {
+      if (activeEl) {
+        activeEl.classList.remove("is-hovered");
+        activeEl = null;
+      }
+      tip.classList.remove("visible");
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const stationEl = e.target.closest && e.target.closest("[data-sym-tip]");
+      if (stationEl) {
+        if (activeEl && activeEl !== stationEl) activeEl.classList.remove("is-hovered");
+        activeEl = stationEl;
+        showFor(stationEl, stationEl.dataset.symTip, null);
+        return;
+      }
+      const symEl = e.target.closest && e.target.closest('[class*="sym-"]');
+      const termEl = e.target.closest && e.target.closest('[class*="term-"]');
+      const symKey = extractKey(symEl, "sym-");
+      const termKey = extractKey(termEl, "term-");
+      const chosen = symKey ? symEl : termKey ? termEl : null;
+      if (!chosen) {
+        if (activeEl) clearHover();
+        return;
+      }
+      if (activeEl && activeEl !== chosen) activeEl.classList.remove("is-hovered");
+      activeEl = chosen;
+      activeEl.classList.add("is-hovered");
+      showFor(chosen, symKey, termKey);
+    });
+
+    document.addEventListener("scroll", () => {
+      if (activeEl) clearHover();
+    }, { passive: true });
+
+    // Ensure MathJax equations inside <details class="deriv-drawer"> measure cleanly on first open
+    document.querySelectorAll("details.deriv-drawer").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        if (det.open && !det.dataset.mjChecked) {
+          det.dataset.mjChecked = "1";
+          if (window.MathJax && window.MathJax.Hub) {
+            window.MathJax.Hub.Queue(["Rerender", window.MathJax.Hub, det]);
+          }
+        }
+      });
+    });
+  }
+
+  // =========================================================================
+  // Floating ? Symbols & Subscripts Quick-Reference Drawer
+  // =========================================================================
+  function initSymbolDrawer() {
+    if (!document.getElementById("hp-cv-svg")) return;
+
+    const fab = document.createElement("button");
+    fab.type = "button";
+    fab.className = "sym-fab";
+    fab.id = "hp-sym-fab";
+    fab.setAttribute("aria-expanded", "false");
+    fab.innerHTML = `<span>? Symbols &amp; Subscripts</span>`;
+
+    const drawer = document.createElement("aside");
+    drawer.className = "sym-drawer";
+    drawer.id = "hp-sym-drawer";
+    drawer.setAttribute("aria-label", "HolePatternSeal symbol and variable reference");
+    drawer.innerHTML = `
+      <div class="sym-drawer-head">
+        <span class="sym-drawer-title">Notation, Subscripts &amp; Python Variables</span>
+        <button type="button" class="copy-btn" id="hp-sym-close" aria-label="Close symbol drawer">✕ Close</button>
+      </div>
+      <div class="sym-drawer-controls">
+        <div class="sym-note-banner">
+          <strong>Why subscripts switch between Sec. 3 &amp; Sec. 4:</strong> Sec. 3 marches <code>(p, T, w)</code>, so <code>ρ_p, ρ_T, h_p, c_p</code> differentiate wrt <code>(p, T)</code>. Sec. 4 marches <code>(ρ₁, T₁, u₁, w₁)</code>, so <code>p_ρ, p_T, h_ρ, h_T, μ_ρ, μ_T</code> differentiate wrt <code>(ρ, T)</code>.
+        </div>
+        <input type="search" class="sym-search" id="hp-sym-search" placeholder="Filter symbol, meaning, or Python variable (e.g. rho_p, kappa, p3, Dt)…" />
+        <div class="preset-row" style="margin-bottom:0;" id="hp-sym-cats">
+          <button type="button" class="preset-btn" data-scat="All" style="border-color:var(--accent);color:var(--text-strong);">All</button>
+          <button type="button" class="preset-btn" data-scat="Geometry">Geometry</button>
+          <button type="button" class="preset-btn" data-scat="Flow & Shear">Flow &amp; Shear</button>
+          <button type="button" class="preset-btn" data-scat="Gas Slopes">Gas Slopes</button>
+          <button type="button" class="preset-btn" data-scat="Perturbation">Perturbation</button>
+          <button type="button" class="preset-btn" data-scat="Stations">Stations</button>
+        </div>
+      </div>
+      <div class="sym-list" id="hp-sym-list"></div>`;
+
+    document.body.appendChild(fab);
+    document.body.appendChild(drawer);
+
+    const listEl = drawer.querySelector("#hp-sym-list");
+    const searchEl = drawer.querySelector("#hp-sym-search");
+    const closeBtn = drawer.querySelector("#hp-sym-close");
+    const catBtns = drawer.querySelectorAll("[data-scat]");
+
+    let activeCat = "All";
+
+    function renderList() {
+      const q = (searchEl.value || "").trim().toLowerCase();
+      const entries = Object.values(SYMBOL_DB).filter((e) => {
+        if (activeCat !== "All" && e.cat !== activeCat) return false;
+        if (!q) return true;
+        return (
+          e.sym.toLowerCase().includes(q) ||
+          e.desc.toLowerCase().includes(q) ||
+          (e.code && e.code.toLowerCase().includes(q)) ||
+          (e.ideal && e.ideal.toLowerCase().includes(q))
+        );
+      });
+
+      if (entries.length === 0) {
+        listEl.innerHTML = `<div style="padding:12px 0;color:var(--text-muted);font-size:var(--fs-xs);">No matching symbol found.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = entries
+        .map(
+          (e) => `
+          <div class="sym-row">
+            <div class="sym-key">${e.sym.split("=")[0].trim()}<span class="sym-unit-small">${e.unit}</span></div>
+            <div>
+              <div style="color:var(--text-body);line-height:1.4;">${e.desc}</div>
+              <div style="margin-top:3px;font-family:var(--font-mono);font-size:var(--fs-micro);color:var(--text-muted);">
+                ${e.ideal ? `<span>${e.ideal}</span> · ` : ""}<span class="math-tip-code">${e.code}</span>
+              </div>
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+
+    function toggleDrawer(forceOpen) {
+      const next = typeof forceOpen === "boolean" ? forceOpen : !drawer.classList.contains("open");
+      drawer.classList.toggle("open", next);
+      fab.classList.toggle("active", next);
+      fab.setAttribute("aria-expanded", next ? "true" : "false");
+      if (next) {
+        renderList();
+        setTimeout(() => searchEl.focus(), 30);
+      }
+    }
+
+    fab.addEventListener("click", () => toggleDrawer());
+    closeBtn.addEventListener("click", () => toggleDrawer(false));
+    searchEl.addEventListener("input", renderList);
+
+    catBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeCat = btn.dataset.scat;
+        catBtns.forEach((b) => {
+          const on = b === btn;
+          b.style.borderColor = on ? "var(--accent)" : "";
+          b.style.color = on ? "var(--text-strong)" : "";
+        });
+        renderList();
+      });
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && drawer.classList.contains("open")) {
+        toggleDrawer(false);
+      }
+    });
+
+    renderList();
+  }
+
   function initAll() {
     initAnatomy();
     initFrictionExplorer();
     initRealGasDiagram();
+    initControlVolumeExplorer();
     initBaseFlowExplorer();
     initPerturbationMatrix();
     initFrequencyExplorer();
+    initMathHoverTooltips();
+    initSymbolDrawer();
   }
 
   if (document.readyState === "loading") {

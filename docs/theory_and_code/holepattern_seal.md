@@ -16,8 +16,13 @@ A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor
 ```{raw} html
 <figure class="figure-card">
   <div class="figure-header">
-    <h3 class="figure-title">Figure 1 · Interactive Hole-Pattern Seal Anatomy &amp; Cell-Breathing Animation</h3>
+    <h3 class="figure-title">Figure 1 · Interactive 3D &amp; 2D Hole-Pattern / Honeycomb Seal Anatomy &amp; Cell Breathing</h3>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div class="seg-group" role="tablist" aria-label="Select 3D or 2D anatomy view">
+        <button class="seg-btn active" data-hp-view="3d" type="button">3D Cutaway</button>
+        <button class="seg-btn" data-hp-view="2d" type="button">2D Section</button>
+        <button class="seg-btn" data-hp-view="both" type="button">Split (3D + 2D)</button>
+      </div>
       <div class="seg-group" role="tablist" aria-label="Select flow regime animation">
         <button class="seg-btn" data-hp-mode="steady" type="button">Steady Base Flow</button>
         <button class="seg-btn active" data-hp-mode="whirl" type="button">Whirling Perturbation</button>
@@ -27,11 +32,53 @@ A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor
   </div>
   <div class="figure-body">
     <div class="slider-grid">
-      <div class="slider-card"><div class="slider-card-head"><span>Hole depth h_d</span><strong id="hp-anat-hd-val">3.30 mm</strong></div><input id="hp-anat-hd" type="range" min="0.0" max="4.5" step="0.1" value="3.30" /></div>
-      <div class="slider-card"><div class="slider-card-head"><span>Area ratio γ</span><strong id="hp-anat-gamma-val">0.68</strong></div><input id="hp-anat-gamma" type="range" min="0.0" max="0.85" step="0.02" value="0.68" /></div>
+      <div class="slider-card"><div class="slider-card-head"><span>Hole / cell depth h_d</span><strong id="hp-anat-hd-val">3.30 mm</strong></div><input id="hp-anat-hd" type="range" min="0.0" max="4.5" step="0.1" value="3.30" /></div>
+      <div class="slider-card"><div class="slider-card-head"><span>Area ratio γ</span><strong id="hp-anat-gamma-val">0.68</strong></div><input id="hp-anat-gamma" type="range" min="0.0" max="0.86" step="0.02" value="0.68" /></div>
       <div class="slider-card"><div class="slider-card-head"><span>Clearance H</span><strong id="hp-anat-cr-val">0.20 mm</strong></div><input id="hp-anat-cr" type="range" min="0.10" max="0.40" step="0.02" value="0.20" /></div>
     </div>
-    <svg id="hp-anatomy-svg" viewBox="0 0 760 264" width="100%" role="img" aria-label="Animated cross-section of a hole-pattern annular gas seal showing rotor, clearance, stator holes, and cell breathing"></svg>
+
+    <div class="seal3d-split">
+      <div id="hp-3d-panel">
+        <div class="seal3d-toolbar">
+          <div class="seal3d-toolbar-group">
+            <span class="seal3d-label">Stator:</span>
+            <div class="seg-group" role="tablist" aria-label="Select stator bore texture">
+              <button class="seg-btn active" data-hp3d-surf="hole_pattern" type="button">Hole-Pattern</button>
+              <button class="seg-btn" data-hp3d-surf="honeycomb" type="button">Honeycomb</button>
+            </div>
+            <span class="seal3d-label" style="margin-left:4px;">Rotor:</span>
+            <div class="seg-group" role="tablist" aria-label="Select rotor visibility">
+              <button class="seg-btn active" data-hp3d-rotor="cut" type="button">Cutaway Shaft</button>
+              <button class="seg-btn" data-hp3d-rotor="full" type="button">Full Shaft</button>
+              <button class="seg-btn" data-hp3d-rotor="ghost" type="button">Ghost</button>
+              <button class="seg-btn" data-hp3d-rotor="none" type="button">Bore Only</button>
+            </div>
+          </div>
+          <div class="seal3d-toolbar-group">
+            <span class="seal3d-label">Camera:</span>
+            <button class="preset-btn" data-hp3d-cam="iso" type="button">3/4 Cutaway</button>
+            <button class="preset-btn" data-hp3d-cam="bore" type="button">Bore Close-Up</button>
+            <button class="preset-btn" data-hp3d-cam="axial" type="button">Axial End</button>
+          </div>
+        </div>
+        <div class="seal3d-stage" id="hp-3d-stage" role="img" aria-label="Interactive Three.js 3D cutaway model of a hole-pattern or honeycomb annular gas seal">
+          <div class="seal3d-status" id="hp-3d-status">Loading 3D seal geometry…</div>
+          <div class="seal3d-hud">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;" id="hp-3d-legend">
+              <span class="seal3d-chip"><span class="seal3d-dot" style="background:#77ACA2;"></span>Stator (#77ACA2)</span>
+              <span class="seal3d-chip"><span class="seal3d-dot" style="background:var(--plot-orange);"></span>+p₁ compression</span>
+              <span class="seal3d-chip"><span class="seal3d-dot" style="background:var(--plot-cyan);"></span>−p₁ expansion</span>
+            </div>
+            <span class="seal3d-chip">Drag: orbit · Scroll: zoom · Right-drag: pan</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="hp-2d-panel" style="display:none;">
+        <svg id="hp-anatomy-svg" viewBox="0 0 760 264" width="100%" role="img" aria-label="Animated cross-section of a hole-pattern annular gas seal showing rotor, clearance, stator holes, and cell breathing"></svg>
+      </div>
+    </div>
+
     <div class="stat-strip">
       <div class="stat-box"><div class="stat-label">Equiv. Cell Depth H_d</div><div class="stat-val" id="hp-anat-cd">—</div></div>
       <div class="stat-box"><div class="stat-label">Annular Area 2πRH</div><div class="stat-val" id="hp-anat-area">—</div></div>
@@ -40,7 +87,7 @@ A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor
     </div>
   </div>
   <figcaption class="figure-caption">
-    Switch between <strong>Steady Base Flow</strong> (recirculating vortices raising wall roughness f<sub>s</sub> with zero net cell flux) and <strong>Whirling Perturbation</strong> (rotor motion h<sub>1</sub>(t) driving phase-lagged gas storage H<sub>d</sub>κ<sub>s</sub>∂<sub>t</sub>p<sub>1</sub> into the blind holes). Adjust h<sub>d</sub>, γ, or H to update H<sub>d</sub> = γ·h<sub>d</sub> and the estimated Blasius parameters in real time.
+    3D cutaway adapted from ROSS's 3D rotor view (<code>rotor3d_shapes.js</code>) with recessed blind cavities and thin-foil honeycomb walls (radial clearance exaggerated for visibility). Toggle between <strong>Hole-Pattern</strong> (Childs &amp; Wade, γ ≈ 0.68) and <strong>Honeycomb</strong> (D'Souza &amp; Childs, γ ≈ 0.84), switch rotor cutaway modes to inspect the textured bore, or compare with the <strong>2D Section</strong> schematic.
   </figcaption>
 </figure>
 ```
@@ -175,30 +222,119 @@ Queries the `ccp` equation of state (`ccp.config.EOS`: CoolProp HEOS {cite}`bell
 
 ---
 
-## 3. Zeroth Order: Steady Base Flow, RK4 March & Choking
+## 3. From Thin-Film Control Volume to Steady Base Flow (Zeroth Order)
 
-In the centered steady flow (`_HolePatternFlow.base_rhs`, lines 815–841), the axial unknowns are $(p, T, w)$ with $u = G / \rho(p, T)$ conserving mass identically. Eliminating $u' = -(u/\rho)(\rho_p p' + \rho_T T')$ gives the coupled ODE system integrated over `nz` equal intervals by classical fourth-order Runge–Kutta (`_integrate`, lines 843–887):
-
-$$
-\begin{aligned}
-w' &= -\frac{\tau_\theta}{H G}, \\
-\left(1 - u^2 \rho_p\right) p' - u^2 \rho_T\, T' &= -\frac{\tau_x}{H}, \\
-\left(h_p - \frac{u^2 \rho_p}{\rho}\right) p' + \left(c_p - \frac{u^2 \rho_T}{\rho}\right) T' &= -\frac{R \omega \tau_{r\theta}}{H G} - w w'.
-\end{aligned}
-$$
-
-The walls are adiabatic; the rotor does windage work $-R\omega\tau_{r\theta}/(HG)$ on the gas, which is positive whenever the gas swirls slower than the shaft ($w < R\omega$). The $2\times 2$ determinant for $(p', T')$ vanishes at the sonic condition $u = a$.
-
-### Entrance, Exit & Outlet-Pressure Search (`holepattern_seal.py:889–1350`)
-
-- **Entrance (`entrance`, lines 1011–1045):** Gas accelerates isentropically from $(p_{\text{in}}, T_{\text{in}})$ to trial entrance pressure $p_2$, fixing mass flux $G = \rho_2 u_2$, then loses $\xi_i \rho_2 u_2^2 / 2$ of total pressure. `_isentropic_flux_pressure()` (lines 889–1009) solves $\rho\sqrt{2(h_0 - h)} = G$ on the reduced-total-pressure isentrope for station 0 $(p_3, T_3, u_3)$, keeping flow angle via $w_3 = \text{preswirl}\cdot R\omega\,u_3/u_2$.
-- **Exit (`exit_pressure`, lines 1047–1097):** Station `nz` $(p_4, T_4, u_4)$ stagnates isentropically using axial kinetic energy only ($h_{40} = h_4 + u_4^2/2$), loses $\xi_e \rho_4 u_4^2 / 2$ of total pressure, and yields the exit static pressure $p_5$ that carries $\rho_4 u_4$ at that total pressure.
-- **Search & choking (`base_state`, lines 1199–1350):** Starting from $p_2 = (1 - \Delta_0)\,p_{\text{in}}$ (where $\Delta_0$ is `first_step_size`), the search brackets $p_5 = p_{\text{out}}$ and converges with `brentq`. A trial is flagged choked if $u^2/a^2 > 0.98$ (`CHOKED_MZ2_LIMIT`) at any RK4 stage (`"land"`) or if no subsonic entrance/exit state exists (`"entrance"`, `"exit"`). When trials choke before $p_5$ reaches $p_{\text{out}}$, bisection locates the smallest unchoked $p_2$ to $4\times 10^{-16} p_{\text{in}}$—making the choked solution independent of iteration history. With $\xi_e > 0$, choking occurs in the exit relation while $u_4 / a_4 < 1$.
+Both the steady base-flow solver (Section 3) and the whirling perturbation solver (Section 4) come from **the same four thin-film conservation laws** on an infinitesimal slice $(\class{sym-z}{dz} \times \class{sym-r}{R}\,d\class{sym-theta}{\theta})$ of the annular clearance film $\class{sym-hfilm}{h}(z, \theta, t) = \class{sym-h}{H} + \class{sym-h1}{h_1}(\theta, t)$, coupled at the stator bore to blind cells of equivalent depth $\class{sym-hd}{H_d} = \class{sym-gamma}{\gamma}\class{sym-hdepth}{h_d}$ {cite}`nelson1985rotordynamic,kleynhans1996,childs2004rotordynamic`:
 
 ```{raw} html
 <figure class="figure-card">
   <div class="figure-header">
-    <h3 class="figure-title">Figure 4 · Interactive Base-Flow RK4 March &amp; Choking Explorer</h3>
+    <h3 class="figure-title">Figure 4 · Differential Control Volume (<code>dz × R dθ</code>) &amp; the 4 Conservation Laws</h3>
+    <div class="seg-group" role="tablist" aria-label="Select conservation law on control volume">
+      <button class="seg-btn active" data-cv-law="mass" type="button">1. Mass</button>
+      <button class="seg-btn" data-cv-law="axial" type="button">2. Axial Mom.</button>
+      <button class="seg-btn" data-cv-law="circumf" type="button">3. Circumf. Mom.</button>
+      <button class="seg-btn" data-cv-law="energy" type="button">4. Energy</button>
+    </div>
+  </div>
+  <div class="figure-body">
+    <svg id="hp-cv-svg" viewBox="0 0 760 284" width="100%" role="img" aria-label="3D isometric thin-film control volume slice dz by R d-theta with blind stator hole storage above and spinning rotor wall below"></svg>
+    <div class="cv-breakdown" id="hp-cv-breakdown"></div>
+  </div>
+  <figcaption class="figure-caption">
+    Click each conservation law to highlight the fluxes, pressure forces, wall shears, or shaft windage work acting on one <code>dz × R dθ</code> slice. Blind stator cells have impermeable side walls (zero axial or circumferential through-flow) and exchange mass vertically only when pressure changes in time (<code>∂ₜp ≠ 0</code>).
+  </figcaption>
+</figure>
+<div class="eq-hover-hint">Hover over any underlined symbol or highlighted equation term below (or click <strong>? Symbols</strong> in the bottom-right corner) to inspect its meaning, SI unit, ideal-gas limit, and Python variable.</div>
+```
+
+Dividing the balance on the $(dz \times R\,d\theta)$ slice by its footprint area $R\,d\theta\,dz$ gives the four parent PDEs (with material derivative $\frac{D}{Dt} = \partial_t + \frac{w}{R}\partial_\theta + u\,\partial_z$ and specific total enthalpy $\class{sym-etot}{E} = \class{sym-henth}{h_{\text{enth}}} + \tfrac{1}{2}(\class{sym-u}{u}^2 + \class{sym-w}{w}^2)$):
+
+$$
+\begin{aligned}
+\text{Mass:}\quad &\class{term-cv-mass-stor}{\partial_t(\class{sym-rho}{\rho}\,\class{sym-hfilm}{h}) + \class{sym-hd}{H_d}\class{sym-rho}{\rho}\class{sym-kappas}{\kappa_s}\,\partial_t \class{sym-p}{p}} + \class{term-cv-mass-circ}{\frac{1}{\class{sym-r}{R}}\partial_\theta(\class{sym-rho}{\rho}\,\class{sym-hfilm}{h}\,\class{sym-w}{w})} + \class{term-cv-mass-ax}{\partial_z(\class{sym-rho}{\rho}\,\class{sym-hfilm}{h}\,\class{sym-u}{u})} = 0, \\
+\text{Axial mom.:}\quad &\class{term-cv-ax-acc}{\class{sym-rho}{\rho}\,\class{sym-hfilm}{h}\left(\partial_t \class{sym-u}{u} + \frac{\class{sym-w}{w}}{\class{sym-r}{R}}\partial_\theta \class{sym-u}{u} + \class{sym-u}{u}\,\partial_z \class{sym-u}{u}\right)} + \class{term-cv-ax-pres}{\class{sym-hfilm}{h}\,\partial_z \class{sym-p}{p}} + \class{term-cv-ax-shear}{\class{sym-taux}{\tau_x}} = 0, \\
+\text{Circumf. mom.:}\quad &\class{term-cv-circ-acc}{\class{sym-rho}{\rho}\,\class{sym-hfilm}{h}\left(\partial_t \class{sym-w}{w} + \frac{\class{sym-w}{w}}{\class{sym-r}{R}}\partial_\theta \class{sym-w}{w} + \class{sym-u}{u}\,\partial_z \class{sym-w}{w}\right)} + \class{term-cv-circ-pres}{\frac{\class{sym-hfilm}{h}}{\class{sym-r}{R}}\partial_\theta \class{sym-p}{p}} + \class{term-cv-circ-shear}{\class{sym-taut}{\tau_\theta}} = 0, \\
+\text{Total energy:}\quad &\class{term-cv-en-conv}{\class{sym-rho}{\rho}\,\class{sym-hfilm}{h}\left(\partial_t \class{sym-etot}{E} + \frac{\class{sym-w}{w}}{\class{sym-r}{R}}\partial_\theta \class{sym-etot}{E} + \class{sym-u}{u}\,\partial_z \class{sym-etot}{E}\right)} - \class{term-cv-en-pwork}{\class{sym-hfilm}{h}\,\partial_t \class{sym-p}{p}} + \class{term-cv-en-wind}{\class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-taurt}{\tau_{r\theta}}} = 0.
+\end{aligned}
+$$
+
+### 3.1 Centered Steady Base Flow (`_HolePatternFlow.base_rhs`, lines 815–841)
+
+When the rotor is centered and steady ($\partial_t = 0$, $\partial_\theta = 0$, $h = H = \text{const}$, prime $(\cdot)' \equiv d/dz$), continuity immediately integrates to constant axial mass flux $\class{sym-rho}{\rho}\class{sym-u}{u} = \class{sym-g}{G}$. Choosing $(\class{sym-p}{p}, \class{sym-temp}{T}, \class{sym-w}{w})$ as the axial state variables and eliminating $u' = -(u/\rho)(\class{sym-rhop}{\rho_p} p' + \class{sym-rhot}{\rho_T} T')$ yields the coupled 1-D ODE system integrated over `nz` intervals by classical RK4 (`_integrate`, lines 843–887):
+
+$$
+\begin{aligned}
+\class{term-s3-swirl-lhs}{\class{sym-w}{w}'} &= \class{term-s3-swirl-rhs}{-\frac{\class{sym-taut}{\tau_\theta}}{\class{sym-h}{H}\,\class{sym-g}{G}}}, \\
+\class{term-s3-ax-lhs}{\left(1 - \class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}\right) \class{sym-p}{p}' - \class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}\, \class{sym-temp}{T}'} &= \class{term-s3-ax-rhs}{-\frac{\class{sym-taux}{\tau_x}}{\class{sym-h}{H}}}, \\
+\class{term-s3-en-lhs}{\left(\class{sym-hp}{h_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\right) \class{sym-p}{p}' + \left(\class{sym-cp}{c_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right) \class{sym-temp}{T}'} &= \class{term-s3-en-rhs}{-\frac{\class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-taurt}{\tau_{r\theta}}}{\class{sym-h}{H}\,\class{sym-g}{G}} - \class{sym-w}{w}\class{sym-w}{w}'}.
+\end{aligned}
+$$
+
+The walls are adiabatic; the spinning rotor does windage work $-R\omega\tau_{r\theta}/(HG)$ per unit mass on the gas (positive whenever $w < R\omega$, because $\tau_{r\theta} \propto w - R\omega < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
+
+<details class="deriv-drawer">
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: from the 4 control-volume laws to the (p', T', w') RK4 system &amp; Mach-1 choking</span><span class="pill-badge">holepattern_seal.py:828–841</span></summary>
+<div class="deriv-body">
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">1</span>Drop unsteady and circumferential derivatives ($\partial_t = 0, \partial_\theta = 0, h = H$)</div>
+  <p>With $\partial_t = \partial_\theta = 0$ and constant $H$, blind-cell storage $H_d \rho \kappa_s \partial_t p$ vanishes identically, mass conservation reduces to $(H\rho u)' = 0 \implies \rho u = G = \text{const}$, and the remaining three balances divide by $H$ to give:</p>
+
+$$
+G w' = -\frac{\tau_\theta}{H}, \qquad G u' + p' = -\frac{\tau_x}{H}, \qquad G\left(h_{\text{enth}}' + u u' + w w'\right) = -\frac{R\omega\tau_{r\theta}}{H}.
+$$
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">2</span>Eliminate $u'$ and $h_{\text{enth}}'$ using the equation-of-state slopes of $(p, T)$</div>
+  <p>Because density $\rho(p, T)$ and static enthalpy $h_{\text{enth}}(p, T)$ are queried from <code>GasPoint</code>, the chain rule along $z$ gives $\rho' = \rho_p p' + \rho_T T'$ and $h_{\text{enth}}' = h_p p' + c_p T'$. Differentiating $u = G / \rho$ yields:</p>
+
+$$
+u' = -\frac{G}{\rho^2}\rho' = -\frac{u}{\rho}\left(\rho_p p' + \rho_T T'\right) \quad\Longrightarrow\quad G u' = -u^2\rho_p\,p' - u^2\rho_T\,T', \qquad u u' = -\frac{u^2\rho_p}{\rho}p' - \frac{u^2\rho_T}{\rho}T'.
+$$
+
+  <p>Substituting $G u'$ into $G u' + p' = -\tau_x/H$ and $h_{\text{enth}}' + u u'$ into the energy balance directly produces the $2\times 2$ linear system for $(p', T')$ in <code>base_rhs()</code>.</p>
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">3</span>Why the $2\times 2$ determinant vanishes at sonic speed ($u = a$)</div>
+  <p>Using the general thermodynamic identity $h_p = \frac{1}{\rho}\left(1 + \frac{T\rho_T}{\rho}\right)$, the $2\times 2$ matrix determinant <code>det = a11 * a22 - a12 * a21</code> simplifies to:</p>
+
+$$
+\det = (1 - u^2\rho_p)\left(c_p - \frac{u^2\rho_T}{\rho}\right) + u^2\rho_T\left(h_p - \frac{u^2\rho_p}{\rho}\right) = c_p\left[1 - u^2\left(\rho_p - \frac{T\rho_T^2}{\rho^2 c_p}\right)\right] = c_p\left(1 - \frac{u^2}{a^2}\right).
+$$
+
+  <p>As axial Mach number $M_z = u/a \to 1$, $\det \to 0$ and $(p', T')$ become singular—the exact Fanno-flow sonic choking limit guarded by <code>CHOKED_MZ2_LIMIT = 0.98</code>.</p>
+</div>
+
+</div>
+</details>
+
+### 3.2 Entrance, Exit & Outlet-Pressure Search (`holepattern_seal.py:889–1350`)
+
+```{raw} html
+<div class="station-strip" aria-label="Axial pressure station sequence from inlet reservoir to outlet plenum">
+  <div class="station-node" data-sym-tip="sym-pin"><strong>p_in, T_in</strong> · Upstream reservoir</div>
+  <span class="station-arrow">→ isentropic accel. →</span>
+  <div class="station-node" data-sym-tip="sym-p2"><strong>p₂, u₂</strong> · Trial throat (G = ρ₂u₂)</div>
+  <span class="station-arrow">→ loss ξᵢ →</span>
+  <div class="station-node" data-sym-tip="sym-p3"><strong>p₃ = p[0]</strong> · Land start</div>
+  <span class="station-arrow">→ RK4 (nz steps) →</span>
+  <div class="station-node" data-sym-tip="sym-p4"><strong>p₄ = p[nz]</strong> · Land end</div>
+  <span class="station-arrow">→ loss ξₑ →</span>
+  <div class="station-node" data-sym-tip="sym-p5"><strong>p₅ vs. p_out</strong> · Exit plane</div>
+</div>
+```
+
+- **Entrance (`entrance`, lines 1011–1045):** Gas accelerates isentropically from $(\class{sym-pin}{p_{\text{in}}}, T_{\text{in}})$ to trial entrance pressure $\class{sym-p2}{p_2}$, fixing mass flux $\class{sym-g}{G} = \rho_2 u_2$, then loses $\class{sym-xii}{\xi_i} \rho_2 u_2^2 / 2$ of total pressure. `_isentropic_flux_pressure()` (lines 889–1009) solves $\rho\sqrt{2(h_0 - h)} = G$ on the reduced-total-pressure isentrope for station 0 $(\class{sym-p3}{p_3}, T_3, u_3)$, keeping flow angle via $w_3 = \text{preswirl}\cdot R\omega\,u_3/u_2$.
+- **Exit (`exit_pressure`, lines 1047–1097):** Station `nz` $(\class{sym-p4}{p_4}, T_4, u_4)$ stagnates isentropically using axial kinetic energy only ($h_{40} = h_4 + u_4^2/2$), loses $\class{sym-xie}{\xi_e} \rho_4 u_4^2 / 2$ of total pressure, and yields the exit static pressure $\class{sym-p5}{p_5}$ that carries $\rho_4 u_4$ at that total pressure.
+- **Search & choking (`base_state`, lines 1199–1350):** Starting from $p_2 = (1 - \Delta_0)\,p_{\text{in}}$ (where $\Delta_0$ is `first_step_size`), the search brackets $p_5 = \class{sym-pout}{p_{\text{out}}}$ and converges with `brentq`. A trial is flagged choked if $u^2/\class{sym-a}{a}^2 > 0.98$ (`CHOKED_MZ2_LIMIT`) at any RK4 stage (`"land"`) or if no subsonic entrance/exit state exists (`"entrance"`, `"exit"`). When trials choke before $p_5$ reaches $p_{\text{out}}$, bisection locates the smallest unchoked $p_2$ to $4\times 10^{-16} p_{\text{in}}$—making the choked solution independent of iteration history. With $\xi_e > 0$, choking occurs in the exit relation while $u_4 / a_4 < 1$.
+
+```{raw} html
+<figure class="figure-card">
+  <div class="figure-header">
+    <h3 class="figure-title">Figure 5 · Interactive Base-Flow RK4 March &amp; Choking Explorer</h3>
     <div class="seg-group" role="tablist" aria-label="Select friction model for base flow">
       <button class="seg-btn active" data-bf-fric="blasius" type="button">friction_model="blasius"</button>
       <button class="seg-btn" data-bf-fric="moody" type="button">friction_model="moody"</button>
@@ -229,24 +365,68 @@ The walls are adiabatic; the rotor does windage work $-R\omega\tau_{r\theta}/(HG
 
 ## 4. First Order: Linearized Perturbation, Two-Point Superposition & Dynamic Coefficients
 
-For a small rotor whirl displacement $(e_x, e_y)$ at whirl frequency $\Omega$, the clearance perturbs as $h_1 = -e_x\cos\theta - e_y\sin\theta$. Expanding into four real harmonic components ($\cos/\sin$ in $\theta$ and $t$, indexed by `i_t`, `i_th`, `sgn_t`, `sgn_th`, lines 554–558) yields four coupled first-order PDEs for $X = (\rho_1, T_1, u_1, w_1)$ with $p_1 = p_\rho \rho_1 + p_T T_1$, $E_1 = h_\rho \rho_1 + h_T T_1 + u_0 u_1 + w_0 w_1$, $\mu_1 = \mu_\rho \rho_1 + \mu_T T_1$, and $D_t = \partial_t + (w_0/R)\partial_\theta$:
+Now let the rotor center whirl off-axis by a small orbit $(\class{sym-ex}{e_x}, \class{sym-ey}{e_y})$ at whirl frequency $\class{sym-bigomega}{\Omega}$, perturbing the clearance around $H$ as $\class{sym-h1}{h_1}(\theta, t) = -e_x\cos\theta - e_y\sin\theta$ and every flow variable around its Section 3 base profile as $f(z, \theta, t) = f_0(z) + f_1(z, \theta, t)$.
+
+**Why the thermodynamic subscripts switch from $(p, T)$ to $(\rho, T)$:** Section 4 chooses the perturbation state vector $\class{sym-xvec}{X} = (\class{sym-rho1}{\rho_1}, \class{sym-t1}{T_1}, \class{sym-u1}{u_1}, \class{sym-w1}{w_1})$ (density rather than pressure, matching Kleynhans & Childs {cite}`kleynhans1996`). Therefore $p_1$, $E_1$, and $\mu_1$ are expanded using `GasPoint`'s **$(\rho, T)$ slopes** ($\class{sym-prho}{p_\rho}, \class{sym-pt}{p_T}, \class{sym-hrho}{h_\rho}, \class{sym-ht}{h_T}, \class{sym-murho}{\mu_\rho}, \class{sym-mut}{\mu_T}$):
+
+$$
+\class{sym-p1}{p_1} = \class{sym-prho}{p_\rho}\class{sym-rho1}{\rho_1} + \class{sym-pt}{p_T}\class{sym-t1}{T_1}, \qquad
+\class{sym-e1}{E_1} = \class{sym-hrho}{h_\rho}\class{sym-rho1}{\rho_1} + \class{sym-ht}{h_T}\class{sym-t1}{T_1} + u_0\class{sym-u1}{u_1} + w_0\class{sym-w1}{w_1}, \qquad
+\class{sym-mu1}{\mu_1} = \class{sym-murho}{\mu_\rho}\class{sym-rho1}{\rho_1} + \class{sym-mut}{\mu_T}\class{sym-t1}{T_1}.
+$$
+
+Linearizing the four control-volume equations of Figure 4 to first order in $(\cdot)_1$—with swirl-advection operator $\class{sym-dt}{D_t} \equiv \partial_t + (w_0/R)\partial_\theta$—yields four coupled linear PDEs (`_march`, lines 1516–1589):
 
 $$
 \begin{aligned}
-&\partial_t\left[\rho_0\left(h_1 + H_d \kappa_s p_1\right) + H\rho_1\right]
- + \frac{1}{R}\partial_\theta\left(w_0 H\rho_1 + \rho_0 H w_1 + \rho_0 w_0 h_1\right) \\
-&\qquad + \partial_z\left(H u_0 \rho_1 + H\rho_0 u_1 + G h_1\right) = 0, \\
-&\rho_0 H D_t E_1 + \rho_0 u_0 H\,\partial_z E_1
- + E_0'\left(H u_0 \rho_1 + \rho_0 H u_1 + \rho_0 u_0 h_1\right)
- - H\partial_t p_1 + R\omega \tau_{r\theta,1} = 0, \\
-&\rho_0 H\left(D_t u_1 + u_0 u_1'\right) + H u_0 u_0' \rho_1 + H\rho_0 u_0' u_1
- + \rho_0 u_0 u_0' h_1 + H p_1' + p_0' h_1 + \tau_{x,1} = 0, \\
-&\rho_0 H\left(D_t w_1 + u_0 w_1'\right) + H u_0 w_0' \rho_1 + H\rho_0 w_0' u_1
- + \rho_0 u_0 w_0' h_1 + \frac{H}{R}\partial_\theta p_1 + \tau_{\theta,1} = 0.
+&\class{term-s4-mass-stor}{\partial_t\left[\rho_0\left(\class{sym-h1}{h_1} + \class{sym-hd}{H_d} \class{sym-kappas}{\kappa_s} \class{sym-p1}{p_1}\right) + H\class{sym-rho1}{\rho_1}\right]}
+ + \class{term-s4-mass-circ}{\frac{1}{R}\partial_\theta\left(w_0 H\class{sym-rho1}{\rho_1} + \rho_0 H \class{sym-w1}{w_1} + \rho_0 w_0 \class{sym-h1}{h_1}\right)} \\
+&\qquad + \class{term-s4-mass-ax}{\partial_z\left(H u_0 \class{sym-rho1}{\rho_1} + H\rho_0 \class{sym-u1}{u_1} + \class{sym-g}{G} \class{sym-h1}{h_1}\right)} = 0, \\[3pt]
+&\class{term-s4-en-conv}{\rho_0 H\,\class{sym-dt}{D_t} \class{sym-e1}{E_1} + \rho_0 u_0 H\,\partial_z \class{sym-e1}{E_1}}
+ + \class{term-s4-en-base}{\class{sym-e0}{E_0}'\left(H u_0 \class{sym-rho1}{\rho_1} + \rho_0 H \class{sym-u1}{u_1} + \rho_0 u_0 \class{sym-h1}{h_1}\right)}
+ - \class{term-s4-en-pwork}{H\,\partial_t \class{sym-p1}{p_1}} + \class{term-s4-en-wind}{R\omega\,\class{sym-taurt1}{\tau_{r\theta,1}}} = 0, \\[3pt]
+&\class{term-s4-ax-conv}{\rho_0 H\left(\class{sym-dt}{D_t} \class{sym-u1}{u_1} + u_0 \class{sym-u1}{u_1}'\right) + u_0'\left(H u_0 \class{sym-rho1}{\rho_1} + H\rho_0 \class{sym-u1}{u_1} + \rho_0 u_0 \class{sym-h1}{h_1}\right)}
+ + \class{term-s4-ax-pres}{H \class{sym-p1}{p_1}' + p_0' \class{sym-h1}{h_1}} + \class{term-s4-ax-shear}{\class{sym-taux1}{\tau_{x,1}}} = 0, \\[3pt]
+&\class{term-s4-circ-conv}{\rho_0 H\left(\class{sym-dt}{D_t} \class{sym-w1}{w_1} + u_0 \class{sym-w1}{w_1}'\right) + w_0'\left(H u_0 \class{sym-rho1}{\rho_1} + H\rho_0 \class{sym-u1}{u_1} + \rho_0 u_0 \class{sym-h1}{h_1}\right)}
+ + \class{term-s4-circ-pres}{\frac{H}{R}\partial_\theta \class{sym-p1}{p_1}} + \class{term-s4-circ-shear}{\class{sym-taut1}{\tau_{\theta,1}}} = 0.
 \end{aligned}
 $$
 
-At each station `i`, `_march()` (`holepattern_seal.py:1438–1616`) rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\mathbf{C}_{\text{of}}(i)\,\frac{dX}{dz} = \mathbf{r}(i, \Omega)$ and integrates from $z=0$ to $z=L$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\tau/\partial H, \partial\tau/\partial\rho, \partial\tau/\partial\mu, \partial\tau/\partial u, \partial\tau/\partial w)$ are computed once per station by central differences (`_shear_derivatives`, lines 1413–1436).
+<details class="deriv-drawer">
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: product-rule linearization of the 4 balances &amp; reduction to 4×4 axial ODEs</span><span class="pill-badge">holepattern_seal.py:554–558, 1507–1590</span></summary>
+<div class="deriv-body">
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">1</span>Perturb products $(\rho h)$, $(\rho h u)$, and $(\rho h w)$ to first order</div>
+  <p>Substitute $h = H + h_1$, $\rho = \rho_0 + \rho_1$, $u = u_0 + u_1$, $w = w_0 + w_1$, $p = p_0 + p_1$ into Figure 4's four parent PDEs, subtract the zeroth-order Section 3 base balance, and discard quadratic products like $\rho_1 u_1$:</p>
+
+$$
+(\rho h)_1 = H\rho_1 + \rho_0 h_1, \qquad
+(\rho h u)_1 = H u_0 \rho_1 + H\rho_0 u_1 + \underbrace{\rho_0 u_0}_{G} h_1, \qquad
+(\rho h w)_1 = w_0 H\rho_1 + \rho_0 H w_1 + \rho_0 w_0 h_1.
+$$
+
+  <p>Notice how $(\rho h u)_1$ reappears identically inside all three convective equations—multiplying the base axial gradients $E_0'$, $u_0'$, and $w_0'$—because perturbing $\rho h u\,\partial_z f$ gives $(\rho h u)_0 \partial_z f_1 + (\rho h u)_1 f_0'$.</p>
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">2</span>Perturb pressure gradients and wall shear stresses</div>
+  <p>In axial momentum, $(h\,\partial_z p)_1 = H p_1' + p_0' h_1$. In circumferential momentum, $\partial_\theta p_0 = 0$ (axisymmetric base flow), so $(\frac{h}{R}\partial_\theta p)_1 = \frac{H}{R}\partial_\theta p_1$. Each shear perturbation $\tau_1$ expands around the base state via station-local central differences (<code>_shear_derivatives</code>, lines 1413–1436):</p>
+
+$$
+\tau_1 = \frac{\partial\tau}{\partial H}h_1 + \frac{\partial\tau}{\partial\rho}\rho_1 + \frac{\partial\tau}{\partial\mu}\mu_1 + \frac{\partial\tau}{\partial u}u_1 + \frac{\partial\tau}{\partial w}w_1.
+$$
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">3</span>Separate $(\theta, t)$ into 4 real harmonics so $\partial_t$ and $\partial_\theta$ become algebraic swaps</div>
+  <p>For circular or planar rotor motion at frequency $\Omega$, the first circumferential harmonic spans four real basis functions: $\cos\theta\sin\Omega t$, $\cos\theta\cos\Omega t$, $\sin\theta\sin\Omega t$, and $\sin\theta\cos\Omega t$. Differentiating in $t$ simply multiplies by $\pm\Omega$ and swaps $\sin\Omega t \leftrightarrow \cos\Omega t$ (<code>i_t</code>, <code>sgn_t</code>), while differentiating in $\theta$ swaps $\cos\theta \leftrightarrow \sin\theta$ (<code>i_th</code>, <code>sgn_th</code>). Only $\partial_z$ remains as a derivative, turning the 4 PDEs into $\mathbf{C}_{\text{of}}(z)\,\frac{dX}{dz} = \mathbf{r}(z, \Omega)$.</p>
+</div>
+
+</div>
+</details>
+
+At each station `i`, `_march()` (`holepattern_seal.py:1438–1616`) rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{dz} = \mathbf{r}(i, \Omega)$ and integrates from $z=0$ to $z=L$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\tau/\partial H, \partial\tau/\partial\rho, \partial\tau/\partial\mu, \partial\tau/\partial u, \partial\tau/\partial w)$ are computed once per station by central differences (`_shear_derivatives`, lines 1413–1436).
 
 ### Two-Point Boundary Relations (`_boundary_relations` & `forces`, lines 1618–1735)
 
@@ -259,7 +439,7 @@ Because the perturbed entrance state varies along the mass-flux family $X(0) \pr
 ```{raw} html
 <figure class="figure-card">
   <div class="figure-header">
-    <h3 class="figure-title">Figure 5 · Interactive 4×4 Station Matrix <code>cof</code> &amp; Two-Point Superposition</h3>
+    <h3 class="figure-title">Figure 6 · Interactive 4×4 Station Matrix <code>cof</code> &amp; Two-Point Superposition</h3>
     <span class="pill-badge">holepattern_seal.py:1513–1590, 1685–1735</span>
   </div>
   <div class="figure-body">
@@ -307,7 +487,7 @@ and sets all added-mass terms to zero (`mxx = myy = mxy = myx = 0.0`):
 ```{raw} html
 <figure class="figure-card">
   <div class="figure-header">
-    <h3 class="figure-title">Figure 6 · Interactive <code>K(Ω), k(Ω), C(Ω), C_eff(Ω)</code>, Childs &amp; Wade (2004) Validation &amp; Animated Whirl Forces</h3>
+    <h3 class="figure-title">Figure 7 · Interactive <code>K(Ω), k(Ω), C(Ω), C_eff(Ω)</code>, Childs &amp; Wade (2004) Validation &amp; Animated Whirl Forces</h3>
     <button class="copy-btn" id="hp-fq-play" type="button">⏸ Pause Orbit</button>
   </div>
   <div class="figure-body">
