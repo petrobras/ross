@@ -11,3 +11,10 @@
 html[data-theme="dark"] .updatemenu-item-rect[style*="244, 250, 255"] {
   fill: #24405a !important;
 }
+
+/* sphinx-book-theme gives HTML notebook outputs a light background. Remove it
+   only when the output contains a Plotly figure; tables and other HTML outputs
+   still need the theme's contrasting surface. */
+html[data-theme="dark"] div.output.text_html:has(.plotly-graph-div) {
+  background-color: transparent;
+}
