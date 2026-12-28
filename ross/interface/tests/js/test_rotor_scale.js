@@ -7,7 +7,7 @@
 // "does it stretch" -- it is that **stretching and labelling cannot be
 // separated**, and that asking for no stretch changes nothing at all.
 import fs from 'node:fs';
-import { check, shutDown } from './fake_dom.js';
+import { check, shutDown, useFakeTimers } from './fake_dom.js';
 
 const { VERTICAL_SCALES, withVerticalScale } =
     await import('../../frontend/core/rotor_scale.js');
@@ -181,8 +181,10 @@ state.projectData = {
     couplings: [], seals: [], bearings: [], pointmasses: [],
 };
 
+const clock = useFakeTimers();
 buildRotorLive();
-await new Promise(ready => setTimeout(ready, 700));
+await clock.advance(700);
+clock.restore();
 const onScreen = () => drawn[drawn.length - 1];
 
 check('the figure reached the screen', drawn.length === 1);

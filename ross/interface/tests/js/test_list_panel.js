@@ -7,7 +7,7 @@
 // `openTab` would hide the list every other time the modeling screen came back.
 //
 // So what is checked here is mostly what must **not** hide or reset the panel.
-import { check, node, registerSelector, schemaResponse, shutDown } from './fake_dom.js';
+import { check, node, registerSelector, schemaResponse, shutDown, useFakeTimers } from './fake_dom.js';
 
 // The fake DOM's `classList` answers "no" to everything, which would make the
 // panel look open forever. This one keeps what it is told.
@@ -38,7 +38,8 @@ registerSelector('#screen-modeling .tab-btn', [tabButton('shafts', 'catShaft'), 
 // width without a `resize` leaves the figure the width it was.
 let resizes = 0;
 globalThis.dispatchEvent = event => { if (event.type === 'resize') resizes++; };
-const settle = () => new Promise(done => setTimeout(done, 350));
+const clock = useFakeTimers();
+const settle = () => clock.advance(350);
 
 globalThis.fetch = async path => {
     const schema = schemaResponse(path);
@@ -118,7 +119,7 @@ check('every time', hidden());
 // list back: someone who hid the list to give the figure room keeps that room
 // while editing.
 editItem(0);
-await new Promise(done => setTimeout(done, 50));
+await clock.advance(50);
 check('editing an element from elsewhere leaves the list hidden', hidden());
 check('and the form opens all the same', node('insertion-form').style.display === 'block');
 
