@@ -1,0 +1,123 @@
+{
+ "description": "Literature numbers for the thrust-bearing validation tests (ross/tests/test_thrust_validation.py, F15 spec section 6). SI units except where a key ends in _degC, _deg, _rpm, _kN or _L_min. Tolerances live in the tests, not here. The ThrustPad example (case X, V14) reads ross/tests/data/thrust_pad_legacy.json.",
+ "case_G": {
+  "source": "Glavatskikh 2001 (J. Tribol. 123(3), 608-615, doi:10.1115/1.1308041) six-pad bearing as modelled by Heinrichson 2007 (PhD thesis, DTU), Table 3.1 (p. 24, data), Table 3.2 (p. 25, results), Fig. 3.1 (sensor positions, PDF p. 39)",
+  "geometry": {
+   "n_pads": 6,
+   "pad_inner_radius": 0.05715,
+   "pad_outer_radius": 0.1143,
+   "pivot_radius": 0.085725,
+   "pad_arc_deg": 50.0,
+   "pivot_angle_deg": 30.0,
+   "pad_thickness": 0.02858
+  },
+  "oil": {
+   "grade": "ISO VG46",
+   "liquid_viscosity1": 0.039,
+   "temperature1": 313.15,
+   "liquid_viscosity2": 0.0054,
+   "temperature2": 373.15,
+   "liquid_density": 855.0,
+   "liquid_specific_heat": 2090.0,
+   "liquid_thermal_conductivity": 0.13
+  },
+  "operating": {
+   "axial_load": 52265.0,
+   "speed_rpm": 1500.0,
+   "supply_temperature_degC": 40.0,
+   "oil_flow_L_min": 15.0,
+   "collar_temperature_degC": 61.0,
+   "leading_edge_temperature_degC": 50.5,
+   "leading_edge_temperature_note": "T_le = (T_c + T_in) / 2 in the columns marked 1 (HD-ISO, 2D-THD adiab., 3D-THD adiab.)"
+  },
+  "sensors": {
+   "film_radius_from_inner": 0.0286,
+   "film_h1_deg_from_leading_edge": 6.0,
+   "film_h2_deg_from_leading_edge": 45.0,
+   "film_note": "h1 6 deg inside the leading edge, h2 5 deg inside the trailing edge, both at the pivot radius (Fig. 3.1(a); WORKLOG M5 deviation 1)",
+   "temperature_radii_from_inner": [0.0091, 0.0286, 0.0481],
+   "temperature_deg_from_edge": 5.0,
+   "temperature_depth": 0.003,
+   "temperature_note": "T1-T3 5 deg from the leading edge, T4-T6 5 deg from the trailing edge, 3 mm below the babbitt (Fig. 3.1(b))"
+  },
+  "table_3_2": {
+   "measured": {"T_sensors_degC": [52.0, 53.0, 51.0, 62.0, 68.0, 67.0], "h1": 58e-6, "h2": 20e-6, "power": 3200.0, "power_note": "includes churning"},
+   "HD_ISO_1": {"h1": 43.6e-6, "h2": 27.2e-6, "h_max": 53.0e-6, "h_min": 23.8e-6},
+   "2D_THD_1_adiabatic": {"T_max_degC": 76.5, "h1": 48.8e-6, "h2": 25.0e-6, "h_max": 60.2e-6, "h_min": 19.6e-6},
+   "2D_THD": {"T_max_degC": 70.9, "T_max_babbitt_degC": 69.9, "T_sensors_degC": [50.8, 49.5, 49.7, 62.2, 62.9, 64.9], "h1": 47.2e-6, "h2": 24.7e-6, "h_max": 58.4e-6, "h_min": 19.9e-6, "power": 2710.0},
+   "2D_TEHD": {"T_max_degC": 69.6, "T_max_babbitt_degC": 68.5, "T_sensors_degC": [49.3, 48.1, 48.3, 61.0, 61.7, 63.6], "h1": 55.6e-6, "h2": 25.5e-6, "h_max": 71.8e-6, "h_min": 21.4e-6, "power": 2660.0},
+   "3D_THD_1_adiabatic": {"T_max_degC": 78.9, "h1": 47.2e-6, "h2": 24.5e-6, "h_max": 58.3e-6, "h_min": 19.5e-6},
+   "3D_THD": {"T_max_degC": 70.0, "T_max_babbitt_degC": 69.1, "T_sensors_degC": [55.8, 56.9, 55.6, 62.1, 65.0, 66.5], "h1": 30.2e-6, "h2": 19.8e-6, "h_max": 36.0e-6, "h_min": 17.9e-6, "power": 3190.0},
+   "3D_TEHD": {"T_max_degC": 68.9, "T_max_babbitt_degC": 67.8, "T_sensors_degC": [52.4, 52.4, 50.5, 61.0, 63.9, 65.1], "h1": 45.5e-6, "h2": 22.1e-6, "h_max": 58.9e-6, "h_min": 19.7e-6, "power": 2730.0}
+  }
+ },
+ "case_W": {
+  "source": "Barbosa 2023 (PhD thesis, UFU): Table 3.1 (p. 47, bearing of Wang et al. 2018, Tribol. Int. 123, 26-36, doi:10.1016/j.triboint.2018.02.019), text p. 53 (THD equilibrium at 20 kN, 3000 rpm), Tables A.1 (10 kN) and A.5 (20 kN), hydrodynamic regime, pp. 66-68",
+  "geometry": {
+   "n_pads": 6,
+   "pad_inner_radius": 0.0385,
+   "pad_outer_radius": 0.075,
+   "pad_arc_deg": 55.6,
+   "pad_thickness": 0.017,
+   "pivot_radius": 0.05821,
+   "pivot_angle_deg": 27.8,
+   "pivot_stiffness": 1.4e9,
+   "pad_mass": 0.268,
+   "pad_J_r": 9.804e-5,
+   "pad_J_s": 5.354e-5
+  },
+  "oil": {
+   "grade": "ISO VG32",
+   "liquid_density": 850.0,
+   "liquid_specific_heat": 1850.0,
+   "liquid_thermal_conductivity": 0.15,
+   "bath_temperature_degC": 30.0,
+   "viscosity_note": "Barbosa uses a Vogel law fitted to the oil datasheet (eq. 2.36) without printing its coefficients; the test uses the ROSS ISOVG32 table points (40 and 100 degC) with the Walther law"
+  },
+  "load_convention": "F_z is the whole-bearing load, F_z / N_pad per pad (Barbosa eq. 2.37a)",
+  "basis_map": "h = h_pivot + alpha_s (r_p - r cos(theta - theta_p)) + alpha_r r sin(theta - theta_p) (Barbosa eq. 2.38): c_0 = h_pivot, c_x = alpha_r, c_y = -alpha_s, generalised forces (F, M_r, M_s) = T (Q_0, Q_x, Q_y), so K_Barbosa = T K3 T with T = diag(1, 1, -1)",
+  "equilibrium_20kN_3000rpm": {"h_pivot": 35.28e-6, "alpha_r": -4.36e-4, "alpha_s": 5.55e-4, "p_max": 3.35e6, "T_max_degC": 79.57, "h_min": 15.80e-6},
+  "order": ["h_pivot", "alpha_r", "alpha_s", "kzz", "kzar", "kzas", "karz", "karar", "karas", "kasz", "kasar", "kasas", "dzz", "dzar", "dzas", "darz", "darar", "daras", "dasz", "dasar", "dasas"],
+  "tables": {
+   "10kN_1000rpm": [2.94e-5, -3.09e-4, 4.05e-4, 1.75e8, 6.00e6, 6.25e4, 2.88e5, 4.20e4, 1.11e4, -1.14e5, -1.12e3, 7.45e3, 1.90e6, 5.22e3, 8.11e2, 5.21e3, 2.34e2, -3.16, 8.21e2, -3.12, 5.19e1],
+   "10kN_3000rpm": [5.10e-5, -5.35e-4, 7.01e-4, 1.01e8, 3.46e6, 3.61e4, 1.66e5, 2.42e4, 6.41e3, -6.59e4, -6.46e2, 4.30e3, 3.66e5, 1.00e3, 1.56e2, 1.00e3, 4.50e1, -6.07e-1, 1.58e2, -6.01e-1, 9.99],
+   "20kN_1000rpm": [2.04e-5, -2.52e-4, 3.21e-4, 5.17e8, 1.51e7, -1.44e5, 1.04e6, 1.17e5, 2.57e4, -3.96e5, -4.40e3, 2.17e4, 4.65e6, 1.24e4, 1.88e3, 1.24e4, 5.78e2, -1.21e1, 1.91e3, -1.20e1, 1.26e2],
+   "20kN_3000rpm": [3.53e-5, -4.36e-4, 5.55e-4, 2.98e8, 8.74e6, -8.31e4, 6.02e5, 6.76e4, 1.48e4, -2.29e5, -2.54e3, 1.25e4, 8.95e5, 2.40e3, 3.62e2, 2.39e3, 1.11e2, -2.32, 3.67e2, -2.31, 2.43e1]
+  }
+ },
+ "case_Z": {
+  "source": "Zhang, Q. L. et al. 2014, J. Mech. Eng. 50(23), 50, doi:10.3901/JME.2014.23.050: Table 1 (p. 54), model (adiabatic 2-D energy, Walther law, inlet at T0, laminar, rigid, no pad mass), computed dimensional results p. 54, dimensionless measured/computed p. 56",
+  "geometry": {
+   "n_pads": 8,
+   "pad_outer_radius": 0.14625,
+   "pad_inner_radius": 0.065,
+   "pad_arc_deg": 36.0,
+   "pivot_angle_deg": 21.42,
+   "pivot_radius": 0.110
+  },
+  "oil": {
+   "kinematic_viscosity_40degC": 46e-6,
+   "liquid_density": 871.0,
+   "supply_temperature_degC": 40.0,
+   "viscosity_note": "only the 40 degC kinematic viscosity is given; the test takes the 100 degC point, c_p and k of the ROSS ISOVG46 entry"
+  },
+  "computed_dimensional": {
+   "note": "Zhang's model, excitation-to-rotation frequency ratio 1 -> 10",
+   "32kN_100rpm": {"kzz": [2.175e9, 2.632e9], "czz": [7.0e7, 6.3e7]},
+   "71kN_200rpm": {"kzz": [5.14e9, 6.19e9], "czz": [7.66e7, 6.92e7]}
+  },
+  "dimensionless_ratio_1_to_6": {
+   "note": "dimensionless K and C at frequency ratio 1 and 6 (Fig. 13 text, p. 56); scaling of the paper's eqs. (16)-(17)",
+   "K_measured": [0.510, 0.554],
+   "K_computed": [0.636, 0.725],
+   "C_measured": [0.472, 0.428],
+   "C_computed": [0.676, 0.627]
+  },
+  "trend": "kzz rises and czz falls with the excitation frequency at fixed speed; the relative change hardly depends on speed or load (p. 54)"
+ },
+ "V15": {
+  "source": "San Andres 2018 (TRC proposal, p. 1) quoting Mikula 1986: laminar Re = 199-424 below 9 krpm, turbulent Re = 908-1166 above 11 krpm (267 mm bearing); no geometry, so the trend is checked on case G",
+  "Re_laminar_range": [199.0, 424.0],
+  "Re_turbulent_range": [908.0, 1166.0]
+ }
+}

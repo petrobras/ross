@@ -407,7 +407,7 @@ def test_thrust_surrogate_returns_axial_coefficients(tmp_path):
     [
         (sg.PlainJournalSurrogate, "ross.bearings.plain_journal.PlainJournal"),
         (sg.TiltingPadSurrogate, "ross.bearings.tilting_pad.TiltingPad"),
-        (sg.ThrustPadSurrogate, "ross.bearings.thrust_pad.ThrustPad"),
+        (sg.ThrustPadSurrogate, "ross.bearings.thrust.bearing.ThrustPad"),
     ],
 )
 def test_forwarded_arguments_are_accepted_by_the_solver(surrogate_class, solver):
@@ -439,3 +439,16 @@ def test_classes_are_lazily_exported():
         assert getattr(sg, name).__name__ == name
     with pytest.raises(AttributeError):
         sg.__getattr__("DoesNotExist")
+
+
+def test_thrust_surrogate_forwards_fluid_film_thrust_options():
+    surrogate = sg.ThrustPadSurrogate(
+        thermal_type="full",
+        pad_thickness=Q_(25, "mm"),
+        turbulence=False,
+    )
+    assert surrogate.input_parameters["thermal_type"] == "full"
+    assert surrogate.input_parameters["pad_thickness"] == pytest.approx(0.025)
+    assert surrogate.input_parameters["turbulence"] is False
+    assert "n_jobs" not in sg.ThrustPadSurrogate._bearing_arguments
+    assert "pivot_radius" not in sg.ThrustPadSurrogate._bearing_arguments

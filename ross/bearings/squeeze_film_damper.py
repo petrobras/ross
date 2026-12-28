@@ -6,6 +6,8 @@ from ross.units import Q_, check_units
 from ross.bearings.lubricants import lubricants_dict
 from ross.bearings.bearing_results import SqueezeFilmDamperResults
 
+__all__ = ["SqueezeFilmDamper"]
+
 
 class SqueezeFilmDamper(BearingElement):
     """

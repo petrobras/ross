@@ -34,7 +34,9 @@ Elements
     MultiLobeBearing
     PressureDamBearing
     TiltingPad
+    FluidFilmThrustBearing
     ThrustPad
+    FixedPadThrust
     SqueezeFilmDamper
     LabyrinthSeal
     HolePatternSeal
@@ -141,13 +143,13 @@ Post-processing classes for thermo-hydro-dynamic bearing models.
 
     BearingResults
     FluidFilmBearingResults
-    ThrustPadResults
+    bearings.thrust.results.ThrustBearingResults
     SqueezeFilmDamperResults
 
 Fluid-Film Bearing Solver
 -------------------------
-Lubricants, convergence reports, pad matrices and film solvers used by ``FluidFilmBearing``
-and the journal bearings built on it.
+Lubricants, convergence reports, pad matrices and film solvers used by ``FluidFilmBearing``,
+``FluidFilmThrustBearing`` and the bearing classes built on them.
 
 .. currentmodule:: ross.bearings.film.lubricant
 
@@ -163,6 +165,15 @@ and the journal bearings built on it.
 
     ConvergenceRecord
     ConvergenceWarning
+    Tolerances
+
+.. currentmodule:: ross.bearings.thrust
+
+.. autosummary::
+    :toctree: generated/fluid_film
+
+    FilmProfile
+    ThrustSolver
 
 .. currentmodule:: ross.bearings.fluid_film.diagnostics
 

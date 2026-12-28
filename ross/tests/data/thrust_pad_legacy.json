@@ -1,0 +1,57 @@
+{
+ "description": "Legacy ross.ThrustPad results for thrust_pad_example() (12 pads, 1150/1725 mm, 26 deg arc, pivot 1442.5 mm / 15 deg, ISOVG68 at 40 degC, 90 rpm, 13.32 MN, adiabatic THD with inlet = supply, frozen pad tilt, exponential viscosity law), recorded with the solver at upstream main 3a258dc8 before its replacement (F15). Values in SI except temperatures in degC as the legacy solver reported them.",
+ "provenance": {
+  "n10": "F15 notes results/tp_probe_example.json (bench/tp_probe_example.py), default mesh n_theta = n_radial = 10, single thread",
+  "n20_n30_n40": "F15 notes results/tp_probe_numerics_mesh{20,30,40}.json (bench/tp_probe_numerics.py meshN), n_theta = n_radial = N"
+ },
+ "inputs": {
+  "n_pads": 12,
+  "pad_inner_radius": 1.15,
+  "pad_outer_radius": 1.725,
+  "pad_arc_deg": 26.0,
+  "pivot_radius": 1.4425,
+  "pivot_angle_deg": 15.0,
+  "lubricant": "ISOVG68",
+  "oil_supply_temperature_degC": 40.0,
+  "speed_rpm": 90.0,
+  "axial_load": 13320000.0
+ },
+ "n10": {
+  "kzz": 317634346752.7728,
+  "czz": 10805979814.239796,
+  "h_pivot": 0.00013149741070712213,
+  "h_max": 0.0002065156105209813,
+  "h_min": 8.15976767324963e-05,
+  "p_max": 6957040.21743662,
+  "T_max_degC": 70.36736178972637,
+  "wall_time_s": 1.2709968129638582,
+  "dense_solves": 1652
+ },
+ "n20": {
+  "kzz": 311825691135.0234,
+  "czz": 10786351170.180662,
+  "wall_time_s": 5.112894760910422,
+  "h_pivot": 0.0001335478699983225,
+  "h_min": 8.044891994605525e-05,
+  "p_max": 6722459.342032656,
+  "T_max_degC": 70.27295399655925
+ },
+ "n30": {
+  "kzz": 310511827049.0857,
+  "czz": 10786579376.846664,
+  "wall_time_s": 17.283440805971622,
+  "h_pivot": 0.00013400747241531916,
+  "h_min": 7.982361830610042e-05,
+  "p_max": 6678910.378150556,
+  "T_max_degC": 70.31940065548076
+ },
+ "n40": {
+  "kzz": 309949707830.6343,
+  "czz": 10785715888.211624,
+  "wall_time_s": 88.73371898406185,
+  "h_pivot": 0.00013420895425210138,
+  "h_min": 7.946489092240193e-05,
+  "p_max": 6662985.381097724,
+  "T_max_degC": 70.35346944226399
+ }
+}

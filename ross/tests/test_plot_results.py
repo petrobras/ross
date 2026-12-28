@@ -198,7 +198,7 @@ def thrust_pad_results():
     )
     temperature = pressure / 100
 
-    return ThrustPadResults(
+    return ThrustPadResults.from_legacy_fields(
         frequency=[10.0],
         pressure_fields=[pressure],
         temperature_fields=[temperature],
@@ -782,7 +782,8 @@ def test_bearing_element_plot_damping(bearing_element):
 def test_thrust_pad_plot_pressure_3d(thrust_pad_results):
     fig = thrust_pad_results.plot_pressure_3d()
     assert_plotly_figure(fig)
-    assert_surface_z_matches(fig.data[0], thrust_pad_results.pressure_fields[0])
+    # fields are (n_pads, n_radial, n_theta) per speed; trace 0 is pad 0
+    assert_surface_z_matches(fig.data[0], thrust_pad_results.pressure_fields[0][0])
 
 
 def test_thrust_pad_plot_pressure_2d(thrust_pad_results):
@@ -796,7 +797,8 @@ def test_thrust_pad_plot_pressure_2d(thrust_pad_results):
 def test_thrust_pad_plot_film_temperature_3d(thrust_pad_results):
     fig = thrust_pad_results.plot_film_temperature_3d()
     assert_plotly_figure(fig)
-    assert_surface_z_matches(fig.data[0], thrust_pad_results.temperature_fields[0])
+    # fields are (n_pads, n_radial, n_theta) per speed; trace 0 is pad 0
+    assert_surface_z_matches(fig.data[0], thrust_pad_results.temperature_fields[0][0])
 
 
 def test_plot_pad_temperature_3d_not_available(thrust_pad_results):
