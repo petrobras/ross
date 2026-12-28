@@ -59,10 +59,29 @@ def _numbers(text):
         return None
 
 
+def default_units(element_type):
+    """Default units of a ROSS class or constructor, inherited along its MRO.
+
+    The schema shows a field's unit from the first class of the MRO that maps
+    it (``schema._unit_for``); a value without a ``<name>_unit`` key must be
+    read in that same unit (``ThrustPad`` takes ``pad_thickness`` and
+    ``oil_flow_v`` from ``FluidFilmThrustBearing``).
+    """
+    class_name = element_type.split(".", 1)[0]
+    cls = getattr(rs, class_name, None)
+    names = [k.__name__ for k in cls.__mro__] if isinstance(cls, type) else []
+    if element_type not in names:
+        names.insert(0, element_type)
+    merged = {}
+    for name in reversed(names):
+        merged.update(UNITS_MAPPING.get(name, {}))
+    return merged
+
+
 def extract_kwargs(d, mat_dict, element_type, ignore_keys=["element_type", "n"]):
     kwargs = {}
 
-    unit_map = UNITS_MAPPING.get(element_type, {})
+    unit_map = default_units(element_type)
 
     for k, v in d.items():
         if k in ignore_keys or k in VIEW_FIELDS or k.endswith("_unit"):
