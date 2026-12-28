@@ -29,6 +29,8 @@ __all__ = [
     "condense",
     "condense_static",
     "condense_limit",
+    "frozen",
+    "frozen_partial",
 ]
 
 
@@ -242,3 +244,76 @@ def condense(K, C, M, n_u, frequency):
     if np.ndim(frequency) == 0:
         return Kw[0], Cw[0]
     return Kw, Cw
+
+
+def frozen(K, C, n_u):
+    """Frozen-coordinate stiffness and damping ``sum_k K_uu``, ``sum_k C_uu``.
+
+    Parameters
+    ----------
+    K, C : array_like or sequence of array_like
+        Per-pad matrices on ``[u; eta_k]``.
+    n_u : int
+        Number of shared coordinates.
+
+    Returns
+    -------
+    K_frozen, C_frozen : numpy.ndarray
+        ``(n_u, n_u)`` sums of the shared blocks.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> Kf, Cf = frozen([np.eye(2), 2 * np.eye(2)], [np.eye(2), np.eye(2)], 1)
+    >>> float(Kf[0, 0]), float(Cf[0, 0])
+    (3.0, 2.0)
+    """
+    Ks, Cs, _ = _pads(K, C, None)
+    return (
+        sum(k[:n_u, :n_u] for k in Ks),
+        sum(c[:n_u, :n_u] for c in Cs),
+    )
+
+
+def frozen_partial(K, C, M, n_u, n_keep, frequency):
+    """Condensed coefficients with some pad coordinates frozen.
+
+    Pad ``k`` keeps its first ``n_keep[k]`` coordinates (the ``n_u`` shared
+    ones and, after them, the pad coordinates that stay free, e.g. the
+    compression of a flexible pivot); its other coordinates are frozen
+    (removed). The free pad coordinates are then condensed as in
+    :func:`condense`. With ``n_keep[k] = n_u`` for every pad this is
+    :func:`frozen`, repeated over the frequencies.
+
+    Parameters
+    ----------
+    K, C, M : sequence of array_like
+        Per-pad matrices on ``[u; eta_k]``; ``M`` may be None.
+    n_u : int
+        Number of shared coordinates.
+    n_keep : sequence of int
+        Coordinates kept per pad (``>= n_u``).
+    frequency : float or array_like
+        Whirl frequencies ``w >= 0``, rad/s.
+
+    Returns
+    -------
+    Kw, Cw : numpy.ndarray
+        As :func:`condense`.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> K = np.array([[2.0, -2.0, 0.0], [-2.0, 3.0, 0.5], [0.0, 0.5, 1.0]])
+    >>> Kw, _ = frozen_partial([K], [np.zeros((3, 3))], None, 1, [2], 0.0)
+    >>> round(float(Kw[0, 0]), 12)  # 2 in series with 1: 2 * 1 / (2 + 1)
+    0.666666666667
+    """
+    Ks, Cs, Ms = _pads(K, C, M)
+    n_keep = [int(m) for m in n_keep]
+    if any(m < n_u for m in n_keep):
+        raise ValueError("n_keep must not be smaller than n_u")
+    Ks = [k[:m, :m] for k, m in zip(Ks, n_keep, strict=True)]
+    Cs = [c[:m, :m] for c, m in zip(Cs, n_keep, strict=True)]
+    Ms = [mm[:m, :m] for mm, m in zip(Ms, n_keep, strict=True)]
+    return condense(Ks, Cs, Ms, n_u, frequency)
