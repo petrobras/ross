@@ -5,7 +5,7 @@ This walkthrough pairs the **bulk-flow compressible gas theory** of hole-pattern
 **Notation.** $\class{sym-z}{z}$ axial coordinate, $\class{sym-theta}{\theta}$ circumferential angle, $\class{sym-h}{H}$ radial clearance, $\class{sym-r}{R}$ rotor radius, $\class{sym-omega}{\omega}$ rotor speed, $\class{sym-bigomega}{\Omega}$ whirl frequency, $\class{sym-u}{u}$ and $\class{sym-w}{w}$ axial and circumferential bulk velocities, $\class{sym-g}{G} = \class{sym-rho}{\rho} \class{sym-u}{u}$ mass flux, $\class{sym-d}{d}$ hole diameter, $\class{sym-hdepth}{h_d}$ physical hole depth, $\class{sym-gamma}{\gamma}$ hole area ratio, $\class{sym-hd}{H_d} = \class{sym-gamma}{\gamma} \class{sym-hdepth}{h_d}$ volume-equivalent cell depth, $\class{sym-xii}{\xi_i}$ and $\class{sym-xie}{\xi_e}$ entrance and exit loss coefficients. Subscript $0$ is the base flow, subscript $1$ the first-order perturbation.
 
 ```{raw} html
-<div class="eq-hover-hint">Hover over any underlined symbol or highlighted equation term on this page (or click <strong>? Symbols</strong> in the bottom-right corner) to inspect its meaning, SI unit, ideal-gas limit, and Python variable.</div>
+<div class="eq-hover-hint"><span>Hover any underlined symbol or equation term to inspect its meaning and units; click any <code>&lt;/&gt;</code> code citation to inspect the matching ROSS Python lines side by side (or open <strong>? Symbols &amp; Subscripts</strong> in the bottom-right corner).</span></div>
 ```
 
 ---
@@ -96,7 +96,7 @@ A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor
 </figure>
 ```
 
-### Wall Shear & Friction Models (`HolePatternSolver.shear`, lines 765–845)
+### Wall Shear & Friction Models (`HolePatternSolver.shear`, <button type="button" class="inline-code-ref" data-code-id="wall-shear" data-code-line="796">holepattern_seal.py:765–845</button>)
 
 Both friction models use the **Fanning shear stress** $\class{sym-tau}{\tau} = \frac{1}{2}\class{sym-rho}{\rho} \class{sym-f}{f} \class{sym-ubulk}{U \mathbf{U}}$ with hydraulic diameter $2\class{sym-h}{H}$, wall-relative bulk speeds $\class{sym-us}{U_s} = \sqrt{\class{sym-u}{u}^2 + \class{sym-w}{w}^2}$ and $\class{sym-ur}{U_r} = \sqrt{\class{sym-u}{u}^2 + (\class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega})^2}$, and local Reynolds numbers $\class{sym-res}{\mathrm{Re}_s} = 2\class{sym-rho}{\rho} \class{sym-us}{U_s} \class{sym-h}{H}/\class{sym-mu}{\mu}$ and $\class{sym-rer}{\mathrm{Re}_r} = 2\class{sym-rho}{\rho} \class{sym-ur}{U_r} \class{sym-h}{H}/\class{sym-mu}{\mu}$:
 
@@ -108,14 +108,21 @@ $$
 \end{aligned}
 $$
 
-where $\class{sym-alphas}{\alpha_s}$ is `stator_friction_scale` (default `1.0`). When `friction_model=None` (`holepattern_seal.py:2169–2184`), ROSS selects `"blasius"` automatically if any Blasius pair or hole geometry (`hole_diameter`, `hole_depth`, `hole_area_ratio`) is provided, and `"moody"` otherwise.
+```{raw} html
+<div class="eq-code-bar" id="eq-wall-shear">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="wall-shear" data-code-line="796">holepattern_seal.py:796–845 · shear()</button>
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="blasius-lookup" data-code-line="298">holepattern_seal.py:298–361 · estimate_hole_pattern_blasius</button>
+</div>
+```
 
-- **Blasius (`friction_model="blasius"`, lines 726–739):** Per-surface power laws $\class{sym-fs}{f_s} = \class{sym-ns}{n_s} \class{sym-res}{\mathrm{Re}_s}^{\class{sym-ms}{m_s}}$ and $\class{sym-fr}{f_r} = \class{sym-nr}{n_r} \class{sym-rer}{\mathrm{Re}_r}^{\class{sym-mr}{m_r}}$, matching Hirs / ISOTSEAL {cite}`childs2004rotordynamic`. The smooth rotor defaults to Yamada's correlation $(\class{sym-nr}{n_r}, \class{sym-mr}{m_r}) = (0.0586, -0.217)$ {cite}`yamada1962resistance`. When `stator_blasius` is omitted and hole geometry is given, `estimate_hole_pattern_blasius()` (`holepattern_seal.py:145–320`) estimates $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ from five primary-source ASME textured-stator datasets (`BLASIUS_LITERATURE_DATA`, lines 32–92) {cite}`childs1985analysis,ha1992friction,dsouza2002comparison,childs2004rotordynamic,vannarsdall2014static`:
+where $\class{sym-alphas}{\alpha_s}$ is `stator_friction_scale` (default `1.0`). When `friction_model=None` (<button type="button" class="inline-code-ref" data-code-id="blasius-lookup" data-code-line="2311">holepattern_seal.py:2305–2345</button>), ROSS selects `"blasius"` automatically if any Blasius pair or hole geometry (`hole_diameter`, `hole_depth`, `hole_area_ratio`) is provided, and `"moody"` otherwise.
+
+- **Blasius (`friction_model="blasius"`, <button type="button" class="inline-code-ref" data-code-id="wall-shear" data-code-line="799">lines 799–812</button>):** Per-surface power laws $\class{sym-fs}{f_s} = \class{sym-ns}{n_s} \class{sym-res}{\mathrm{Re}_s}^{\class{sym-ms}{m_s}}$ and $\class{sym-fr}{f_r} = \class{sym-nr}{n_r} \class{sym-rer}{\mathrm{Re}_r}^{\class{sym-mr}{m_r}}$, matching Hirs / ISOTSEAL {cite}`childs2004rotordynamic`. The smooth rotor defaults to Yamada's correlation $(\class{sym-nr}{n_r}, \class{sym-mr}{m_r}) = (0.0586, -0.217)$ {cite}`yamada1962resistance`. When `stator_blasius` is omitted and hole geometry is given, `estimate_hole_pattern_blasius()` (<button type="button" class="inline-code-ref" data-code-id="blasius-lookup" data-code-line="298">holepattern_seal.py:179–361</button>) estimates $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ from five primary-source ASME textured-stator datasets (`BLASIUS_LITERATURE_DATA`, lines 32–92) {cite}`childs1985analysis,ha1992friction,dsouza2002comparison,childs2004rotordynamic,vannarsdall2014static`:
   1. Each dataset is evaluated in $\log \class{sym-fs}{f_s}$ at reference Reynolds numbers $\class{sym-re12}{\mathrm{Re}_1} = 10^4$ and $\class{sym-re12}{\mathrm{Re}_2} = 10^5$.
   2. $\log \class{sym-fs}{f_s}$ is interpolated with inverse-distance-squared weights over normalized dimensionless coordinates $(\class{sym-gamma}{\gamma},\; \log(\class{sym-hdepth}{h_d}/\class{sym-d}{d}),\; \log(\class{sym-h}{H}/\class{sym-d}{d}))$, avoiding the parameter-correlation overshoot of interpolating $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ directly.
   3. Effective $(\class{sym-ns}{n_s}, \class{sym-ms}{m_s})$ are recovered from the two interpolated $\log \class{sym-fs}{f_s}$ values. Out-of-range ratios are clamped to the tabulated bounds with a `UserWarning`.
-  4. When measured or vendor leakage is known, `HolePatternSeal.from_leakage()` (lines 2408–2593) uses Brent's method on steady base-state solves (reusing one gas object) to scale $\class{sym-ns}{n_s}$ at fixed $\class{sym-ms}{m_s}$ until leakage matches.
-- **Moody (`friction_model="moody"`, lines 740–763):** Fanning Moody formula on both walls,
+  4. When measured or vendor leakage is known, `HolePatternSeal.from_leakage()` (<button type="button" class="inline-code-ref" data-code-id="from-leakage" data-code-line="2724">lines 2548–2733</button>) uses Brent's method on steady base-state solves (reusing one gas object) to scale $\class{sym-ns}{n_s}$ at fixed $\class{sym-ms}{m_s}$ until leakage matches.
+- **Moody (`friction_model="moody"`, <button type="button" class="inline-code-ref" data-code-id="wall-shear" data-code-line="814">lines 814–844</button>):** Fanning Moody formula on both walls,
 
 $$
 \begin{aligned}
@@ -130,7 +137,7 @@ with `relative_roughness` $= \class{sym-er}{e_r} / \bar{H}$ on the rotor and `st
 <figure class="figure-card">
   <div class="figure-header">
     <h3 class="figure-title">Figure 2 · Interactive Wall Friction (<code>Blasius</code> vs. <code>Moody</code>) &amp; Literature Lookup Explorer</h3>
-    <span class="pill-badge">holepattern_seal.py:32–320, 694–764</span>
+    <button type="button" class="pill-badge code-ref-btn" data-code-id="blasius-lookup" data-code-line="298">holepattern_seal.py:298–361, 796–845</button>
   </div>
   <div class="figure-body">
     <div class="preset-row" aria-label="Literature geometry presets">
@@ -176,7 +183,7 @@ The solver is written entirely against the `StateGas` interface in `ross/seals/g
 | `temperature_ps(p, s, guess)` | Temperature inversion at constant $(\class{sym-p}{p}, \class{sym-s}{s})$ |
 | `widened(error)` | A gas object covering a wider $(\class{sym-p}{p}, \class{sym-temp}{T})$ domain, or re-raises `GasRangeError` |
 
-`GasPoint` derives all thermodynamic slopes used by the bulk-flow and perturbation equations:
+`GasPoint` (<button type="button" class="inline-code-ref" data-code-id="gas-point" data-code-line="229">gas_model.py:229–280</button>) derives all thermodynamic slopes used by the bulk-flow and perturbation equations:
 
 | Quantity | General Expression | Perfect-Gas Limit |
 |---|---|---|
@@ -189,15 +196,15 @@ The solver is written entirely against the `StateGas` interface in `ross/seals/g
 
 ### 2.1 `gas_model="ideal"`: `SutherlandGas`
 
-Models a perfect gas ($\class{sym-p}{p} = \class{sym-rho}{\rho} \class{sym-rgas}{R} \class{sym-temp}{T}$, $\class{sym-rgas}{R} = 8314 / \class{sym-molarmass}{M}$, constant $\class{sym-gammagas}{\gamma}$) with Sutherland viscosity $\class{sym-mu}{\mu} = \class{sym-suthb}{b} \class{sym-temp}{T}^{3/2} / (\class{sym-suths}{S} + \class{sym-temp}{T})$ in closed form. When `gas_composition` is supplied, $\class{sym-molarmass}{M}$ comes from the mixture, $\class{sym-gammagas}{\gamma = c_p/c_v}$ is evaluated at the real inlet state, and $(\class{sym-suthb}{b}, \class{sym-suths}{S})$ are fitted to the equation-of-state viscosity at inlet pressure over 260–380 K (`holepattern_seal.py:2275–2305`). For dense gases the fit can yield $\class{sym-suths}{S} < 0$, placing a pole at $\class{sym-temp}{T} = -\class{sym-suths}{S}$; states at or below it raise `GasRangeError` and fail that speed with a warning.
+Models a perfect gas ($\class{sym-p}{p} = \class{sym-rho}{\rho} \class{sym-rgas}{R} \class{sym-temp}{T}$, $\class{sym-rgas}{R} = 8314 / \class{sym-molarmass}{M}$, constant $\class{sym-gammagas}{\gamma}$) with Sutherland viscosity $\class{sym-mu}{\mu} = \class{sym-suthb}{b} \class{sym-temp}{T}^{3/2} / (\class{sym-suths}{S} + \class{sym-temp}{T})$ in closed form (<button type="button" class="inline-code-ref" data-code-id="gas-point" data-code-line="451">gas_model.py:451–495</button>). When `gas_composition` is supplied, $\class{sym-molarmass}{M}$ comes from the mixture, $\class{sym-gammagas}{\gamma = c_p/c_v}$ is evaluated at the real inlet state, and $(\class{sym-suthb}{b}, \class{sym-suths}{S})$ are fitted to the equation-of-state viscosity at inlet pressure over 260–380 K (`holepattern_seal.py:2412–2442`). For dense gases the fit can yield $\class{sym-suths}{S} < 0$, placing a pole at $\class{sym-temp}{T} = -\class{sym-suths}{S}$; states at or below it raise `GasRangeError` and fail that speed with a warning.
 
 ### 2.2 `gas_model="real"`: `TabulatedGas`
 
-Queries the `ccp` equation of state (`ccp.config.EOS`: CoolProp HEOS {cite}`bell2014pure` or REFPROP {cite}`lemmon2018refprop`) on a **41 × 41 bicubic spline grid** without extrapolation:
+Queries the `ccp` equation of state (`ccp.config.EOS`: CoolProp HEOS {cite}`bell2014pure` or REFPROP {cite}`lemmon2018refprop`) on a **41 × 41 bicubic spline grid** without extrapolation (<button type="button" class="inline-code-ref" data-code-id="tabulated-gas" data-code-line="1064">gas_model.py:1064–1129</button>):
 
 - **Sheared along the inlet isentrope:** Node $(i, j)$ sits at $(\class{sym-p}{p_i},\; \class{sym-tlo}{T_{\text{lo}}}(\class{sym-p}{p_i}) + \class{sym-dtband}{\Delta T_j})$, where the cold edge $\class{sym-tlo}{T_{\text{lo}}}(\class{sym-p}{p})$ tracks the inlet isentrope **5 K colder** and the uniform band $\class{sym-dtband}{\Delta T}$ clears the warmer of inlet and isenthalpic temperature by 25 K at the lowest pressure. A constant-$\class{sym-temp}{T}$ rectangular grid would drop far below the isentrope at high pressure and clip the saturation dome between nodes.
 - **Imposed phase vs. free flash:** Mixture tables fill via `ccp.State` with imposed `"supercritical_gas"` phase (much faster and free of spurious two-phase splits); pure-fluid tables fill by free flash. All single-phase guards use free flashes.
-- **Floor raising & widening:** An inlet that is not single-phase gas raises `ValueError` immediately. If the cold edge hits two-phase states before $0.9\,\class{sym-pout}{p_{\text{out}}}$, 12 bisections raise the table floor (`floor_raised=True`). During a solve, leaving the table on the hot/high-$\class{sym-p}{p}$ side triggers `widened()` up to 5 times (`_solve_base`, lines 766–776); leaving a raised floor fails that speed with NaN and a warning.
+- **Floor raising & widening:** An inlet that is not single-phase gas raises `ValueError` immediately. If the cold edge hits two-phase states before $0.9\,\class{sym-pout}{p_{\text{out}}}$, 12 bisections raise the table floor (`floor_raised=True`). During a solve, leaving the table on the hot/high-$\class{sym-p}{p}$ side triggers `widened()` up to 5 times (`_solve_base`, <button type="button" class="inline-code-ref" data-code-id="tabulated-gas" data-code-line="847">holepattern_seal.py:847–857</button>); leaving a raised floor fails that speed with NaN and a warning.
 
 ```{raw} html
 <figure class="figure-card">
@@ -262,22 +269,28 @@ $$
 \end{aligned}
 $$
 
-### 3.1 Centered Steady Base Flow (`_HolePatternFlow.base_rhs`, lines 896–923)
+### 3.1 Centered Steady Base Flow (`_HolePatternFlow.base_rhs`, <button type="button" class="inline-code-ref" data-code-id="base-rhs" data-code-line="896">holepattern_seal.py:896–923</button>)
 
-When the rotor is centered and steady ($\partial_t = 0$, $\partial_\theta = 0$, $h = H_0(\class{sym-z}{z}) = H_{\text{in}} + H_0'\class{sym-z}{z}$, prime $(\cdot)' \equiv d/dz$), continuity integrates to constant mass flow per unit circumference $q_m = \class{sym-rho}{\rho}\class{sym-u}{u} H_0(\class{sym-z}{z})$ (local mass flux $\class{sym-g}{G}(\class{sym-z}{z}) = q_m / H_0(\class{sym-z}{z})$). Choosing $(\class{sym-p}{p}, \class{sym-temp}{T}, \class{sym-w}{w})$ as the axial state variables and eliminating $u' = -(u/\rho)(\class{sym-rhop}{\rho_p} p' + \class{sym-rhot}{\rho_T} T') - u H_0' / H_0$ yields the coupled 1-D ODE system integrated over `nz` intervals by classical RK4 (`_integrate`, lines 925–975):
+When the rotor is centered and steady ($\partial_t = 0$, $\partial_\theta = 0$, $h = \class{sym-h}{H_0}(\class{sym-z}{z}) = H_{\text{in}} + \class{sym-hprime}{H_0'}\class{sym-z}{z}$, prime $(\cdot)' \equiv d/dz$), continuity integrates to constant mass flow per unit circumference $\class{sym-qm}{q_m} = \class{sym-rho}{\rho}\class{sym-u}{u}\class{sym-h}{H_0}(\class{sym-z}{z})$ (local mass flux $\class{sym-g}{G}(\class{sym-z}{z}) = \class{sym-qm}{q_m} / \class{sym-h}{H_0}(\class{sym-z}{z})$). Choosing $(\class{sym-p}{p}, \class{sym-temp}{T}, \class{sym-w}{w})$ as the axial state variables and eliminating $u' = -(u/\rho)(\class{sym-rhop}{\rho_p} p' + \class{sym-rhot}{\rho_T} T') - u \class{sym-hprime}{H_0'} / \class{sym-h}{H_0}$ yields the coupled 1-D ODE system integrated over `nz` intervals by classical RK4 (`_integrate`, lines 925–975):
 
 $$
 \begin{aligned}
-\class{term-s3-swirl-lhs}{\class{sym-w}{w}'} &= \class{term-s3-swirl-rhs}{-\frac{\class{sym-taut}{\tau_\theta}}{q_m}}, \\
-\class{term-s3-ax-lhs}{\left(1 - \class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}\right) \class{sym-p}{p}' - \class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}\, \class{sym-temp}{T}'} &= \class{term-s3-ax-rhs}{-\frac{\class{sym-taux}{\tau_x}}{\class{sym-h}{H_0}}} + \class{sym-rho}{\rho}\class{sym-u}{u}^2 \frac{H_0'}{\class{sym-h}{H_0}}, \\
-\class{term-s3-en-lhs}{\left(\class{sym-hp}{h_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\right) \class{sym-p}{p}' + \left(\class{sym-cp}{c_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right) \class{sym-temp}{T}'} &= \class{term-s3-en-rhs}{-\frac{\class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-taurt}{\tau_{r\theta}}}{q_m} - \class{sym-w}{w}\class{sym-w}{w}'} + \class{sym-u}{u}^2 \frac{H_0'}{\class{sym-h}{H_0}}.
+\class{term-s3-swirl-lhs}{\class{sym-w}{w}'} &= \class{term-s3-swirl-rhs}{-\frac{\class{sym-taut}{\tau_\theta}}{\class{sym-qm}{q_m}}}, \\
+\class{term-s3-ax-lhs}{\left(1 - \class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}\right) \class{sym-p}{p}' - \class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}\, \class{sym-temp}{T}'} &= \class{term-s3-ax-rhs}{-\frac{\class{sym-taux}{\tau_x}}{\class{sym-h}{H_0}}} + \class{sym-rho}{\rho}\class{sym-u}{u}^2 \frac{\class{sym-hprime}{H_0'}}{\class{sym-h}{H_0}}, \\
+\class{term-s3-en-lhs}{\left(\class{sym-hp}{h_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\right) \class{sym-p}{p}' + \left(\class{sym-cp}{c_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right) \class{sym-temp}{T}'} &= \class{term-s3-en-rhs}{-\frac{\class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-taurt}{\tau_{r\theta}}}{\class{sym-qm}{q_m}} - \class{sym-w}{w}\class{sym-w}{w}'} + \class{sym-u}{u}^2 \frac{\class{sym-hprime}{H_0'}}{\class{sym-h}{H_0}}.
 \end{aligned}
 $$
 
-When clearance is uniform ($H_0' = 0$, $q_m = \class{sym-h}{H}\class{sym-g}{G}$), the area-change terms vanish. For convergent taper ($H_{\text{in}} > H_{\text{out}}$, $H_0' < 0$), the area-change acceleration carries higher pressure further along the land and increases static Lomakin direct stiffness $\class{sym-kxx}{K(0)}$ {cite}`nelson1985rotordynamic`. The walls are adiabatic; the spinning rotor does windage work $-\class{sym-r}{R}\class{sym-omega}{\omega}\class{sym-taurt}{\tau_{r\theta}}/q_m$ per unit mass on the gas (positive whenever $\class{sym-w}{w} < \class{sym-r}{R}\class{sym-omega}{\omega}$, because $\class{sym-taurt}{\tau_{r\theta}} \propto \class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega} < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
+```{raw} html
+<div class="eq-code-bar" id="eq-base-rhs">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="base-rhs" data-code-line="911">holepattern_seal.py:896–923 · base_rhs &amp; taper</button>
+</div>
+```
+
+When clearance is uniform ($\class{sym-hprime}{H_0'} = 0$, $\class{sym-qm}{q_m} = \class{sym-h}{H}\class{sym-g}{G}$), the area-change terms vanish. For convergent taper ($H_{\text{in}} > H_{\text{out}}$, $\class{sym-hprime}{H_0'} < 0$), the area-change acceleration carries higher pressure further along the land and increases static Lomakin direct stiffness $\class{sym-kxx}{K(0)}$ {cite}`nelson1985rotordynamic`. The walls are adiabatic; the spinning rotor does windage work $-\class{sym-r}{R}\class{sym-omega}{\omega}\class{sym-taurt}{\tau_{r\theta}}/\class{sym-qm}{q_m}$ per unit mass on the gas (positive whenever $\class{sym-w}{w} < \class{sym-r}{R}\class{sym-omega}{\omega}$, because $\class{sym-taurt}{\tau_{r\theta}} \propto \class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega} < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
 
 <details class="deriv-drawer">
-<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: from the 4 control-volume laws to the (p', T', w') RK4 system &amp; Mach-1 choking</span><span class="pill-badge">holepattern_seal.py:828–841</span></summary>
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: from the 4 control-volume laws to the (p', T', w') RK4 system &amp; Mach-1 choking</span><button type="button" class="pill-badge code-ref-btn" data-code-id="base-rhs" data-code-line="914">holepattern_seal.py:896–923</button></summary>
 <div class="deriv-body">
 
 <div class="derivation-step">
@@ -314,7 +327,7 @@ $$
 </div>
 </details>
 
-### 3.2 Entrance, Exit & Outlet-Pressure Search (`holepattern_seal.py:889–1350`)
+### 3.2 Entrance, Exit & Outlet-Pressure Search (<button type="button" class="inline-code-ref" data-code-id="entrance-exit" data-code-line="1099">holepattern_seal.py:1099–1185</button>, <button type="button" class="inline-code-ref" data-code-id="base-search" data-code-line="1382">1382–1440</button>)
 
 ```{raw} html
 <div class="station-strip" aria-label="Axial pressure station sequence from inlet reservoir to outlet plenum">
@@ -330,9 +343,9 @@ $$
 </div>
 ```
 
-- **Entrance (`entrance`, lines 1011–1045):** Gas accelerates isentropically from $(\class{sym-pin}{p_{\text{in}}}, \class{sym-pin}{T_{\text{in}}})$ to trial entrance pressure $\class{sym-p2}{p_2}$, fixing mass flux $\class{sym-g}{G} = \class{sym-rho}{\rho_2} \class{sym-u}{u_2}$, then loses $\class{sym-xii}{\xi_i} \class{sym-rho}{\rho_2} \class{sym-u}{u_2}^2 / 2$ of total pressure. `_isentropic_flux_pressure()` (lines 889–1009) solves $\class{sym-rho}{\rho}\sqrt{2(\class{sym-h0stag}{h_0} - \class{sym-henth}{h})} = \class{sym-g}{G}$ on the reduced-total-pressure isentrope for station 0 $(\class{sym-p3}{p_3}, \class{sym-temp}{T_3}, \class{sym-u}{u_3})$, keeping flow angle via $\class{sym-w}{w_3} = \class{sym-preswirl}{\text{preswirl}}\cdot \class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-u}{u_3}/\class{sym-u}{u_2}$.
-- **Exit (`exit_pressure`, lines 1047–1097):** Station `nz` $(\class{sym-p4}{p_4}, \class{sym-temp}{T_4}, \class{sym-u}{u_4})$ stagnates isentropically using axial kinetic energy only ($\class{sym-h40}{h_{40}} = \class{sym-henth}{h_4} + \class{sym-u}{u_4}^2/2$), loses $\class{sym-xie}{\xi_e} \class{sym-rho}{\rho_4} \class{sym-u}{u_4}^2 / 2$ of total pressure, and yields the exit static pressure $\class{sym-p5}{p_5}$ that carries $\class{sym-rho}{\rho_4} \class{sym-u}{u_4}$ at that total pressure.
-- **Search & choking (`base_state`, lines 1199–1350):** Starting from $\class{sym-p2}{p_2} = (1 - \class{sym-delta0}{\Delta_0})\,\class{sym-pin}{p_{\text{in}}}$ (where $\class{sym-delta0}{\Delta_0}$ is `first_step_size`), the search brackets $\class{sym-p5}{p_5} = \class{sym-pout}{p_{\text{out}}}$ and converges with `brentq`. A trial is flagged choked if $\class{sym-u}{u}^2/\class{sym-a}{a}^2 > 0.98$ (`CHOKED_MZ2_LIMIT`) at any RK4 stage (`"land"`) or if no subsonic entrance/exit state exists (`"entrance"`, `"exit"`). When trials choke before $\class{sym-p5}{p_5}$ reaches $\class{sym-pout}{p_{\text{out}}}$, bisection locates the smallest unchoked $\class{sym-p2}{p_2}$ to $4\times 10^{-16} \class{sym-pin}{p_{\text{in}}}$—making the choked solution independent of iteration history. With $\class{sym-xie}{\xi_e} > 0$, choking occurs in the exit relation while $\class{sym-u}{u_4} / \class{sym-a}{a_4} < 1$.
+- **Entrance (`entrance`, <button type="button" class="inline-code-ref" data-code-id="entrance-exit" data-code-line="1114">lines 1099–1133</button>):** Gas accelerates isentropically from $(\class{sym-pin}{p_{\text{in}}}, \class{sym-pin}{T_{\text{in}}})$ to trial entrance pressure $\class{sym-p2}{p_2}$, fixing mass flux $\class{sym-g}{G} = \class{sym-rho}{\rho_2} \class{sym-u}{u_2}$, then loses $\class{sym-xii}{\xi_i} \class{sym-rho}{\rho_2} \class{sym-u}{u_2}^2 / 2$ of total pressure. `_isentropic_flux_pressure()` (lines 977–1097) solves $\class{sym-rho}{\rho}\sqrt{2(\class{sym-h0stag}{h_0} - \class{sym-henth}{h})} = \class{sym-g}{G}$ on the reduced-total-pressure isentrope for station 0 $(\class{sym-p3}{p_3}, \class{sym-temp}{T_3}, \class{sym-u}{u_3})$, keeping flow angle via $\class{sym-w}{w_3} = \class{sym-preswirl}{\text{preswirl}}\cdot \class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-u}{u_3}/\class{sym-u}{u_2}$.
+- **Exit (`exit_pressure`, <button type="button" class="inline-code-ref" data-code-id="entrance-exit" data-code-line="1148">lines 1135–1185</button>):** Station `nz` $(\class{sym-p4}{p_4}, \class{sym-temp}{T_4}, \class{sym-u}{u_4})$ stagnates isentropically using axial kinetic energy only ($\class{sym-h40}{h_{40}} = \class{sym-henth}{h_4} + \class{sym-u}{u_4}^2/2$), loses $\class{sym-xie}{\xi_e} \class{sym-rho}{\rho_4} \class{sym-u}{u_4}^2 / 2$ of total pressure, and yields the exit static pressure $\class{sym-p5}{p_5}$ that carries $\class{sym-rho}{\rho_4} \class{sym-u}{u_4}$ at that total pressure.
+- **Search & choking (`base_state`, <button type="button" class="inline-code-ref" data-code-id="base-search" data-code-line="1385">lines 1289–1440</button>):** Starting from $\class{sym-p2}{p_2} = (1 - \class{sym-delta0}{\Delta_0})\,\class{sym-pin}{p_{\text{in}}}$ (where $\class{sym-delta0}{\Delta_0}$ is `first_step_size`), the search brackets $\class{sym-p5}{p_5} = \class{sym-pout}{p_{\text{out}}}$ and converges with `brentq`. A trial is flagged choked if $\class{sym-u}{u}^2/\class{sym-a}{a}^2 > 0.98$ (`CHOKED_MZ2_LIMIT`) at any RK4 stage (`"land"`) or if no subsonic entrance/exit state exists (`"entrance"`, `"exit"`). When trials choke before $\class{sym-p5}{p_5}$ reaches $\class{sym-pout}{p_{\text{out}}}$, bisection locates the smallest unchoked $\class{sym-p2}{p_2}$ to $4\times 10^{-16} \class{sym-pin}{p_{\text{in}}}$—making the choked solution independent of iteration history. With $\class{sym-xie}{\xi_e} > 0$, choking occurs in the exit relation while $\class{sym-u}{u_4} / \class{sym-a}{a_4} < 1$.
 
 ```{raw} html
 <figure class="figure-card">
@@ -378,7 +391,7 @@ $$
 \class{sym-mu1}{\mu_1} = \class{sym-murho}{\mu_\rho}\class{sym-rho1}{\rho_1} + \class{sym-mut}{\mu_T}\class{sym-t1}{T_1}.
 $$
 
-Linearizing the four control-volume equations of Figure 4 to first order in $(\cdot)_1$—with swirl-advection operator $\class{sym-dt}{D_t} \equiv \partial_t + (w_0/R)\partial_\theta$—yields four coupled linear PDEs (`_march`, lines 1516–1589):
+Linearizing the four control-volume equations of Figure 4 to first order in $(\cdot)_1$—with swirl-advection operator $\class{sym-dt}{D_t} \equiv \partial_t + (w_0/R)\partial_\theta$—yields four coupled linear PDEs (`_march`, <button type="button" class="inline-code-ref" data-code-id="perturbation-march" data-code-line="1609">holepattern_seal.py:1609–1719</button>):
 
 $$
 \begin{aligned}
@@ -395,8 +408,15 @@ $$
 \end{aligned}
 $$
 
+```{raw} html
+<div class="eq-code-bar" id="eq-perturbation-pdes">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-march" data-code-line="1615">holepattern_seal.py:1609–1719 · 4×4 cof &amp; Heun _march</button>
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-march" data-code-line="1514">holepattern_seal.py:1514–1537 · _shear_derivatives</button>
+</div>
+```
+
 <details class="deriv-drawer">
-<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: product-rule linearization of the 4 balances &amp; reduction to 4×4 axial ODEs</span><span class="pill-badge">holepattern_seal.py:554–558, 1507–1590</span></summary>
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: product-rule linearization of the 4 balances &amp; reduction to 4×4 axial ODEs</span><button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-march" data-code-line="1616">holepattern_seal.py:1514–1719</button></summary>
 <div class="deriv-body">
 
 <div class="derivation-step">
@@ -414,7 +434,7 @@ $$
 
 <div class="derivation-step">
   <div class="derivation-step-head"><span class="step-num">2</span>Perturb pressure gradients and wall shear stresses</div>
-  <p>In axial momentum, $(\class{sym-hfilm}{h}\,\partial_z \class{sym-p}{p})_1 = \class{sym-h}{H} \class{sym-p1}{p_1}' + \class{sym-p}{p_0}' \class{sym-h1}{h_1}$. In circumferential momentum, $\partial_\theta \class{sym-p}{p_0} = 0$ (axisymmetric base flow), so $(\frac{\class{sym-hfilm}{h}}{\class{sym-r}{R}}\partial_\theta \class{sym-p}{p})_1 = \frac{\class{sym-h}{H}}{\class{sym-r}{R}}\partial_\theta \class{sym-p1}{p_1}$. Each shear perturbation $\class{sym-tau1}{\tau_1}$ expands around the base state via station-local central differences (<code>_shear_derivatives</code>, lines 1413–1436):</p>
+  <p>In axial momentum, $(\class{sym-hfilm}{h}\,\partial_z \class{sym-p}{p})_1 = \class{sym-h}{H} \class{sym-p1}{p_1}' + \class{sym-p}{p_0}' \class{sym-h1}{h_1}$. In circumferential momentum, $\partial_\theta \class{sym-p}{p_0} = 0$ (axisymmetric base flow), so $(\frac{\class{sym-hfilm}{h}}{\class{sym-r}{R}}\partial_\theta \class{sym-p}{p})_1 = \frac{\class{sym-h}{H}}{\class{sym-r}{R}}\partial_\theta \class{sym-p1}{p_1}$. Each shear perturbation $\class{sym-tau1}{\tau_1}$ expands around the base state via station-local central differences (<code>_shear_derivatives</code>, <button type="button" class="inline-code-ref" data-code-id="perturbation-march" data-code-line="1514">lines 1514–1537</button>):</p>
 
 $$
 \class{sym-tau1}{\tau_1} = \class{term-d4-tauchain}{\frac{\partial\class{sym-tau}{\tau}}{\partial \class{sym-h}{H}}\class{sym-h1}{h_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial\class{sym-rho}{\rho}}\class{sym-rho1}{\rho_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial\class{sym-mu}{\mu}}\class{sym-mu1}{\mu_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial \class{sym-u}{u}}\class{sym-u1}{u_1} + \frac{\partial\class{sym-tau}{\tau}}{\partial \class{sym-w}{w}}\class{sym-w1}{w_1}}.
@@ -429,9 +449,9 @@ $$
 </div>
 </details>
 
-At each station `i`, `_march()` (`holepattern_seal.py:1539–1719`) evaluates the local base clearance $H_0(z_i)$ (retaining the taper derivatives $(H_0 u_0)' = H_0 u_0' + H_0' u_0$, $(H_0 \rho_0)' = H_0 \rho_0' + H_0' \rho_0$, and $(\rho_0 u_0)'$ in continuity while keeping cell storage $\class{sym-hd}{H_d}\class{sym-kappas}{\kappa_s}\partial_t \class{sym-p1}{p_1}$ unchanged), rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{d\class{sym-z}{z}} = \class{sym-rhs}{\mathbf{r}}(i, \class{sym-bigomega}{\Omega})$, and integrates from $\class{sym-z}{z}=0$ to $\class{sym-z}{z}=\class{sym-l}{L}$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\class{sym-tau}{\tau}/\partial \class{sym-h}{H}, \partial\class{sym-tau}{\tau}/\partial\class{sym-rho}{\rho}, \partial\class{sym-tau}{\tau}/\partial\class{sym-mu}{\mu}, \partial\class{sym-tau}{\tau}/\partial \class{sym-u}{u}, \partial\class{sym-tau}{\tau}/\partial \class{sym-w}{w})$ are computed once per station at $H_0(z_i)$ by central differences (`_shear_derivatives`, lines 1514–1537).
+At each station `i`, `_march()` (<button type="button" class="inline-code-ref" data-code-id="perturbation-march" data-code-line="1609">holepattern_seal.py:1539–1719</button>) evaluates the local base clearance $\class{sym-h}{H_0}(z_i)$ (retaining the taper derivatives $(\class{sym-h}{H_0} u_0)' = \class{sym-h}{H_0} u_0' + \class{sym-hprime}{H_0'} u_0$, $(\class{sym-h}{H_0} \rho_0)' = \class{sym-h}{H_0} \rho_0' + \class{sym-hprime}{H_0'} \rho_0$, and $(\rho_0 u_0)'$ in continuity while keeping cell storage $\class{sym-hd}{H_d}\class{sym-kappas}{\kappa_s}\partial_t \class{sym-p1}{p_1}$ unchanged), rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{d\class{sym-z}{z}} = \class{sym-rhs}{\mathbf{r}}(i, \class{sym-bigomega}{\Omega})$, and integrates from $\class{sym-z}{z}=0$ to $\class{sym-z}{z}=\class{sym-l}{L}$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\class{sym-tau}{\tau}/\partial \class{sym-h}{H}, \partial\class{sym-tau}{\tau}/\partial\class{sym-rho}{\rho}, \partial\class{sym-tau}{\tau}/\partial\class{sym-mu}{\mu}, \partial\class{sym-tau}{\tau}/\partial \class{sym-u}{u}, \partial\class{sym-tau}{\tau}/\partial \class{sym-w}{w})$ are computed once per station at $\class{sym-h}{H_0}(z_i)$ by central differences (`_shear_derivatives`, <button type="button" class="inline-code-ref" data-code-id="perturbation-march" data-code-line="1514">lines 1514–1537</button>).
 
-### Two-Point Boundary Relations (`_boundary_relations` & `forces`, lines 1618–1735)
+### Two-Point Boundary Relations (`_boundary_relations` & `forces`, <button type="button" class="inline-code-ref" data-code-id="superposition-coefs" data-code-line="1821">holepattern_seal.py:1721–1843</button>)
 
 Because the perturbed entrance state varies along the mass-flux family $\class{sym-xvec}{X}(0) \propto (d\class{sym-rho}{\rho_3}/d\class{sym-u}{u_3},\; d\class{sym-temp}{T_3}/d\class{sym-u}{u_3},\; 1,\; d\class{sym-w}{w_3}/d\class{sym-u}{u_3})$, ROSS does not impose $\class{sym-xvec}{X}(0) = 0$:
 
@@ -443,7 +463,7 @@ Because the perturbed entrance state varies along the mass-flux family $\class{s
 <figure class="figure-card">
   <div class="figure-header">
     <h3 class="figure-title">Figure 6 · Interactive 4×4 Station Matrix <code>cof</code> &amp; Two-Point Superposition</h3>
-    <span class="pill-badge">holepattern_seal.py:1513–1590, 1685–1735</span>
+    <button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-march" data-code-line="1616">holepattern_seal.py:1609–1719, 1788–1843</button>
   </div>
   <div class="figure-body">
     <div class="matrix-layout">
@@ -468,7 +488,7 @@ Because the perturbed entrance state varies along the mass-flux family $\class{s
 </figure>
 ```
 
-### Frequency-Dependent Coefficients & Why `mxx = 0` (`coefficients`, lines 1737–1770)
+### Frequency-Dependent Coefficients & Why `mxx = 0` (`coefficients`, <button type="button" class="inline-code-ref" data-code-id="superposition-coefs" data-code-line="1845">holepattern_seal.py:1845–1878</button>)
 
 At each tabulated `(speed ω, whirl frequency Ω)` point, ROSS stores the stiffness and damping directly at $\class{sym-bigomega}{\Omega}$:
 
@@ -480,6 +500,12 @@ $$
 \class{term-coef-cxy}{\class{sym-cxy}{c_{xy}} = -\class{sym-cxy}{c_{yx}} = -\frac{\class{sym-fysin}{f_{y,\sin}}(\class{sym-bigomega}{\Omega})}{\class{sym-bigomega}{\Omega}}},
 \end{aligned}
 $$
+
+```{raw} html
+<div class="eq-code-bar" id="eq-hp-coefficients">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="superposition-coefs" data-code-line="1862">holepattern_seal.py:1778–1878 · forces() &amp; coefficients()</button>
+</div>
+```
 
 and sets all added-mass terms to zero (`mxx = myy = mxy = myx = 0.0`):
 
@@ -538,12 +564,12 @@ Element               (ross/element.py)
 
 | Stage / Object | Key Methods & Responsibility | Source Lines |
 |---|---|---|
-| **Friction lookup** | `BLASIUS_LITERATURE_DATA`, `estimate_hole_pattern_blasius()` — $\log f_s$ IDW² lookup & clamping | `holepattern_seal.py:32–362` |
-| **Base-state data** | `HolePatternBaseState` — `clearance, p, T, rho, u, w, mach2, leakage, choked, choke_location, p2, p5` | `holepattern_seal.py:384–479` |
-| **Solver entry** | `HolePatternSolver` — `solve`, `solve_row`, `solve_grid`, `base_state`, `clearance_at`, `shear`, `_solve_base` | `holepattern_seal.py:481–875` |
-| **Steady RK4 & choke** | `_HolePatternFlow` — `base_rhs`, `_integrate`, `_isentropic_flux_pressure`, `entrance`, `exit_pressure`, `exit_flux_ratio`, `base_state` | `holepattern_seal.py:877–1493` |
-| **Perturbation & forces** | `_station_tables`, `_shear_derivatives`, `_march` (Heun), `_boundary_relations`, `forces`, `coefficients` | `holepattern_seal.py:1495–1878` |
-| **Element & calibration** | `HolePatternSeal.__init__` (taper & friction resolution, parallel speed pool) and `HolePatternSeal.from_leakage()` | `holepattern_seal.py:1881–2733` |
+| **Friction lookup** | `BLASIUS_LITERATURE_DATA`, `estimate_hole_pattern_blasius()` — $\log f_s$ IDW² lookup & clamping | <button type="button" class="inline-code-ref" data-code-id="blasius-lookup" data-code-line="298">holepattern_seal.py:298–361</button> |
+| **Gas closures** | `GasPoint`, `SutherlandGas`, `TabulatedGas.from_composition()` — $(p, T) \leftrightarrow (\rho, T)$ slopes & sheared spline | <button type="button" class="inline-code-ref" data-code-id="gas-point" data-code-line="229">gas_model.py:229–495</button>, <button type="button" class="inline-code-ref" data-code-id="tabulated-gas" data-code-line="1064">1064–1129</button> |
+| **Base-state & solver** | `HolePatternBaseState`, `HolePatternSolver` — `clearance_at`, `shear`, `_solve_base` widening | <button type="button" class="inline-code-ref" data-code-id="wall-shear" data-code-line="796">holepattern_seal.py:756–857</button> |
+| **Steady RK4 & choke** | `_HolePatternFlow` — `base_rhs`, `entrance`, `exit_pressure`, `base_state` | <button type="button" class="inline-code-ref" data-code-id="base-rhs" data-code-line="896">holepattern_seal.py:896–923</button>, <button type="button" class="inline-code-ref" data-code-id="entrance-exit" data-code-line="1099">1099–1185</button>, <button type="button" class="inline-code-ref" data-code-id="base-search" data-code-line="1382">1382–1440</button> |
+| **Perturbation & forces** | `_shear_derivatives`, `_march` (Heun), `_boundary_relations`, `forces`, `coefficients` | <button type="button" class="inline-code-ref" data-code-id="perturbation-march" data-code-line="1609">holepattern_seal.py:1514–1719</button>, <button type="button" class="inline-code-ref" data-code-id="superposition-coefs" data-code-line="1778">1778–1878</button> |
+| **Element & calibration** | `HolePatternSeal.__init__` (taper & friction resolution) and `HolePatternSeal.from_leakage()` | <button type="button" class="inline-code-ref" data-code-id="blasius-lookup" data-code-line="2305">holepattern_seal.py:2305–2345</button>, <button type="button" class="inline-code-ref" data-code-id="from-leakage" data-code-line="2684">2684–2733</button> |
 
 `seal.p[k]` stores `nz + 4` pressures $[\class{sym-pin}{p_{\text{in}}}, \class{sym-p2}{p_2}, \class{sym-p3}{p_0} \ldots \class{sym-p4}{p_{nz}}, \class{sym-p5}{p_5}]$ for `plot_pressure_distribution()`.
 
@@ -690,6 +716,7 @@ fig.show()</textarea>
 ```
 
 ```{raw} html
+<script src="../_static/ross-code-inspector.js"></script>
 <script src="../_static/holepattern-seal.js"></script>
 <script src="../_static/ross-pyodide.js"></script>
 ```

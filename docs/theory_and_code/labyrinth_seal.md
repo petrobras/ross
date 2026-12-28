@@ -5,7 +5,7 @@ This walkthrough pairs the **compressible-flow and rotordynamic bulk-flow theory
 **Notation.** $\class{sym-nt}{N_t}$ teeth (`n_teeth`), $\class{sym-ncav}{N_{\text{cav}}} = \class{sym-nt}{N_t} - 1$ interior cavities, $\class{sym-nstat}{N_{\text{stat}}} = \class{sym-nt}{N_t} + 1$ axial stations, $\class{sym-r}{R}$ rotor shaft radius, $\class{sym-cr}{C_r}$ nominal radial clearance, $\class{sym-li}{L_i}$ tooth pitch, $\class{sym-b}{B}$ tooth height, $\class{sym-tw}{t}$ tooth tip width, $\class{sym-hcav}{H_c} = \class{sym-cr}{C_r} + \class{sym-b}{B}$ cavity depth, $\class{sym-acav}{A} = \class{sym-hcav}{H_c}\class{sym-li}{L_i}$ cavity cross-section area, $\class{sym-dh}{D_h}$ cavity hydraulic diameter, $\class{sym-bigomega}{\Omega}$ rotor speed (`speed`), $\class{sym-omega}{\omega}$ whirl frequency (`whirl_frequency`), $\class{sym-mdot}{\dot{m}}$ mass flux per unit circumference, $\class{sym-pi}{p_i}, \class{sym-rhoi}{\rho_i}, \class{sym-ti}{T_i}$ cavity state, $\class{sym-wi}{w_i}$ axial throat velocity, $\class{sym-vi}{V_i}$ cavity circumferential swirl velocity, $\class{sym-cd}{C_d}$ discharge coefficient, $\class{sym-carry}{\gamma_{\text{co}}}$ Vermes carry-over factor (distinct from specific-heat ratio $\class{sym-gammagas}{\gamma} = c_p / c_v$), and $\class{sym-mf}{m_f}$ Jenny–Kanki mixing factor.
 
 ```{raw} html
-<div class="eq-hover-hint">Hover over any underlined symbol or highlighted equation term on this page (or click <strong>? Symbols &amp; Subscripts</strong> in the bottom-right corner) to inspect its meaning, SI unit, ideal-gas limit, and Python variable.</div>
+<div class="eq-hover-hint"><span>Hover any underlined symbol or equation term to inspect its meaning and units; click any <code>&lt;/&gt;</code> code citation to inspect the matching ROSS Python lines side by side (or open <strong>? Symbols &amp; Subscripts</strong> in the bottom-right corner).</span></div>
 ```
 
 ---
@@ -18,7 +18,7 @@ A **labyrinth seal** limits high-pressure process gas from leaking along a spinn
 2. **Cavity expansion & vortex dissipation:** Entering a cavity of pitch $\class{sym-li}{L_i}$ and radial height $\class{sym-hcav}{H_c} = \class{sym-cr}{C_r} + \class{sym-b}{B}$, the jet expands into a recirculating vortex that dissipates part of its kinetic energy into heat before the next tooth.
 3. **Kinetic-energy carry-over ($\class{sym-carry}{\gamma_{\text{co}}}$):** In straight-through seals (`"stator"` or `"rotor"`), a fraction $\class{sym-carry}{\gamma_{\text{co}}}$ of the upstream throat kinetic energy $\frac{1}{2}\class{sym-wi}{w_{i-1}}^2$ skims directly into the next tooth, increasing leakage. An **interlocking** seal (`"inter"`) alternates teeth on stator and rotor to force a zig-zag path that blocks direct carry-over ($\class{sym-carry}{\gamma_{\text{co}}} = 0$).
 
-In `LabyrinthSolver` (`labyrinth_seal.py:119–121`), a seal with $\class{sym-nt}{N_t}$ teeth defines:
+In `LabyrinthSolver` (<button type="button" class="inline-code-ref" data-code-id="solver-entry" data-code-line="119">labyrinth_seal.py:119–121</button>), a seal with $\class{sym-nt}{N_t}$ teeth defines:
 - **`n_stations = n_teeth + 1`** ($\class{sym-nstat}{N_{\text{stat}}}$): station `0` is the inlet reservoir, stations `1 .. n_teeth - 1` are interior cavities, and station `n_teeth` is the outlet.
 - **`n_cavities = n_teeth - 1`** ($\class{sym-ncav}{N_{\text{cav}}}$): only interior cavities hold dynamic pressure and swirl unknowns (`ndof = 8 * n_cavities`).
 
@@ -103,11 +103,11 @@ In `LabyrinthSolver` (`labyrinth_seal.py:119–121`), a seal with $\class{sym-nt
 </figure>
 ```
 
-### Empirical Geometry & Wall-Shear Closures (`labyrinth_seal.py:251–268, 486–538`)
+### Empirical Geometry & Wall-Shear Closures
 
 Four algebraic closures turn tooth dimensions into throttle discharge, kinetic-energy carry-over, wetted wall area, and turbulent cavity friction:
 
-- **Vermes discharge coefficient & carry-over factor (`_vermes_leakage`, lines 251–268):**
+- **Vermes discharge coefficient & carry-over factor (`_vermes_leakage`, <button type="button" class="inline-code-ref" data-code-id="vermes-closures" data-code-line="251">labyrinth_seal.py:251–268</button>):**
 
 $$
 \class{sym-cd}{C_d} = \class{term-cd-poly}{0.67675 - 0.08519\left(\frac{\class{sym-tw}{t}}{\class{sym-cr}{C_r}}\right) + 0.0878\left(\frac{\class{sym-tw}{t}}{\class{sym-cr}{C_r}}\right)^2 - 0.01819\left(\frac{\class{sym-tw}{t}}{\class{sym-cr}{C_r}}\right)^3 + 0.00111\left(\frac{\class{sym-tw}{t}}{\class{sym-cr}{C_r}}\right)^4},
@@ -120,8 +120,14 @@ $$
 \end{cases}}
 $$
 
-  A geometry yielding $\class{sym-carry}{\gamma_{\text{co}}} \ge 1$ raises `ValueError` (lines 263–268) because total carry-over is unphysical.
-- **Wetted area ratios & cavity hydraulic diameter (`_solve_swirl_velocities`, lines 491–505):** Teeth add wetted side-wall area to the rotor (`"rotor"`), stator (`"stator"`), or both (`"inter"`), modifying the ratio of wall shear area to pitch $\class{sym-li}{L_i}$:
+```{raw} html
+<div class="eq-code-bar" id="eq-vermes-closures">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="vermes-closures" data-code-line="251">labyrinth_seal.py:251–268 · _vermes_leakage</button>
+</div>
+```
+
+  A geometry yielding $\class{sym-carry}{\gamma_{\text{co}}} \ge 1$ raises `ValueError` (<button type="button" class="inline-code-ref" data-code-id="vermes-closures" data-code-line="263">lines 263–268</button>) because total carry-over is unphysical.
+- **Wetted area ratios & cavity hydraulic diameter (`_solve_swirl_velocities`, <button type="button" class="inline-code-ref" data-code-id="swirl-wall-shear" data-code-line="491">labyrinth_seal.py:491–505</button>):** Teeth add wetted side-wall area to the rotor (`"rotor"`), stator (`"stator"`), or both (`"inter"`), modifying the ratio of wall shear area to pitch $\class{sym-li}{L_i}$:
 
 | `seal_type` | Rotor Area Ratio $\class{sym-ar}{a_r}$ | Stator Area Ratio $\class{sym-as}{a_s}$ | Carry-Over $\class{sym-carry}{\gamma_{\text{co}}}$ | Jenny–Kanki $\class{sym-mf}{m_f}$ |
 |---|---|---|---|---|
@@ -129,13 +135,19 @@ $$
 | `"rotor"` | $(2\class{sym-b}{B} + \class{sym-li}{L_i})/\class{sym-li}{L_i}$ | $1$ | $8.52 / ((\class{sym-li}{L_i}-\class{sym-tw}{t})/\class{sym-cr}{C_r} + 7.23)$ | `0.35` |
 | `"inter"` | $(\class{sym-b}{B} + \class{sym-li}{L_i})/\class{sym-li}{L_i}$ | $(\class{sym-b}{B} + \class{sym-li}{L_i})/\class{sym-li}{L_i}$ | $0$ | `0.90` |
 
-- **Blasius turbulent wall shear & two-point Sutherland viscosity (lines 516–538):** Using cavity hydraulic diameter $\class{sym-dh}{D_h} = \frac{2\class{sym-hcav}{H_c}\class{sym-li}{L_i}}{\class{sym-hcav}{H_c} + \class{sym-li}{L_i}}$ with $\class{sym-hcav}{H_c} = \class{sym-cr}{C_r} + \class{sym-b}{B}$, kinematic viscosity $\class{sym-nu}{\nu_i} = \class{sym-mu}{\mu}(\class{sym-ti}{T_i}) / \class{sym-rhoi}{\rho_i}$, and Blasius constants $\class{sym-blasc}{n_B} = 0.079$, $\class{sym-blasm}{m_B} = -0.25$:
+- **Blasius turbulent wall shear & two-point Sutherland viscosity (<button type="button" class="inline-code-ref" data-code-id="swirl-wall-shear" data-code-line="516">labyrinth_seal.py:516–538</button>):** Using cavity hydraulic diameter $\class{sym-dh}{D_h} = \frac{2\class{sym-hcav}{H_c}\class{sym-li}{L_i}}{\class{sym-hcav}{H_c} + \class{sym-li}{L_i}}$ with $\class{sym-hcav}{H_c} = \class{sym-cr}{C_r} + \class{sym-b}{B}$, kinematic viscosity $\class{sym-nu}{\nu_i} = \class{sym-mu}{\mu}(\class{sym-ti}{T_i}) / \class{sym-rhoi}{\rho_i}$, and Blasius constants $\class{sym-blasc}{n_B} = 0.079$, $\class{sym-blasm}{m_B} = -0.25$:
 
 $$
 \class{sym-tau}{\tau}(u) = \class{term-blasius-tau}{\frac{1}{2}\class{sym-rhoi}{\rho_i}\,u\,|u|\cdot \class{sym-blasc}{n_B}\left(\frac{|u|\,\class{sym-dh}{D_h}}{\class{sym-nu}{\nu_i}}\right)^{\class{sym-blasm}{m_B}}},
 \qquad
 \class{sym-mu}{\mu}(\class{sym-ti}{T_i}) = \class{term-suth-mu}{\frac{\class{sym-suthb}{b}\,\class{sym-ti}{T_i}^{1/2}}{1 + \class{sym-suths}{S}/\class{sym-ti}{T_i}}}.
 $$
+
+```{raw} html
+<div class="eq-code-bar" id="eq-wall-shear">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="swirl-wall-shear" data-code-line="525">labyrinth_seal.py:516–538 · Sutherland &amp; Blasius wall_shear</button>
+</div>
+```
 
   Rotor shear $\class{sym-taur}{\tau_{r,i}} = \class{sym-tau}{\tau}(\class{sym-ur}{\class{sym-bigomega}{\Omega}\class{sym-r}{R} - \class{sym-vi}{V_i}})$ drags the gas forward when $\class{sym-vi}{V_i} < \class{sym-bigomega}{\Omega}\class{sym-r}{R}$, while stator shear $\class{sym-taus}{\tau_{s,i}} = \class{sym-tau}{\tau}(\class{sym-us}{\class{sym-vi}{V_i}})$ brakes it.
 
@@ -181,9 +193,9 @@ $$
 
 ## 2. Gas Closures (`ross/seals/gas_model.py`)
 
-`LabyrinthSolver` delegates every thermodynamic query to a gas backend with **9 touch points** (`ross/seals/gas_model.py:1469–1730`), keeping the flow marching and perturbation equations identical for `"ideal"` and `"real"` gases:
+`LabyrinthSolver` delegates every thermodynamic query to a gas backend with **9 touch points** (<button type="button" class="inline-code-ref" data-code-id="ideal-gas" data-code-line="1480">IdealGas</button>, <button type="button" class="inline-code-ref" data-code-id="real-gas" data-code-line="1596">RealGas</button>), keeping the flow marching and perturbation equations identical for `"ideal"` and `"real"` gases:
 
-| Touch Point | `IdealGas` (`gas_model.py:1469–1561`) | `RealGas` (`gas_model.py:1564–1730`) |
+| Touch Point | `IdealGas` (<button type="button" class="inline-code-ref" data-code-id="ideal-gas" data-code-line="1490">gas_model.py:1480–1561</button>) | `RealGas` (<button type="button" class="inline-code-ref" data-code-id="real-gas" data-code-line="1677">gas_model.py:1596–1730</button>) |
 |---|---|---|
 | `inlet_density(p, T)` | $\class{sym-pi}{p} / (\class{sym-rgas}{R_{\text{gas}}}\class{sym-ti}{T})$ | $\class{sym-rhoi}{\rho}(\class{sym-pi}{p})$ on 1-D inlet isentrope |
 | `density_isentropic` | $\class{sym-rhoi}{\rho_{i-1}}\,\class{sym-ri}{r_i}^{1/\class{sym-gammagas}{\gamma}}$ | $\class{sym-rhoi}{\rho}(\class{sym-ri}{r_i}\class{sym-pi}{p_{i-1}})$ |
@@ -197,13 +209,13 @@ $$
 
 ### 2.1 `gas_model="ideal"`: `IdealGas`
 
-Implements perfect-gas relations ($\class{sym-zcomp}{Z} = 1$, constant $\class{sym-gammagas}{\gamma}$, $\class{sym-rgas}{R_{\text{gas}}} = 8314 / \class{sym-molarmass}{M}$) using precomputed exponents `gam1..gam7` (`gas_model.py:1483–1488`). When `gas_composition` is supplied, `extract_gas_properties()` (`gas_model.py:58–97`) queries `ccp.State` at the inlet for $\class{sym-molarmass}{M}$ and $\class{sym-gammagas}{\gamma = c_p / c_v}$, and at the isenthalpic outlet for the second Sutherland viscosity point.
+Implements perfect-gas relations ($\class{sym-zcomp}{Z} = 1$, constant $\class{sym-gammagas}{\gamma}$, $\class{sym-rgas}{R_{\text{gas}}} = 8314 / \class{sym-molarmass}{M}$) using precomputed exponents `gam1..gam7` (<button type="button" class="inline-code-ref" data-code-id="ideal-gas" data-code-line="1483">gas_model.py:1480–1488</button>). When `gas_composition` is supplied, `extract_gas_properties()` (`gas_model.py:58–97`) queries `ccp.State` at the inlet for $\class{sym-molarmass}{M}$ and $\class{sym-gammagas}{\gamma = c_p / c_v}$, and at the isenthalpic outlet for the second Sutherland viscosity point.
 
 ### 2.2 `gas_model="real"`: `RealGas`
 
-Because flow across each labyrinth throttle is modelled as isentropic, `RealGas.__init__` (`gas_model.py:1596–1657`) walks the **1-D inlet isentrope** $\class{sym-sent}{s} = \class{sym-sent}{s_{\text{in}}}$ once at construction using a single `ccp.State` (CoolProp HEOS {cite}`bell2014pure` or REFPROP {cite}`lemmon2018refprop`) over `n_points=120` log-spaced pressures from `p_lo = 0.5 * outlet_pressure` to `inlet_pressure`. The 0.5 lower margin covers sub-outlet choked-throat evaluations; every array is plain `numpy` data so `LabyrinthSolver` pickles cleanly across worker processes. If any isentrope node fails or leaves the single-phase gas region, construction raises `RuntimeError` immediately.
+Because flow across each labyrinth throttle is modelled as isentropic, `RealGas.__init__` (<button type="button" class="inline-code-ref" data-code-id="real-gas" data-code-line="1596">gas_model.py:1596–1657</button>) walks the **1-D inlet isentrope** $\class{sym-sent}{s} = \class{sym-sent}{s_{\text{in}}}$ once at construction using a single `ccp.State` (CoolProp HEOS {cite}`bell2014pure` or REFPROP {cite}`lemmon2018refprop`) over `n_points=120` log-spaced pressures from `p_lo = 0.5 * outlet_pressure` to `inlet_pressure`. The 0.5 lower margin covers sub-outlet choked-throat evaluations; every array is plain `numpy` data so `LabyrinthSolver` pickles cleanly across worker processes. If any isentrope node fails or leaves the single-phase gas region, construction raises `RuntimeError` immediately.
 
-**Two distinct thermodynamic derivatives inside one solver:** Through-flow across the teeth follows the **isentrope** ($\class{sym-rhoi}{\rho_i}, \class{sym-ti}{T_i}, \class{sym-henth}{h}(\class{sym-pi}{p})$), whereas cavity pressure-storage perturbation $\class{sym-cg0}{\text{cg}_0}$ uses the **isothermal** derivative $\class{sym-acav}{A}\class{sym-rhop}{(\partial\rho/\partial p)_T} = \class{sym-acav}{A}\class{sym-rhoi}{\rho}\class{sym-kappat}{\kappa_T}$ (not isentropic $1/\class{sym-a}{a}^2$), matching Childs & Scharrer {cite}`childs1986iwatsubo`. Meanwhile, the circumferential swirl continuity derivative is $\class{sym-cg2}{\text{cg}_2} = \class{sym-rhoi}{\rho}\class{sym-acav}{A}/\class{sym-r}{R}$. Writing it as $(\class{sym-pi}{p}/\class{sym-r}{R})\,\class{sym-cg0}{\text{cg}_0}$ works only for an ideal gas ($\class{sym-pkappat}{p\kappa_T} = 1$); for dense methane at 35–40 MPa, $\class{sym-pkappat}{p\kappa_T}$ drops to $0.62$, which would bias the swirl coupling by over 35% (`test_labyrinth_real_gas_low_speed_limit`).
+**Two distinct thermodynamic derivatives inside one solver:** Through-flow across the teeth follows the **isentrope** ($\class{sym-rhoi}{\rho_i}, \class{sym-ti}{T_i}, \class{sym-henth}{h}(\class{sym-pi}{p})$), whereas cavity pressure-storage perturbation $\class{sym-cg0}{\text{cg}_0}$ uses the **isothermal** derivative $\class{sym-acav}{A}\class{sym-rhop}{(\partial\rho/\partial p)_T} = \class{sym-acav}{A}\class{sym-rhoi}{\rho}\class{sym-kappat}{\kappa_T}$ (not isentropic $1/\class{sym-a}{a}^2$, <button type="button" class="inline-code-ref" data-code-id="real-gas" data-code-line="1721">gas_model.py:1720–1721</button>), matching Childs & Scharrer {cite}`childs1986iwatsubo`. Meanwhile, the circumferential swirl continuity derivative is $\class{sym-cg2}{\text{cg}_2} = \class{sym-rhoi}{\rho}\class{sym-acav}{A}/\class{sym-r}{R}$ (<button type="button" class="inline-code-ref" data-code-id="real-gas" data-code-line="1730">gas_model.py:1723–1730</button>). Writing it as $(\class{sym-pi}{p}/\class{sym-r}{R})\,\class{sym-cg0}{\text{cg}_0}$ works only for an ideal gas ($\class{sym-pkappat}{p\kappa_T} = 1$); for dense methane at 35–40 MPa, $\class{sym-pkappat}{p\kappa_T}$ drops to $0.62$, which would bias the swirl coupling by over 35% (`test_labyrinth_real_gas_low_speed_limit`).
 
 ```{raw} html
 <figure class="figure-card">
@@ -282,7 +294,7 @@ $$
 
 In steady centered flow ($\partial_{\class{sym-time}{t}} = \partial_{\class{sym-theta}{\theta}} = 0$), continuity requires $\class{sym-mdot}{\dot{m}_{i+1}} = \class{sym-mdot}{\dot{m}_i} = \class{sym-mdot}{\dot{m}}$ across every tooth, with total leakage $\class{sym-mdottot}{\dot{m}_{\text{tot}}} = 2\pi(\class{sym-r}{R} + \frac{1}{2}\class{sym-cr}{C_r})\class{sym-mdot}{\dot{m}}$ (`_circumferential_leakage`, lines 209–211). ROSS finds $\class{sym-mdot}{\dot{m}}$ and all cavity states in two stages:
 
-- **Stage 1 · Initial Estimate (`_vermes_leakage`, lines 245–290):** Seeds the leakage search using the closed-form Vermes {cite}`vermes1961fluid` relation (omitting the $1.014$ factor for `"inter"`):
+- **Stage 1 · Initial Estimate (`_vermes_leakage`, <button type="button" class="inline-code-ref" data-code-id="vermes-closures" data-code-line="270">labyrinth_seal.py:245–290</button>):** Seeds the leakage search using the closed-form Vermes {cite}`vermes1961fluid` relation (omitting the $1.014$ factor for `"inter"`):
 
 $$
 \class{sym-mdotv}{\dot{m}_{\text{Vermes}}} = \class{term-vermes-mdot}{1.014\,\class{sym-cd}{C_d}\,\frac{1}{\sqrt{1 - \class{sym-carry}{\gamma_{\text{co}}}}}\,\class{sym-eta}{\eta}(\class{sym-rall}{r})\,\frac{\class{sym-pin}{p_{\text{in}}}\class{sym-cr}{C_r}}{\sqrt{\class{sym-rgas}{R_{\text{gas}}}\class{sym-pin}{T_{\text{in}}}}}},
@@ -290,27 +302,34 @@ $$
 \class{sym-eta}{\eta}(\class{sym-rall}{r}) = \sqrt{\frac{1 - \class{sym-rall}{r}^2}{\class{sym-nt}{N_t} - \ln \class{sym-rall}{r}}},
 $$
 
-  evaluated at $\max(\class{sym-rall}{r}, \class{sym-rchokev}{r_{\text{choke,V}}})$, where $\class{sym-rchokev}{r_{\text{choke,V}}}$ maximizes $\class{sym-eta}{\eta}(\class{sym-rall}{r})$ (`_solve_choked_flow_function`, lines 213–243).
+  evaluated at $\max(\class{sym-rall}{r}, \class{sym-rchokev}{r_{\text{choke,V}}})$, where $\class{sym-rchokev}{r_{\text{choke,V}}}$ maximizes $\class{sym-eta}{\eta}(\class{sym-rall}{r})$ (`_solve_choked_flow_function`, <button type="button" class="inline-code-ref" data-code-id="vermes-closures" data-code-line="228">lines 213–243</button>).
 
-- **Stage 2 · Tooth-by-Tooth Compressible March & Bisection (`_march` + `_solve_pressure_distribution`, lines 292–469):** Starting from `w[0] = 0`, `p[0] = inlet_pressure`, `_march()` walks tooth $i = 1 \dots \class{sym-nt}{N_t}$ and solves $\class{sym-ri}{r_i} = \class{sym-pi}{p_i}/\class{sym-pi}{p_{i-1}} \in [\class{sym-rcriti}{r_{\text{crit},i}}, 1)$ by `brentq` (`xtol=1e-14`) so the carry-over-augmented isentropic throttle flux matches $\class{sym-mdot}{\dot{m}}$:
+- **Stage 2 · Tooth-by-Tooth Compressible March & Bisection (`_march` + `_solve_pressure_distribution`, <button type="button" class="inline-code-ref" data-code-id="pressure-march" data-code-line="355">labyrinth_seal.py:292–469</button>):** Starting from `w[0] = 0`, `p[0] = inlet_pressure`, `_march()` walks tooth $i = 1 \dots \class{sym-nt}{N_t}$ and solves $\class{sym-ri}{r_i} = \class{sym-pi}{p_i}/\class{sym-pi}{p_{i-1}} \in [\class{sym-rcriti}{r_{\text{crit},i}}, 1)$ by `brentq` (`xtol=1e-14`) so the carry-over-augmented isentropic throttle flux matches $\class{sym-mdot}{\dot{m}}$:
 
 $$
 \class{sym-mdot}{\dot{m}} = \class{sym-cd}{C_d}\,\class{sym-cr}{C_r}\,\class{sym-rhoi}{\rho_{i-1}}\,\class{sym-ri}{r_i}^{1/\class{sym-gammagas}{\gamma}}
 \sqrt{\class{term-throttle-carry}{\class{sym-carry}{\gamma_{\text{co}}}\class{sym-wi}{w_{i-1}}^2} + \class{term-throttle-isen}{\frac{2\class{sym-gammagas}{\gamma}}{\class{sym-gammagas}{\gamma}-1}\class{sym-rgas}{R_{\text{gas}}}\class{sym-ti}{T_{i-1}}\left(1 - \class{sym-ri}{r_i}^{(\class{sym-gammagas}{\gamma}-1)/\class{sym-gammagas}{\gamma}}\right)}},
 $$
 
-  bracketed from below by each tooth's own momentum-augmented critical pressure ratio (`_critical_pr`, lines 326–335):
+  bracketed from below by each tooth's own momentum-augmented critical pressure ratio (`_critical_pr`, <button type="button" class="inline-code-ref" data-code-id="pressure-march" data-code-line="326">lines 326–335</button>):
 
 $$
 \class{sym-rcriti}{r_{\text{crit},i}} = \class{term-rcrit-mom}{\left(\frac{2}{\class{sym-gammagas}{\gamma}+1} + \frac{\class{sym-carry}{\gamma_{\text{co}}}\class{sym-wi}{w_{i-1}}^2}{\frac{2\class{sym-gammagas}{\gamma}}{\class{sym-gammagas}{\gamma}-1}\class{sym-rgas}{R_{\text{gas}}}\class{sym-ti}{T_{i-1}}}\right)^{\class{sym-gammagas}{\gamma}/(\class{sym-gammagas}{\gamma}-1)}}.
 $$
+
+```{raw} html
+<div class="eq-code-bar" id="eq-pressure-march">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="pressure-march" data-code-line="321">labyrinth_seal.py:292–469 · _march &amp; bisection</button>
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="ideal-gas" data-code-line="1504">gas_model.py:1502–1519 · throttle &amp; critical_pr</button>
+</div>
+```
 
   An outer bisection on $\class{sym-mdot}{\dot{m}} \in [0, 5\class{sym-mdotv}{\dot{m}_{\text{Vermes}}}]$ (`MAX_LEAKAGE_ITERATIONS = 200`, restarting if the bracket closes above its upper bound) terminates when either:
   1. **Unchoked:** $|p[\class{sym-nt}{N_t}] - \class{sym-pout}{p_{\text{out}}}| / \class{sym-pout}{p_{\text{out}}} < 10^{-5}$, or
   2. **Choked:** the last throttle sits within $0.5\%$ of $\class{sym-rcriti}{r_{\text{crit},N_t}}$ while $p[\class{sym-nt}{N_t}] > \class{sym-pout}{p_{\text{out}}}$, or the bracket closes on the choke onset of the last throttle (which handles tabulated `RealGas` curves whose sonic point lies slightly below the flux maximum).
 
 <details class="deriv-drawer">
-<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: Vermes choked ratio, carry-over throttle velocity &amp; momentum-augmented critical PR</span><span class="pill-badge">labyrinth_seal.py:213–375, gas_model.py:1502–1519</span></summary>
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: Vermes choked ratio, carry-over throttle velocity &amp; momentum-augmented critical PR</span><button type="button" class="pill-badge code-ref-btn" data-code-id="vermes-closures" data-code-line="225">labyrinth_seal.py:213–375, gas_model.py:1502–1519</button></summary>
 <div class="deriv-body">
 
 <div class="derivation-step">
@@ -373,9 +392,9 @@ $$
 </figure>
 ```
 
-### 3.2 Circumferential Swirl & Wall-Shear Balance (`_solve_swirl_velocities`, lines 471–569)
+### 3.2 Circumferential Swirl & Wall-Shear Balance (`_solve_swirl_velocities`)
 
-Leakage alone does not destabilize a rotor—**circumferential gas swirl** $\class{sym-vi}{V_i}$ does. Gas enters tooth 1 with inlet preswirl $\class{sym-v0}{V_0} = \class{sym-preswirl}{\text{preswirl}}\cdot(\class{sym-bigomega}{\Omega}\class{sym-r}{R})$ (`_solve_base_flow`, line 165). Setting $\partial_{\class{sym-time}{t}} = \partial_{\class{sym-theta}{\theta}} = 0$ in the parent tangential momentum balance gives the steady equation solved by `brentq` on $[-\class{sym-a}{a_i}, +\class{sym-a}{a_i}]$ in each interior cavity $i = 1 \dots \class{sym-nt}{N_t}-1$ (lines 540–566):
+Leakage alone does not destabilize a rotor—**circumferential gas swirl** $\class{sym-vi}{V_i}$ does. Gas enters tooth 1 with inlet preswirl $\class{sym-v0}{V_0} = \class{sym-preswirl}{\text{preswirl}}\cdot(\class{sym-bigomega}{\Omega}\class{sym-r}{R})$ (`_solve_base_flow`, <button type="button" class="inline-code-ref" data-code-id="solver-entry" data-code-line="165">line 165</button>). Setting $\partial_{\class{sym-time}{t}} = \partial_{\class{sym-theta}{\theta}} = 0$ in the parent tangential momentum balance gives the steady equation solved by `brentq` on $[-\class{sym-a}{a_i}, +\class{sym-a}{a_i}]$ in each interior cavity $i = 1 \dots \class{sym-nt}{N_t}-1$ (<button type="button" class="inline-code-ref" data-code-id="swirl-wall-shear" data-code-line="540">labyrinth_seal.py:540–566</button>):
 
 $$
 \class{term-swirl-conv}{\class{sym-mdot}{\dot{m}}\left(\class{sym-vi}{V_i} - \class{sym-vin}{V_{\text{in},i}}\right)}
@@ -384,10 +403,16 @@ $$
 \class{sym-vout}{V_{\text{out},i}} = \class{term-jk-mix}{(1 - \class{sym-mf}{m_f})\class{sym-vin}{V_{\text{in},i}} + \class{sym-mf}{m_f}\class{sym-vi}{V_i}},
 $$
 
+```{raw} html
+<div class="eq-code-bar" id="eq-swirl-balance">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="swirl-wall-shear" data-code-line="540">labyrinth_seal.py:486–569 · _solve_swirl_velocities</button>
+</div>
+```
+
 with $\class{sym-vin}{V_{\text{in},i}} = \class{sym-vout}{V_{\text{out},i-1}}$. In the classic model (`use_jenny_kanki=False`), $\class{sym-mf}{m_f} = 1$ and $\class{sym-kout}{k_{\text{out},i}} = 1$, so the jet leaves cavity $i$ fully mixed at $\class{sym-vout}{V_{\text{out},i}} = \class{sym-vi}{V_i}$. With `use_jenny_kanki=True`, only fraction $\class{sym-mf}{m_f}$ mixes with the cavity vortex (`kout[0] = 0.0`, `kout[i] = vout[i] / v[i]`).
 
 <details class="deriv-drawer">
-<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: steady swirl equilibrium, two-point Sutherland viscosity &amp; Jenny–Kanki mixing</span><span class="pill-badge">labyrinth_seal.py:486–569</span></summary>
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: steady swirl equilibrium, two-point Sutherland viscosity &amp; Jenny–Kanki mixing</span><button type="button" class="pill-badge code-ref-btn" data-code-id="swirl-wall-shear" data-code-line="518">labyrinth_seal.py:486–569</button></summary>
 <div class="deriv-body">
 
 <div class="derivation-step">
@@ -450,7 +475,7 @@ When the rotor whirls off-center by eccentricity $\class{sym-ecc}{e}$, cavity sw
 
 ## 4. First Order: Linearized Perturbation, Block-Tridiagonal System & Dynamic Coefficients
 
-**Separation of rotor speed $\class{sym-bigomega}{\Omega}$ and whirl frequency $\class{sym-omega}{\omega}$:** The steady base flow and its two Jacobian tables $\class{sym-cg}{\text{cg}[0..8, i]}$ (continuity, `labyrinth_seal.py:570–591`) and $\class{sym-cx}{\text{cx}[0..7, i]}$ (tangential momentum, `lines 593–625`) depend **only** on rotor speed $\class{sym-bigomega}{\Omega}$. The whirl frequency $\class{sym-omega}{\omega}$ enters **only** in `_assemble_perturbation_system()` (lines 627–730) and `_solve_perturbation_system()` (lines 732–789).
+**Separation of rotor speed $\class{sym-bigomega}{\Omega}$ and whirl frequency $\class{sym-omega}{\omega}$:** The steady base flow and its two Jacobian tables $\class{sym-cg}{\text{cg}[0..8, i]}$ (continuity, <button type="button" class="inline-code-ref" data-code-id="gradient-tables" data-code-line="570">labyrinth_seal.py:570–591</button>) and $\class{sym-cx}{\text{cx}[0..7, i]}$ (tangential momentum, <button type="button" class="inline-code-ref" data-code-id="gradient-tables" data-code-line="593">lines 593–625</button>) depend **only** on rotor speed $\class{sym-bigomega}{\Omega}$. The whirl frequency $\class{sym-omega}{\omega}$ enters **only** in `_assemble_perturbation_system()` (<button type="button" class="inline-code-ref" data-code-id="perturbation-system" data-code-line="663">lines 642–730</button>) and `_solve_perturbation_system()` (<button type="button" class="inline-code-ref" data-code-id="perturbation-system" data-code-line="741">lines 732–789</button>).
 
 Perturbing the clearance around $\class{sym-cr}{C_r}$ as $\class{sym-hfilm}{H_i} = \class{sym-cr}{C_r} + \class{sym-h1}{h_1}(\class{sym-theta}{\theta}, \class{sym-time}{t})$, cavity pressure as $\class{sym-pi}{p_i} + \class{sym-p1}{p'_i}(\class{sym-theta}{\theta}, \class{sym-time}{t})$, and swirl as $\class{sym-vi}{V_i} + \class{sym-v1}{v'_i}(\class{sym-theta}{\theta}, \class{sym-time}{t})$ linearizes the two cavity control-volume equations into:
 
@@ -468,8 +493,15 @@ $$
 \end{aligned}
 $$
 
+```{raw} html
+<div class="eq-code-bar" id="eq-perturbation">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="gradient-tables" data-code-line="570">labyrinth_seal.py:570–625 · cg &amp; cx Jacobians</button>
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-system" data-code-line="663">labyrinth_seal.py:642–789 · 8×8 assembly &amp; LU</button>
+</div>
+```
+
 <details class="deriv-drawer">
-<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: Neumann linearization (<code>cg</code>, <code>cx</code>), 4-harmonic reduction (<code>cf₁..cf₉</code>) &amp; LU force extraction</span><span class="pill-badge">labyrinth_seal.py:570–789</span></summary>
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: Neumann linearization (<code>cg</code>, <code>cx</code>), 4-harmonic reduction (<code>cf₁..cf₉</code>) &amp; LU force extraction</span><button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-system" data-code-line="663">labyrinth_seal.py:570–789</button></summary>
 <div class="deriv-body">
 
 <div class="derivation-step">
@@ -561,8 +593,14 @@ $$
 + \begin{bmatrix} \class{sym-cxx}{c_{xx}}(\class{sym-omega}{\omega}) & \class{sym-cxy}{c_{xy}}(\class{sym-omega}{\omega}) \\ -\class{sym-cxy}{c_{xy}}(\class{sym-omega}{\omega}) & \class{sym-cxx}{c_{xx}}(\class{sym-omega}{\omega}) \end{bmatrix} \begin{bmatrix} \dot{x} \\ \dot{y} \end{bmatrix}}.
 $$
 
+```{raw} html
+<div class="eq-code-bar" id="eq-force-model">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="perturbation-system" data-code-line="761">labyrinth_seal.py:756–789 · LU force extraction</button>
+</div>
+```
+
 - **Signs & physics:** Negative direct stiffness ($\class{sym-kxx}{k_{xx}} < 0$) is typical of labyrinth gas seals—they are slightly decentering and carry no static rotor load. Positive $\class{sym-kxy}{k_{xy}} > 0$ drives forward whirl, while positive $\class{sym-cxx}{c_{xx}} > 0$ damps it; net stability at forward whirl frequency $\class{sym-omega}{\omega}$ is governed by effective damping $\class{sym-ceff}{C_{\text{eff}}(\omega)} = \class{sym-cxx}{c_{xx}} - \class{sym-kxy}{k_{xy}}/\class{sym-omega}{\omega}$.
-- **Why $\class{sym-mxx}{m_{xx}} = 0$ and 2-D tables:** As $\class{sym-omega}{\omega}$ grows, gas compressibility inside the cavities makes $\class{sym-kxx}{k_{xx}}(\class{sym-omega}{\omega})$ drop more negative while $\class{sym-cxx}{c_{xx}}(\class{sym-omega}{\omega})$ rises. Rather than fitting an approximate added mass, `LabyrinthSeal(..., frequency=...)` stores a 2-D `(speed, frequency)` table directly via `solve_grid()` (`labyrinth_seal.py:149–160, 1075–1105`) for `Rotor.run_modal(..., matched_whirl=True)` and `run_freq_response()`. Omitting `frequency=` evaluates the synchronous diagonal $\class{sym-omega}{\omega} = \class{sym-bigomega}{\Omega}$.
+- **Why $\class{sym-mxx}{m_{xx}} = 0$ and 2-D tables:** As $\class{sym-omega}{\omega}$ grows, gas compressibility inside the cavities makes $\class{sym-kxx}{k_{xx}}(\class{sym-omega}{\omega})$ drop more negative while $\class{sym-cxx}{c_{xx}}(\class{sym-omega}{\omega})$ rises. Rather than fitting an approximate added mass, `LabyrinthSeal(..., frequency=...)` stores a 2-D `(speed, frequency)` table directly via `solve_grid()` (<button type="button" class="inline-code-ref" data-code-id="solver-entry" data-code-line="149">labyrinth_seal.py:149–160</button>, <button type="button" class="inline-code-ref" data-code-id="element-assembly" data-code-line="1074">1065–1115</button>) for `Rotor.run_modal(..., matched_whirl=True)` and `run_freq_response()`. Omitting `frequency=` evaluates the synchronous diagonal $\class{sym-omega}{\omega} = \class{sym-bigomega}{\Omega}$.
 
 ```{raw} html
 <figure class="figure-card">
@@ -614,13 +652,13 @@ Element                  (ross/element.py)
 
 | Pipeline Stage | Class & Method | Key Responsibility | Source Lines |
 |---|---|---|---|
-| **0. Gas setup** | `extract_gas_properties()`, `IdealGas`, `RealGas` | Inlet `ccp.State` properties, perfect-gas relations, or 120-pt inlet isentrope table | `gas_model.py:58–97, 1469–1730` |
-| **1. Solver entry & reset** | `LabyrinthSolver.solve`, `solve_row`, `solve_grid`, `_reset_state` | Base-flow reuse across whirl frequencies, `multiprocessing` grid, fresh state arrays | `labyrinth_seal.py:127–207` |
-| **2. Vermes seed** | `_solve_choked_flow_function()`, `_vermes_leakage()` | $\class{sym-cd}{C_d}(\class{sym-tw}{t}/\class{sym-cr}{C_r})$, carry-over $\class{sym-carry}{\gamma_{\text{co}}}$ guard, Vermes choked ratio & $\class{sym-mdotv}{\dot{m}_{\text{Vermes}}}$ | `labyrinth_seal.py:213–290` |
-| **3. Pressure march** | `_throttle_pressure_ratio()`, `_critical_pr()`, `_march()`, `_solve_pressure_distribution()` | Per-tooth `brentq` throttle balance, momentum-augmented $\class{sym-rcriti}{r_{\text{crit},i}}$, bounded leakage bisection | `labyrinth_seal.py:292–469` |
-| **4. Swirl & gradients** | `_solve_swirl_velocities()` | Sutherland viscosity, Blasius shear `brentq`, Jenny–Kanki mixing, `cg[0..8]` & `cx[0..7]` | `labyrinth_seal.py:471–625` |
-| **5. Perturbation & LU** | `_assemble_perturbation_system()`, `_solve_perturbation_system()` | Block-tridiagonal $8\class{sym-ncav}{N_{\text{cav}}} \times 8\class{sym-ncav}{N_{\text{cav}}}$ assembly, `cond(A)` guard, 2-RHS `lu_solve` | `labyrinth_seal.py:627–789` |
-| **6. Element assembly** | `LabyrinthSeal.__init__()` | `@check_units`, gas backend selection, parallel `solve_frequencies`, 1-D/2-D `SealElement` table | `labyrinth_seal.py:949–1115` |
+| **0. Gas setup** | `extract_gas_properties()`, `IdealGas`, `RealGas` | Inlet `ccp.State` properties, perfect-gas relations, or 120-pt inlet isentrope table | <button type="button" class="inline-code-ref" data-code-id="ideal-gas" data-code-line="1480">gas_model.py:1480–1561</button>, <button type="button" class="inline-code-ref" data-code-id="real-gas" data-code-line="1596">1596–1730</button> |
+| **1. Solver entry & reset** | `LabyrinthSolver.solve`, `solve_row`, `solve_grid`, `_reset_state` | Base-flow reuse across whirl frequencies, `multiprocessing` grid, fresh state arrays | <button type="button" class="inline-code-ref" data-code-id="solver-entry" data-code-line="119">labyrinth_seal.py:119–189</button> |
+| **2. Vermes seed** | `_solve_choked_flow_function()`, `_vermes_leakage()` | $\class{sym-cd}{C_d}(\class{sym-tw}{t}/\class{sym-cr}{C_r})$, carry-over $\class{sym-carry}{\gamma_{\text{co}}}$ guard, Vermes choked ratio & $\class{sym-mdotv}{\dot{m}_{\text{Vermes}}}$ | <button type="button" class="inline-code-ref" data-code-id="vermes-closures" data-code-line="213">labyrinth_seal.py:213–290</button> |
+| **3. Pressure march** | `_throttle_pressure_ratio()`, `_critical_pr()`, `_march()`, `_solve_pressure_distribution()` | Per-tooth `brentq` throttle balance, momentum-augmented $\class{sym-rcriti}{r_{\text{crit},i}}$, bounded leakage bisection | <button type="button" class="inline-code-ref" data-code-id="pressure-march" data-code-line="292">labyrinth_seal.py:292–469</button> |
+| **4. Swirl & gradients** | `_solve_swirl_velocities()` | Sutherland viscosity, Blasius shear `brentq`, Jenny–Kanki mixing, `cg[0..8]` & `cx[0..7]` | <button type="button" class="inline-code-ref" data-code-id="swirl-wall-shear" data-code-line="486">labyrinth_seal.py:486–569</button>, <button type="button" class="inline-code-ref" data-code-id="gradient-tables" data-code-line="570">570–625</button> |
+| **5. Perturbation & LU** | `_assemble_perturbation_system()`, `_solve_perturbation_system()` | Block-tridiagonal $8\class{sym-ncav}{N_{\text{cav}}} \times 8\class{sym-ncav}{N_{\text{cav}}}$ assembly, `cond(A)` guard, 2-RHS `lu_solve` | <button type="button" class="inline-code-ref" data-code-id="perturbation-system" data-code-line="642">labyrinth_seal.py:642–789</button> |
+| **6. Element assembly** | `LabyrinthSeal.__init__()` | `@check_units`, gas backend selection, parallel `solve_frequencies`, 1-D/2-D `SealElement` table | <button type="button" class="inline-code-ref" data-code-id="element-assembly" data-code-line="1065">labyrinth_seal.py:1065–1115</button> |
 
 ### Ideal vs. Real Dense-Gas Comparison
 
@@ -792,7 +830,7 @@ fig.show()</textarea>
 - **Single-control-volume (1-CV) cavity model:** Treats each cavity as one bulk swirl velocity $\class{sym-vi}{V_i}$ {cite}`childs1986iwatsubo` rather than splitting jet and vortex zones as in Scharrer's two-control-volume model {cite}`scharrer1988theory`; `use_jenny_kanki=True` partially recovers jet-vs-cavity momentum lag.
 - **Isentropic throttle vs. isothermal storage:** Steady cavity pressures and temperatures follow an isentrope across teeth, while unsteady cavity density storage $\class{sym-cg0}{\text{cg}_0} = \class{sym-acav}{A}(\partial\rho/\partial p)_T$ is linearized isothermally without an explicit cavity energy perturbation equation.
 - **Single-phase 1-D real-gas table:** `RealGas` tabulates only the inlet isentrope down to $0.5\,\class{sym-pout}{p_{\text{out}}}$; if that isentrope crosses a phase boundary (condensation dome), construction raises `RuntimeError`.
-- **Uniform geometry & conditioning guard:** All teeth share one clearance $\class{sym-cr}{C_r}$, pitch $\class{sym-li}{L_i}$, height $\class{sym-b}{B}$, and tip width $\class{sym-tw}{t}$ (`n_teeth >= 2`, $\class{sym-carry}{\gamma_{\text{co}}} < 1$). High-pressure or large-$\class{sym-nt}{N_t}$ perturbation matrices trigger a warning when $\class{sym-cond}{\kappa(\mathbf{A})} \ge 10^6$ and raise `ValueError` when $\class{sym-cond}{\kappa(\mathbf{A})} \ge 3\times 10^8$ (`labyrinth_seal.py:746–754`).
+- **Uniform geometry & conditioning guard:** All teeth share one clearance $\class{sym-cr}{C_r}$, pitch $\class{sym-li}{L_i}$, height $\class{sym-b}{B}$, and tip width $\class{sym-tw}{t}$ (`n_teeth >= 2`, $\class{sym-carry}{\gamma_{\text{co}}} < 1$). High-pressure or large-$\class{sym-nt}{N_t}$ perturbation matrices trigger a warning when $\class{sym-cond}{\kappa(\mathbf{A})} \ge 10^6$ and raise `ValueError` when $\class{sym-cond}{\kappa(\mathbf{A})} \ge 3\times 10^8$ (<button type="button" class="inline-code-ref" data-code-id="perturbation-system" data-code-line="746">labyrinth_seal.py:746–754</button>).
 - **Zero added mass:** Added-mass matrices are identically zero ($\class{sym-mxx}{m_{xx}} = 0$); use `frequency=` when accurate subsynchronous whirl-frequency dependence is needed.
 
 ---
@@ -804,6 +842,7 @@ fig.show()</textarea>
 ```
 
 ```{raw} html
+<script src="../_static/ross-code-inspector.js"></script>
 <script src="../_static/labyrinth-seal.js"></script>
 <script src="../_static/ross-pyodide.js"></script>
 ```

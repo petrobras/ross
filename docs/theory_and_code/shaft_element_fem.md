@@ -1,24 +1,36 @@
 # Finite Element Modeling of the Shaft (`ShaftElement`)
 
-How ROSS discretizes a continuous spinning rotor shaft into 2-node, 12-DOF conical Timoshenko beam elements—from beam kinematics, step-by-step shape function derivation, and consistent mass distribution through Lagrange’s equations to the exact `M()`, `K()`, `G()`, and `C()` matrices in `ross/shaft_element.py` and global assembly in `ross/rotor_assembly.py`.
+This walkthrough pairs the **conical hollow Timoshenko rotating-beam finite element theory** {cite}`genta1988conical,nelson1980finite,friswell2010dynamics,cowper1966shear,Hutchingson2001` with its **exact implementation** in `ross/shaft_element.py` and global rotor assembly in `ross/rotor_assembly.py`. [tutorial_modeling_part_1](../user_guide/tutorial_modeling_part_1.ipynb) covers building rotor models with `ShaftElement`; this page traces the beam kinematics, shape-function derivation, consistent mass distribution, Lagrange energy formulation, closed-form `M()`, `K()`, `G()`, and `C()` matrices, `DualDiameterShaftElement`, and global matrix stamping line by line.
+
+**Notation.** $\class{sym-l}{L}$ element length, $\class{sym-z}{z}$ axial spin-axis coordinate, $\class{sym-xi}{\xi} = \class{sym-z}{z}/\class{sym-l}{L} \in [0, 1]$ normalized coordinate, $(\class{sym-odl}{d_{ol}}, \class{sym-idl}{d_{il}})$ and $(\class{sym-odr}{d_{or}}, \class{sym-idr}{d_{ir}})$ left/right outer and inner diameters, $\class{sym-rdiam}{r} = d_i/d_o$ mean diameter ratio, $\class{sym-area}{A(\xi)}$ and $\class{sym-ie}{I(\xi)}$ cross-sectional area and transverse second moment of area (left values $\class{sym-al}{A_l}, \class{sym-iel}{I_l}$; right values $\class{sym-ar}{A_r}, \class{sym-ier}{I_r}$; mid-element values $\class{sym-area}{A}, \class{sym-ie}{I_e}$; end-averaged $\class{sym-ae}{A_e}, \class{sym-je}{J_e}$), conical taper coefficients $\class{sym-taper}{a_1, b_1, a_2, b_2, \gamma, \delta}$, material properties $(\class{sym-rho}{\rho}, \class{sym-emod}{E}, \class{sym-gs}{G_s}, \class{sym-nu}{\nu})$, shear factor $\class{sym-kappa}{\kappa}$, dimensionless shear parameter $\class{sym-phi}{\Phi}$, slenderness ratio $\class{sym-sld}{\text{sld}}$, nodal displacements $(\class{sym-ux}{u_x}, \class{sym-uy}{u_y}, \class{sym-uz}{u_z})$ and rotations $(\class{sym-alpha}{\alpha}, \class{sym-beta}{\beta}, \class{sym-theta}{\theta})$ (distinct from Rayleigh damping factors $\class{sym-alphad}{\alpha_d}, \class{sym-betad}{\beta_d}$), spin speed $\class{sym-omega}{\Omega}$, shape functions $\class{sym-psi}{\boldsymbol{\psi}(\xi)}, \class{sym-varphi}{\boldsymbol{\varphi}(\xi)}, \class{sym-na}{\mathbf{N}_a(\xi)}$, axial preload $\class{sym-fa}{F_a}$, static torque $\class{sym-torq}{\mathcal{T}}$, and element matrices $\class{sym-mmat}{\mathbf{M}_e}, \class{sym-kmat}{\mathbf{K}_e}, \class{sym-gmat}{\mathbf{G}_e}, \class{sym-cmat}{\mathbf{C}_e}, \class{sym-kst}{\mathbf{K}_{st}}$.
+
+```{raw} html
+<div class="eq-hover-hint"><span>Hover any underlined symbol or equation term to inspect its meaning and units; click any <code>&lt;/&gt;</code> code citation to inspect the matching ROSS Python lines side by side (or open <strong>? Symbols &amp; Subscripts</strong> in the bottom-right corner).</span></div>
+```
 
 ---
 
 ## 1. From Continuous Shaft to Finite Elements
 
-A real turbomachinery shaft has stepped diameters, hollow bores, tapers, shrink-fitted impellers, and discrete bearing supports. Closed-form analytical solutions of the partial differential equations of motion exist only for uniform shafts with idealized boundary conditions. The **Finite Element Method (FEM)** overcomes this by slicing the shaft axially along the spin axis $z$ into $N$ connected segments—each represented in ROSS by a `ShaftElement`.
+A real turbomachinery shaft has stepped diameters, hollow bores, tapers, shrink-fitted impellers, and discrete bearing supports. Closed-form analytical solutions of the partial differential equations of motion exist only for uniform shafts with idealized boundary conditions. The **Finite Element Method (FEM)** overcomes this by slicing the shaft axially along the spin axis $\class{sym-z}{z}$ into $N$ connected segments—each represented in ROSS by a `ShaftElement`.
 
-Inside each element of length $L$, the continuous displacement fields $(u_x, u_y, u_z, \alpha, \beta, \theta)$ are approximated by smooth polynomial *shape functions* interpolated solely from the displacements and rotations at the element’s two end nodes (node $0$ at $z = 0$ and node $1$ at $z = L$). Each node carries **6 degrees of freedom (DOFs)**, giving a **12-DOF element** whose local coordinate vector is:
+Inside each element of length $\class{sym-l}{L}$, the continuous displacement fields $(\class{sym-ux}{u_x}, \class{sym-uy}{u_y}, \class{sym-uz}{u_z}, \class{sym-alpha}{\alpha}, \class{sym-beta}{\beta}, \class{sym-theta}{\theta})$ are approximated by smooth polynomial *shape functions* interpolated solely from the displacements and rotations at the element’s two end nodes (node $0$ at $\class{sym-z}{z} = 0$ and node $1$ at $\class{sym-z}{z} = \class{sym-l}{L}$). Each node carries **6 degrees of freedom (DOFs)**, giving a **12-DOF element** whose local coordinate vector (`dof_mapping()`, <button type="button" class="inline-code-ref" data-code-id="dof-mapping" data-code-line="500">shaft_element.py:474–513</button>) is:
 
 $$
-\mathbf{q}_e = \begin{bmatrix} x_0 & y_0 & z_0 & \alpha_0 & \beta_0 & \theta_0 & x_1 & y_1 & z_1 & \alpha_1 & \beta_1 & \theta_1 \end{bmatrix}^T
+\class{sym-qe}{\mathbf{q}_e} = \class{term-dof-vec}{\begin{bmatrix} \class{sym-ux}{x_0} & \class{sym-uy}{y_0} & \class{sym-uz}{z_0} & \class{sym-alpha}{\alpha_0} & \class{sym-beta}{\beta_0} & \class{sym-theta}{\theta_0} & \class{sym-ux}{x_1} & \class{sym-uy}{y_1} & \class{sym-uz}{z_1} & \class{sym-alpha}{\alpha_1} & \class{sym-beta}{\beta_1} & \class{sym-theta}{\theta_1} \end{bmatrix}^T}
 $$
+
+```{raw} html
+<div class="eq-code-bar" id="eq-dof-vector">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="dof-mapping" data-code-line="32">shaft_element.py:21–38, 474–513 · 12-DOF ordering</button>
+</div>
+```
 
 ```{raw} html
 <figure class="figure-card">
   <div class="figure-header">
     <h3 class="figure-title">Figure 1 · 2-Node, 12-DOF Conical Hollow <code>ShaftElement</code></h3>
-    <span class="pill-badge">shaft_element.py:21–38</span>
+    <button type="button" class="pill-badge code-ref-btn" data-code-id="dof-mapping" data-code-line="500">shaft_element.py:21–38, 474–513</button>
   </div>
   <div class="figure-body">
     <svg viewBox="0 0 760 285" width="100%" role="img" aria-label="2-node 12-DOF conical hollow shaft element diagram">
@@ -93,127 +105,179 @@ $$
 
 | Local Index | Key in `dof_mapping()` | Physical Meaning | Subspace / Coupling |
 |---|---|---|---|
-| `0, 6` | `x_0, x_1` | Horizontal translation ($x$) | Bending in $xz$-plane (coupled with $\beta$) |
-| `1, 7` | `y_0, y_1` | Vertical translation ($y$) | Bending in $yz$-plane (coupled with $\alpha$) |
-| `2, 8` | `z_0, z_1` | Axial translation ($z$) | Axial bar (uncoupled in linear shaft) |
-| `3, 9` | `alpha_0, alpha_1` | Rotation about $x$-axis ($\alpha$) | Bending in $yz$-plane ($\alpha \approx -\partial y/\partial z$) |
-| `4, 10` | `beta_0, beta_1` | Rotation about $y$-axis ($\beta$) | Bending in $xz$-plane ($\beta \approx +\partial x/\partial z$) |
-| `5, 11` | `theta_0, theta_1` | Torsional twist about $z$-axis ($\theta$) | Torsion bar (uncoupled in linear shaft) |
+| `0, 6` | `x_0, x_1` | Horizontal translation ($\class{sym-ux}{x}$) | Bending in $xz$-plane (coupled with $\class{sym-beta}{\beta}$) |
+| `1, 7` | `y_0, y_1` | Vertical translation ($\class{sym-uy}{y}$) | Bending in $yz$-plane (coupled with $\class{sym-alpha}{\alpha}$) |
+| `2, 8` | `z_0, z_1` | Axial translation ($\class{sym-uz}{z}$) | Axial bar (uncoupled in linear shaft) |
+| `3, 9` | `alpha_0, alpha_1` | Rotation about $x$-axis ($\class{sym-alpha}{\alpha}$) | Bending in $yz$-plane ($\class{sym-alpha}{\alpha} \approx -\partial\class{sym-uy}{y}/\partial\class{sym-z}{z}$) |
+| `4, 10` | `beta_0, beta_1` | Rotation about $y$-axis ($\class{sym-beta}{\beta}$) | Bending in $xz$-plane ($\class{sym-beta}{\beta} \approx +\partial\class{sym-ux}{x}/\partial\class{sym-z}{z}$) |
+| `5, 11` | `theta_0, theta_1` | Torsional twist about $z$-axis ($\class{sym-theta}{\theta}$) | Torsion bar (uncoupled in linear shaft) |
 
 ---
 
-## 2. Timoshenko Beam Kinematics, Shear $\Phi$, and Taper
+## 2. Timoshenko Beam Kinematics, Shear Φ, and Taper
 
-In classical **Euler–Bernoulli** beam theory, cross-sections remain plane and *perpendicular* to the deformed centerline, so transverse shear deformation is neglected ($\gamma = 0$). For stubby industrial rotor segments (where $L/d_o$ is small or hollow walls are thick), shear deformation softens the shaft noticeably and rotary inertia lowers higher natural frequencies.
+In classical **Euler–Bernoulli** beam theory, cross-sections remain plane and *perpendicular* to the deformed centerline, so transverse shear deformation is neglected ($\class{sym-gamxz}{\gamma_{xz}} = \class{sym-gamyz}{\gamma_{yz}} = 0$). For stubby industrial rotor segments (where $\class{sym-l}{L}/\class{sym-odl}{d_o}$ is small or hollow walls are thick), shear deformation softens the shaft noticeably and rotary inertia lowers higher natural frequencies.
 
-ROSS defaults to **Timoshenko beam theory** (`shear_effects=True`, `rotary_inertia=True`), where cross-sections remain plane but rotate by an independent angle $(\beta, \alpha)$ that differs from the centerline slope by the transverse shear angle $(\gamma_{xz}, \gamma_{yz})$:
-
-$$
-\frac{\partial u_x}{\partial z} = \beta + \gamma_{xz}, \qquad \frac{\partial u_y}{\partial z} = -\alpha + \gamma_{yz}
-$$
-
-### The Dimensionless Shear Parameter $\Phi$
-
-Following Friswell et al. (2010), the relative importance of shear flexibility to bending flexibility is captured by a single dimensionless number $\Phi$ (`self.phi` in `shaft_element.py:303`):
+ROSS defaults to **Timoshenko beam theory** (`shear_effects=True`, `rotary_inertia=True`), where cross-sections remain plane but rotate by an independent angle $(\class{sym-beta}{\beta}, \class{sym-alpha}{\alpha})$ that differs from the centerline slope by the transverse shear angle $(\class{sym-gamxz}{\gamma_{xz}}, \class{sym-gamyz}{\gamma_{yz}})$:
 
 $$
-\Phi = \frac{12 E I_e}{\kappa G_s A L^2}
+\class{term-kin-xz}{\frac{\partial \class{sym-ux}{u_x}}{\partial \class{sym-z}{z}} = \class{sym-beta}{\beta} + \class{sym-gamxz}{\gamma_{xz}}},
+\qquad
+\class{term-kin-yz}{\frac{\partial \class{sym-uy}{u_y}}{\partial \class{sym-z}{z}} = -\class{sym-alpha}{\alpha} + \class{sym-gamyz}{\gamma_{yz}}}.
 $$
 
-where $E$ is Young’s modulus, $G_s$ is the shear modulus, $A$ and $I_e$ are the mid-element cross-sectional area and second moment of area, $L$ is the element length, and $\kappa$ is the Timoshenko shear correction factor. When `shear_effects=False`, ROSS sets $\Phi = 0$, recovering Euler–Bernoulli theory cleanly without branching the matrix formulas.
+### The Dimensionless Shear Parameter Φ & Shear Factor κ
 
-For a hollow circular cross-section with diameter ratio $r = d_i / d_o$ and Poisson’s ratio $\nu$, ROSS uses **Cowper’s (1966)** shear factor by default (`shear_method_calc="cowper"`, `shaft_element.py:292–295`):
+Following Friswell et al. {cite}`friswell2010dynamics`, the relative importance of shear flexibility to bending flexibility is captured by a single dimensionless number $\class{sym-phi}{\Phi}$ (`self.phi`, <button type="button" class="inline-code-ref" data-code-id="shear-phi" data-code-line="303">shaft_element.py:303</button>), inversely proportional to the beam slenderness ratio $\class{sym-sld}{\text{sld}}$ (`self.slenderness_ratio`, <button type="button" class="inline-code-ref" data-code-id="taper-geometry" data-code-line="260">line 260</button>):
 
 $$
-\kappa_{\text{Cowper}} = \frac{6 (1 + \nu)(1 + r^2)^2}{(7 + 6\nu)(1 + r^2)^2 + (20 + 12\nu)r^2}
+\class{sym-phi}{\Phi} = \class{term-phi-def}{\frac{12\,\class{sym-emod}{E}\,\class{sym-ie}{I_e}}{\class{sym-kappa}{\kappa}\,\class{sym-gs}{G_s}\,\class{sym-area}{A}\,\class{sym-l}{L}^2}},
+\qquad
+\class{sym-sld}{\text{sld}} = \class{term-sld}{\frac{\class{sym-gs}{G_s}\,\class{sym-area}{A}\,\class{sym-l}{L}^2}{\class{sym-emod}{E}\,\class{sym-ie}{I_e}}} = \frac{12}{\class{sym-kappa}{\kappa}\,\class{sym-phi}{\Phi}}.
 $$
 
-:::{note}
-`ShaftElement` defaults to `shear_method_calc="cowper"` ($\kappa \approx 0.886$ for solid steel with $\nu = 0.30$), which is recommended for general rotordynamic models. An alternative `"hutchinson"` option is also implemented in `shaft_element.py:281–288`.
-:::
+When `shear_effects=False`, ROSS sets $\class{sym-phi}{\Phi} = 0$, recovering Euler–Bernoulli theory cleanly without branching the matrix formulas. For a hollow circular cross-section with mean diameter ratio $\class{sym-rdiam}{r} = d_i / d_o$ and Poisson’s ratio $\class{sym-nu}{\nu}$, ROSS implements **Cowper’s (1966)** {cite}`cowper1966shear` formula by default (`shear_method_calc="cowper"`, <button type="button" class="inline-code-ref" data-code-id="shear-phi" data-code-line="291">lines 291–295</button>) and **Hutchinson’s (2001)** {cite}`Hutchingson2001` formula as an option (`shear_method_calc="hutchinson"`, <button type="button" class="inline-code-ref" data-code-id="shear-phi" data-code-line="283">lines 283–286</button>):
+
+$$
+\class{sym-kappa}{\kappa_{\text{Cowper}}} = \class{term-kappa-cowper}{\frac{6(1 + \class{sym-nu}{\nu})(1 + \class{sym-rdiam}{r}^2)^2}{(7 + 6\class{sym-nu}{\nu})(1 + \class{sym-rdiam}{r}^2)^2 + (20 + 12\class{sym-nu}{\nu})\class{sym-rdiam}{r}^2}},
+\qquad
+\class{sym-kappa}{\kappa_{\text{Hutchinson}}} = \class{term-kappa-hutch}{\frac{6(1 + \class{sym-nu}{\nu})(1 + \class{sym-rdiam}{r}^2)^2}{(7 + 12\class{sym-nu}{\nu} + 4\class{sym-nu}{\nu}^2)(1 + \class{sym-rdiam}{r}^2)^2 + 4(5 + 6\class{sym-nu}{\nu} + 2\class{sym-nu}{\nu}^2)\class{sym-rdiam}{r}^2}}.
+$$
+
+```{raw} html
+<div class="eq-code-bar" id="eq-shear-phi">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="shear-phi" data-code-line="291">shaft_element.py:271–308 · Cowper/Hutchinson κ &amp; Φ</button>
+</div>
+```
+
+For solid steel ($\class{sym-rdiam}{r} = 0$, $\class{sym-nu}{\nu} = 0.30$), Cowper gives $\class{sym-kappa}{\kappa} \approx 0.886$ while Hutchinson gives $\class{sym-kappa}{\kappa} \approx 0.712$; `"cowper"` is the recommended default for general rotordynamic models.
 
 ### Conical Taper Geometry (Genta & Gugliotta, 1988)
 
-Unlike many codes that approximate tapers as staircases of cylinders, ROSS’s `ShaftElement` natively models **conical hollow shafts** by allowing left and right diameters $(d_{ol}, d_{il}) \to (d_{or}, d_{ir})$ to vary linearly along the normalized axial coordinate $\xi = z/L \in [0, 1]$. Because $A \propto r^2$ and $I \propto r^4$, the exact cross-sectional properties are polynomials in $\xi$ (`shaft_element.py:226–250`):
+Unlike codes that approximate tapers as staircases of cylinders, `ShaftElement` natively models **conical hollow shafts** {cite}`genta1988conical` by letting outer and inner diameters $(\class{sym-odl}{d_{ol}}, \class{sym-idl}{d_{il}}) \to (\class{sym-odr}{d_{or}}, \class{sym-idr}{d_{ir}})$ vary linearly along $\class{sym-xi}{\xi} = \class{sym-z}{z}/\class{sym-l}{L} \in [0, 1]$. Because $\class{sym-area}{A} \propto r^2$ and $\class{sym-ie}{I} \propto r^4$, the exact cross-sectional properties are polynomials in $\class{sym-xi}{\xi}$ (<button type="button" class="inline-code-ref" data-code-id="taper-geometry" data-code-line="226">shaft_element.py:203–247</button>):
 
 $$
-A(\xi) = A_l \left(1 + a_1 \xi + b_1 \xi^2\right), \qquad I(\xi) = I_l \left(1 + a_2 \xi + b_2 \xi^2 + \gamma \xi^3 + \delta \xi^4\right)
+\class{sym-area}{A(\class{sym-xi}{\xi})} = \class{term-taper-a}{\class{sym-al}{A_l}\left(1 + \class{sym-taper}{a_1}\,\class{sym-xi}{\xi} + \class{sym-taper}{b_1}\,\class{sym-xi}{\xi}^2\right)},
+\qquad
+\class{sym-ie}{I(\class{sym-xi}{\xi})} = \class{term-taper-i}{\class{sym-iel}{I_l}\left(1 + \class{sym-taper}{a_2}\,\class{sym-xi}{\xi} + \class{sym-taper}{b_2}\,\class{sym-xi}{\xi}^2 + \class{sym-taper}{\gamma}\,\class{sym-xi}{\xi}^3 + \class{sym-taper}{\delta}\,\class{sym-xi}{\xi}^4\right)}.
 $$
 
-For a uniform cylindrical shaft ($d_{or} = d_{ol}$, $d_{ir} = d_{il}$), all six taper coefficients vanish ($a_1 = b_1 = a_2 = b_2 = \gamma = \delta = 0$), and every element matrix reduces identically to the standard cylindrical Timoshenko element.
+```{raw} html
+<div class="eq-code-bar" id="eq-taper-poly">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="taper-geometry" data-code-line="226">shaft_element.py:201–269 · conical taper, mass &amp; sld</button>
+</div>
+```
+
+For a uniform cylindrical shaft ($\class{sym-odr}{d_{or}} = \class{sym-odl}{d_{ol}}$, $\class{sym-idr}{d_{ir}} = \class{sym-idl}{d_{il}}$), all six taper coefficients vanish ($\class{sym-taper}{a_1 = b_1 = a_2 = b_2 = \gamma = \delta = 0}$), and every element matrix reduces identically to the standard cylindrical Timoshenko element {cite}`nelson1980finite`.
+
+<details class="deriv-drawer">
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 2-step derivation: conical taper coefficients (a₁..δ), frustum mass m &amp; mid-element (A, I_e)</span><button type="button" class="pill-badge code-ref-btn" data-code-id="taper-geometry" data-code-line="224">shaft_element.py:203–258</button></summary>
+<div class="deriv-body">
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">1</span>Expand linearly varying radii $r_o(\xi) = r_{oj} + \Delta r_o \xi$ and $r_i(\xi) = r_{ij} + \Delta r_i \xi$</div>
+  <p>With $r_{oj} = \class{sym-odl}{d_{ol}}/2$, $\Delta r_o = (\class{sym-odr}{d_{or}} - \class{sym-odl}{d_{ol}})/2$, $r_{ij} = \class{sym-idl}{d_{il}}/2$, and $\Delta r_i = (\class{sym-idr}{d_{ir}} - \class{sym-idl}{d_{il}})/2$, expanding $\class{sym-area}{A(\xi)} = \pi(r_o(\xi)^2 - r_i(\xi)^2)$ and $\class{sym-ie}{I(\xi)} = \frac{\pi}{4}(r_o(\xi)^4 - r_i(\xi)^4)$ by powers of $\class{sym-xi}{\xi}$ yields the exact six scalars stored in <code>ShaftElement.__init__</code> (lines 224–238):</p>
+
+$$
+\begin{aligned}
+\class{sym-taper}{a_1} &= \frac{2\pi(r_{oj}\Delta r_o - r_{ij}\Delta r_i)}{\class{sym-al}{A_l}}, &
+\class{sym-taper}{b_1} &= \frac{\pi(\Delta r_o^2 - \Delta r_i^2)}{\class{sym-al}{A_l}}, \\[4pt]
+\class{sym-taper}{a_2} &= \frac{\pi(r_{oj}^3\Delta r_o - r_{ij}^3\Delta r_i)}{\class{sym-iel}{I_l}}, &
+\class{sym-taper}{b_2} &= \frac{3\pi(r_{oj}^2\Delta r_o^2 - r_{ij}^2\Delta r_i^2)}{2\class{sym-iel}{I_l}}, &
+\class{sym-taper}{\gamma} &= \frac{\pi(r_{oj}\Delta r_o^3 - r_{ij}\Delta r_i^3)}{\class{sym-iel}{I_l}}, &
+\class{sym-taper}{\delta} &= \frac{\pi(\Delta r_o^4 - \Delta r_i^4)}{4\class{sym-iel}{I_l}}.
+\end{aligned}
+$$
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">2</span>Exact frustum mass $\class{sym-mass}{m}$ vs. mid-element shear section $(\class{sym-area}{A}, \class{sym-ie}{I_e})$</div>
+  <p>Integrating $\class{sym-area}{A(\xi)}$ over $\class{sym-xi}{\xi} \in [0, 1]$ gives the exact hollow-frustum mass $\class{sym-mass}{m} = \class{sym-rho}{\rho}\,\frac{\pi \class{sym-l}{L}}{12}\big[(\class{sym-odl}{d_{ol}}^2 + \class{sym-odl}{d_{ol}}\class{sym-odr}{d_{or}} + \class{sym-odr}{d_{or}}^2) - (\class{sym-idl}{d_{il}}^2 + \class{sym-idl}{d_{il}}\class{sym-idr}{d_{ir}} + \class{sym-idr}{d_{ir}}^2)\big]$ (lines 214–217). Meanwhile, the single scalar shear parameter $\class{sym-phi}{\Phi}$ and slenderness ratio $\class{sym-sld}{\text{sld}}$ are evaluated at the midpoint $\class{sym-xi}{\xi} = 1/2$: $\class{sym-area}{A} = \class{sym-area}{A(0.5)}$ and $\class{sym-ie}{I_e} = \class{sym-ie}{I(0.5)}$ (lines 242–247).</p>
+</div>
+
+</div>
+</details>
 
 ---
 
-## 3. Shape Functions $\mathbf{N}(\xi)$ — Where They Come From
+## 3. Shape Functions N(ξ) — Where They Come From
 
-A **shape function** answers a concrete physical question: *if we only know the displacements and rotations at the two ends of an element ($\xi = 0$ and $\xi = 1$), what is the deflected shape $u_x(\xi)$ and cross-section rotation $\beta(\xi)$ everywhere in between?*
+A **shape function** answers a concrete physical question: *if we only know the displacements and rotations at the two ends of an element ($\class{sym-xi}{\xi} = 0$ and $\class{sym-xi}{\xi} = 1$), what is the deflected shape $\class{sym-ux}{u_x}(\class{sym-xi}{\xi})$ and cross-section rotation $\class{sym-beta}{\beta}(\class{sym-xi}{\xi})$ everywhere in between?*
 
-In the $xz$-plane, an element has **4 nodal DOFs**: $\mathbf{q}_{xz} = [x_0,\; \beta_0,\; x_1,\; \beta_1]^T$. Because linear beam equations obey superposition, any deformed shape is simply a weighted sum of **4 unit basis shapes**:
-
-$$
-u_x(\xi) = x_0\,\psi_1(\xi) + \beta_0\,\psi_2(\xi) + x_1\,\psi_3(\xi) + \beta_1\,\psi_4(\xi) = \boldsymbol{\psi}(\xi)\,\mathbf{q}_{xz}
-$$
+In the $xz$-plane, an element has **4 nodal DOFs**: $\class{sym-qxz}{\mathbf{q}_{xz}} = [\class{sym-ux}{x_0},\; \class{sym-beta}{\beta_0},\; \class{sym-ux}{x_1},\; \class{sym-beta}{\beta_1}]^T$. Because linear beam equations obey superposition, any deformed shape is a weighted sum of **4 unit basis shapes**:
 
 $$
-\beta(\xi) = x_0\,\varphi_1(\xi) + \beta_0\,\varphi_2(\xi) + x_1\,\varphi_3(\xi) + \beta_1\,\varphi_4(\xi) = \boldsymbol{\varphi}(\xi)\,\mathbf{q}_{xz}
-$$
-
-Each shape function $\psi_k(\xi)$ is the deflected curve of the shaft when DOF $k$ is set to $1$ and the other three DOFs are clamped at $0$. Here is the 4-step derivation from first principles:
-
-1. **Static Timoshenko beam equilibrium (no interior load):** Inside an element loaded only at its nodes ($p(z) = 0$), shear force $V$ and bending moment $M$ satisfy $\frac{dV}{dz} = 0$ and $\frac{dM}{dz} = V$. Substituting $M = E I \frac{d\beta}{dz}$ and $V = \kappa G_s A \left(\frac{du_x}{dz} - \beta\right)$ gives two coupled ODEs:
-
-$$
-E I \frac{d^3 \beta}{dz^3} = 0, \qquad \kappa G_s A \left(\frac{du_x}{dz} - \beta\right) = E I \frac{d^2 \beta}{dz^2}
-$$
-
-2. **Integrate to polynomials and link coefficients through $\Phi$:** Integrating $\frac{d^3\beta}{dz^3} = 0$ three times in $\xi = z/L$ shows that $\beta(\xi)$ is **quadratic**:
-
-$$
-\beta(\xi) = c_0 + c_1 \xi + c_2 \xi^2 \quad\Longrightarrow\quad \frac{d^2\beta}{dz^2} = \frac{2 c_2}{L^2}
-$$
-
-   Plugging this into the shear equation and recognizing $\frac{E I}{\kappa G_s A L^2} = \frac{\Phi}{12}$ gives:
-
-$$
-\frac{1}{L}\frac{du_x}{d\xi} = c_0 + c_1 \xi + c_2 \xi^2 + \frac{\Phi}{6} c_2 \quad\Longrightarrow\quad u_x(\xi) = c_3 + L\!\left(c_0 + \frac{\Phi}{6}c_2\right)\!\xi + \frac{L}{2}c_1 \xi^2 + \frac{L}{3}c_2 \xi^3
-$$
-
-3. **Apply the 4 nodal boundary conditions at $\xi = 0$ and $\xi = 1$:**
-
-$$
-u_x(0) = c_3 = x_0, \qquad \beta(0) = c_0 = \beta_0,
+\class{term-sf-u}{\class{sym-ux}{u_x}(\class{sym-xi}{\xi}) = \class{sym-ux}{x_0}\,\class{sym-psi}{\psi_1(\xi)} + \class{sym-beta}{\beta_0}\,\class{sym-psi}{\psi_2(\xi)} + \class{sym-ux}{x_1}\,\class{sym-psi}{\psi_3(\xi)} + \class{sym-beta}{\beta_1}\,\class{sym-psi}{\psi_4(\xi)} = \class{sym-psi}{\boldsymbol{\psi}(\xi)}\,\class{sym-qxz}{\mathbf{q}_{xz}}},
 $$
 
 $$
-u_x(1) = c_3 + L\!\left(c_0 + \frac{\Phi}{6}c_2\right) + \frac{L}{2}c_1 + \frac{L}{3}c_2 = x_1, \qquad \beta(1) = c_0 + c_1 + c_2 = \beta_1
+\class{term-sf-beta}{\class{sym-beta}{\beta}(\class{sym-xi}{\xi}) = \class{sym-ux}{x_0}\,\class{sym-varphi}{\varphi_1(\xi)} + \class{sym-beta}{\beta_0}\,\class{sym-varphi}{\varphi_2(\xi)} + \class{sym-ux}{x_1}\,\class{sym-varphi}{\varphi_3(\xi)} + \class{sym-beta}{\beta_1}\,\class{sym-varphi}{\varphi_4(\xi)} = \class{sym-varphi}{\boldsymbol{\varphi}(\xi)}\,\class{sym-qxz}{\mathbf{q}_{xz}}}.
 $$
 
-4. **Solve the $2 \times 2$ system for $(c_1, c_2)$ and group by nodal DOF:**
-   We obtain $c_2 = \frac{6}{1+\Phi}\left(\frac{x_0 - x_1}{L} + \frac{\beta_0 + \beta_1}{2}\right)$ and $c_1 = \beta_1 - \beta_0 - c_2$. Setting each nodal DOF to $1$ in turn yields the **Timoshenko deflection shape functions** $\psi_1 \dots \psi_4$ and **rotation shape functions** $\varphi_1 \dots \varphi_4$:
+Solving static interior Timoshenko beam equilibrium with unit nodal boundary conditions yields the closed-form **Timoshenko deflection shape functions** $\class{sym-psi}{\psi_1 \dots \psi_4}$ and **rotation shape functions** $\class{sym-varphi}{\varphi_1 \dots \varphi_4}$:
 
 $$
-\begin{aligned}
-\psi_1(\xi) &= \frac{1}{1+\Phi}\Big[(1 - 3\xi^2 + 2\xi^3) + \Phi(1 - \xi)\Big], &
-\psi_2(\xi) &= \frac{L}{1+\Phi}\Big[(\xi - 2\xi^2 + \xi^3) + \frac{\Phi}{2}(\xi - \xi^2)\Big] \\[6pt]
-\psi_3(\xi) &= \frac{1}{1+\Phi}\Big[(3\xi^2 - 2\xi^3) + \Phi\xi\Big], &
-\psi_4(\xi) &= \frac{L}{1+\Phi}\Big[(-\xi^2 + \xi^3) - \frac{\Phi}{2}(\xi - \xi^2)\Big]
-\end{aligned}
+\class{term-sf-psi}{\begin{aligned}
+\class{sym-psi}{\psi_1(\xi)} &= \frac{1}{1+\class{sym-phi}{\Phi}}\Big[(1 - 3\class{sym-xi}{\xi}^2 + 2\class{sym-xi}{\xi}^3) + \class{sym-phi}{\Phi}(1 - \class{sym-xi}{\xi})\Big], &
+\class{sym-psi}{\psi_2(\xi)} &= \frac{\class{sym-l}{L}}{1+\class{sym-phi}{\Phi}}\Big[(\class{sym-xi}{\xi} - 2\class{sym-xi}{\xi}^2 + \class{sym-xi}{\xi}^3) + \frac{\class{sym-phi}{\Phi}}{2}(\class{sym-xi}{\xi} - \class{sym-xi}{\xi}^2)\Big], \\[6pt]
+\class{sym-psi}{\psi_3(\xi)} &= \frac{1}{1+\class{sym-phi}{\Phi}}\Big[(3\class{sym-xi}{\xi}^2 - 2\class{sym-xi}{\xi}^3) + \class{sym-phi}{\Phi}\class{sym-xi}{\xi}\Big], &
+\class{sym-psi}{\psi_4(\xi)} &= \frac{\class{sym-l}{L}}{1+\class{sym-phi}{\Phi}}\Big[(-\class{sym-xi}{\xi}^2 + \class{sym-xi}{\xi}^3) - \frac{\class{sym-phi}{\Phi}}{2}(\class{sym-xi}{\xi} - \class{sym-xi}{\xi}^2)\Big],
+\end{aligned}}
 $$
 
 $$
-\begin{aligned}
-\varphi_1(\xi) &= \frac{6(\xi^2 - \xi)}{L(1+\Phi)}, &
-\varphi_2(\xi) &= \frac{1 - 4\xi + 3\xi^2 + \Phi(1 - \xi)}{1+\Phi} \\[6pt]
-\varphi_3(\xi) &= \frac{6(\xi - \xi^2)}{L(1+\Phi)}, &
-\varphi_4(\xi) &= \frac{-2\xi + 3\xi^2 + \Phi\xi}{1+\Phi}
-\end{aligned}
+\class{term-sf-varphi}{\begin{aligned}
+\class{sym-varphi}{\varphi_1(\xi)} &= \frac{6(\class{sym-xi}{\xi}^2 - \class{sym-xi}{\xi})}{\class{sym-l}{L}(1+\class{sym-phi}{\Phi})}, &
+\class{sym-varphi}{\varphi_2(\xi)} &= \frac{1 - 4\class{sym-xi}{\xi} + 3\class{sym-xi}{\xi}^2 + \class{sym-phi}{\Phi}(1 - \class{sym-xi}{\xi})}{1+\class{sym-phi}{\Phi}}, \\[6pt]
+\class{sym-varphi}{\varphi_3(\xi)} &= \frac{6(\class{sym-xi}{\xi} - \class{sym-xi}{\xi}^2)}{\class{sym-l}{L}(1+\class{sym-phi}{\Phi})}, &
+\class{sym-varphi}{\varphi_4(\xi)} &= \frac{-2\class{sym-xi}{\xi} + 3\class{sym-xi}{\xi}^2 + \class{sym-phi}{\Phi}\class{sym-xi}{\xi}}{1+\class{sym-phi}{\Phi}}.
+\end{aligned}}
 $$
 
-For **axial** ($u_z$) and **torsional** ($\theta$) motion, equilibrium $EA u_z'' = 0$ and $G_s J \theta'' = 0$ integrates directly to linear Lagrange shape functions:
+For **axial** ($\class{sym-uz}{u_z}$) and **torsional** ($\class{sym-theta}{\theta}$) motion, static equilibrium $\class{sym-emod}{E}\class{sym-area}{A}\,\class{sym-uz}{u_z}'' = 0$ and $\class{sym-gs}{G_s}\class{sym-je}{J}\,\class{sym-theta}{\theta}'' = 0$ integrates directly to linear Lagrange shape functions $\class{sym-na}{\mathbf{N}_a(\xi)} = [1 - \class{sym-xi}{\xi},\; \class{sym-xi}{\xi}]$:
 
 $$
-u_z(\xi) = (1-\xi)z_0 + \xi z_1, \qquad \theta(\xi) = (1-\xi)\theta_0 + \xi\theta_1
+\class{term-sf-axtor}{\class{sym-uz}{u_z}(\class{sym-xi}{\xi}) = (1-\class{sym-xi}{\xi})\class{sym-uz}{z_0} + \class{sym-xi}{\xi}\,\class{sym-uz}{z_1}, \qquad \class{sym-theta}{\theta}(\class{sym-xi}{\xi}) = (1-\class{sym-xi}{\xi})\class{sym-theta}{\theta_0} + \class{sym-xi}{\xi}\,\class{sym-theta}{\theta_1}}.
 $$
+
+<details class="deriv-drawer">
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 4-step derivation: static Timoshenko equilibrium ODEs, Φ coupling &amp; nodal boundary conditions</span><button type="button" class="pill-badge code-ref-btn" data-code-id="shear-phi" data-code-line="303">Friswell et al. (2010) · Φ = 12 E I_e / (κ G_s A L²)</button></summary>
+<div class="deriv-body">
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">1</span>Write static interior Timoshenko beam equilibrium (no distributed load)</div>
+  <p>Inside an element loaded only at its end nodes ($p(z) = 0$), transverse shear force $\class{sym-vforce}{V}$ and bending moment $\class{sym-bmom}{M}$ satisfy $d\class{sym-vforce}{V}/d\class{sym-z}{z} = 0$ and $d\class{sym-bmom}{M}/d\class{sym-z}{z} = \class{sym-vforce}{V}$. Substituting $\class{sym-bmom}{M} = \class{sym-emod}{E}\class{sym-ie}{I}\,d\class{sym-beta}{\beta}/d\class{sym-z}{z}$ and $\class{sym-vforce}{V} = \class{sym-kappa}{\kappa}\class{sym-gs}{G_s}\class{sym-area}{A}(d\class{sym-ux}{u_x}/d\class{sym-z}{z} - \class{sym-beta}{\beta})$ gives two coupled ODEs:</p>
+
+$$
+\class{term-sf-ode}{\class{sym-emod}{E}\class{sym-ie}{I}\frac{d^3 \class{sym-beta}{\beta}}{d\class{sym-z}{z}^3} = 0, \qquad \class{sym-kappa}{\kappa}\class{sym-gs}{G_s}\class{sym-area}{A}\left(\frac{d\class{sym-ux}{u_x}}{d\class{sym-z}{z}} - \class{sym-beta}{\beta}\right) = \class{sym-emod}{E}\class{sym-ie}{I}\frac{d^2 \class{sym-beta}{\beta}}{d\class{sym-z}{z}^2}}.
+$$
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">2</span>Integrate to polynomials and couple the constants through $\class{sym-phi}{\Phi}$</div>
+  <p>Integrating $d^3\class{sym-beta}{\beta}/d\class{sym-z}{z}^3 = 0$ three times in $\class{sym-xi}{\xi} = \class{sym-z}{z}/\class{sym-l}{L}$ shows $\class{sym-beta}{\beta}(\class{sym-xi}{\xi}) = c_0 + c_1\class{sym-xi}{\xi} + c_2\class{sym-xi}{\xi}^2$ is quadratic, so $d^2\class{sym-beta}{\beta}/d\class{sym-z}{z}^2 = 2 c_2 / \class{sym-l}{L}^2$. Recognizing $\class{sym-emod}{E}\class{sym-ie}{I}/(\class{sym-kappa}{\kappa}\class{sym-gs}{G_s}\class{sym-area}{A}\class{sym-l}{L}^2) = \class{sym-phi}{\Phi}/12$ integrates directly to a cubic deflection coupled to $\class{sym-phi}{\Phi}$:</p>
+
+$$
+\class{term-sf-poly}{\frac{1}{\class{sym-l}{L}}\frac{d\class{sym-ux}{u_x}}{d\class{sym-xi}{\xi}} = c_0 + c_1\class{sym-xi}{\xi} + c_2\class{sym-xi}{\xi}^2 + \frac{\class{sym-phi}{\Phi}}{6}c_2 \quad\Longrightarrow\quad \class{sym-ux}{u_x}(\class{sym-xi}{\xi}) = c_3 + \class{sym-l}{L}\!\left(c_0 + \frac{\class{sym-phi}{\Phi}}{6}c_2\right)\!\class{sym-xi}{\xi} + \frac{\class{sym-l}{L}}{2}c_1\class{sym-xi}{\xi}^2 + \frac{\class{sym-l}{L}}{3}c_2\class{sym-xi}{\xi}^3}.
+$$
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">3</span>Apply the 4 end-node boundary conditions at $\class{sym-xi}{\xi} = 0$ and $\class{sym-xi}{\xi} = 1$</div>
+  <p>Evaluating at the two end nodes pins $c_3 = \class{sym-ux}{x_0}$ and $c_0 = \class{sym-beta}{\beta_0}$ immediately, leaving two linear equations for $(c_1, c_2)$:</p>
+
+$$
+\class{sym-ux}{x_0} + \class{sym-l}{L}\!\left(\class{sym-beta}{\beta_0} + \frac{\class{sym-phi}{\Phi}}{6}c_2\right) + \frac{\class{sym-l}{L}}{2}c_1 + \frac{\class{sym-l}{L}}{3}c_2 = \class{sym-ux}{x_1}, \qquad \class{sym-beta}{\beta_0} + c_1 + c_2 = \class{sym-beta}{\beta_1}.
+$$
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">4</span>Solve for $(c_1, c_2)$ and collect coefficients of each nodal DOF</div>
+  <p>Eliminating $c_1 = \class{sym-beta}{\beta_1} - \class{sym-beta}{\beta_0} - c_2$ yields $c_2 = \frac{6}{1 + \class{sym-phi}{\Phi}}\left(\frac{\class{sym-ux}{x_0} - \class{sym-ux}{x_1}}{\class{sym-l}{L}} + \frac{\class{sym-beta}{\beta_0} + \class{sym-beta}{\beta_1}}{2}\right)$. Setting each entry of $\class{sym-qxz}{\mathbf{q}_{xz}}$ to $1$ in turn produces $\class{sym-psi}{\psi_1 \dots \psi_4}$ and $\class{sym-varphi}{\varphi_1 \dots \varphi_4}$ above. Notice that in the Euler–Bernoulli limit $\class{sym-phi}{\Phi} = 0$, $\class{sym-psi}{\psi_k}$ reduce to classical Hermite cubics and $\class{sym-varphi}{\varphi_k} = \frac{1}{\class{sym-l}{L}}d\class{sym-psi}{\psi_k}/d\class{sym-xi}{\xi}$.</p>
+</div>
+
+</div>
+</details>
 
 ```{raw} html
 <figure class="figure-card">
@@ -268,7 +332,7 @@ $$
 <figure class="figure-card">
   <div class="figure-header">
     <h3 class="figure-title">Figure 3 · How Geometry (<code>L / d<sub>o</sub></code> and <code>d<sub>i</sub> / d<sub>o</sub></code>) Changes Φ and ψ₁ … ψ₄</h3>
-    <span class="pill-badge">Cowper κ · Steel (ν = 0.30)</span>
+    <button type="button" class="pill-badge code-ref-btn" data-code-id="shear-phi" data-code-line="291">Cowper κ · shaft_element.py:276–305</button>
   </div>
   <div class="figure-body">
     <div class="controls-bar">
@@ -306,35 +370,38 @@ $$
 
 ## 4. How Continuous Properties Distribute to Nodes (Consistent vs. Lumped Mass)
 
-A common question when learning FEM is: *“If a shaft element has total mass $m = \rho A L = 10\text{ kg}$, why isn’t its mass matrix simply $5\text{ kg}$ on Node 0 and $5\text{ kg}$ on Node 1?”*
+A common question when learning FEM is: *“If a shaft element has total mass $\class{sym-mass}{m} = \class{sym-rho}{\rho}\class{sym-area}{A}\class{sym-l}{L} = 10\text{ kg}$, why isn’t its mass matrix simply $5\text{ kg}$ on Node 0 and $5\text{ kg}$ on Node 1?”*
 
-Splitting $50\% / 50\%$ into two point masses is **lumped mass**—it gives a diagonal matrix, which is simple, but it ignores how the continuous shaft between the nodes moves and rotates. Instead, ROSS uses the **consistent mass matrix**: it computes the *exact kinetic energy* of the continuous shaft moving according to the shape functions $\mathbf{N}(\xi)$.
+Splitting $50\% / 50\%$ into two point masses is **lumped mass**—it gives a diagonal matrix, which is simple, but it ignores how the continuous shaft between the nodes moves and rotates. Instead, ROSS uses the **consistent mass matrix**: it computes the *exact kinetic energy* of the continuous shaft moving according to the shape functions.
 
 ### Warm-Up: The 1D Axial Bar
 
-Consider axial motion $u_z(\xi, t) = (1-\xi)z_0(t) + \xi z_1(t)$ along a uniform shaft of mass $m = \rho A L$. Every slice $dm = \rho A L\,d\xi$ moves at velocity $\dot{u}_z(\xi) = (1-\xi)\dot{z}_0 + \xi\dot{z}_1$, so the total axial kinetic energy is:
+Consider axial motion $\class{sym-uz}{u_z}(\class{sym-xi}{\xi}, t) = (1-\class{sym-xi}{\xi})\class{sym-uz}{z_0}(t) + \class{sym-xi}{\xi}\class{sym-uz}{z_1}(t)$ along a uniform shaft of mass $\class{sym-mass}{m} = \class{sym-rho}{\rho}\class{sym-ae}{A_e}\class{sym-l}{L}$. Every slice $dm = \class{sym-rho}{\rho}\class{sym-ae}{A_e}\class{sym-l}{L}\,d\class{sym-xi}{\xi}$ moves at velocity $\dot{\class{sym-uz}{u_z}}(\class{sym-xi}{\xi}) = (1-\class{sym-xi}{\xi})\dot{\class{sym-uz}{z_0}} + \class{sym-xi}{\xi}\dot{\class{sym-uz}{z_1}}$, so the total axial kinetic energy is (<button type="button" class="inline-code-ref" data-code-id="mass-matrix" data-code-line="673">shaft_element.py:672–690</button>):
 
 $$
-T_{\text{axial}} = \frac{1}{2} m \int_0^1 \Big[(1-\xi)\dot{z}_0 + \xi\dot{z}_1\Big]^2 d\xi = \frac{1}{2}\begin{bmatrix}\dot{z}_0 & \dot{z}_1\end{bmatrix} \underbrace{\frac{m}{6}\begin{bmatrix}2 & 1 \\ 1 & 2\end{bmatrix}}_{\mathbf{M}_{am}} \begin{bmatrix}\dot{z}_0 \\ \dot{z}_1\end{bmatrix}
+\class{sym-tkin}{T_{\text{axial}}} = \class{term-axial-ke}{\frac{1}{2}\class{sym-mass}{m}\int_0^1 \Big[(1-\class{sym-xi}{\xi})\dot{\class{sym-uz}{z_0}} + \class{sym-xi}{\xi}\dot{\class{sym-uz}{z_1}}\Big]^2 d\class{sym-xi}{\xi}}
+= \frac{1}{2}\begin{bmatrix}\dot{\class{sym-uz}{z_0}} & \dot{\class{sym-uz}{z_1}}\end{bmatrix}
+\class{term-mam-block}{\underbrace{\frac{\class{sym-mass}{m}}{6}\begin{bmatrix}2 & 1 \\ 1 & 2\end{bmatrix}}_{\class{sym-mmat}{\mathbf{M}_{am}}}}
+\begin{bmatrix}\dot{\class{sym-uz}{z_0}} \\ \dot{\class{sym-uz}{z_1}}\end{bmatrix}.
 $$
 
-- **Diagonal entry ($\frac{2}{6}m = 33.3\%$):** Effective mass felt at Node 0 when Node 1 is held fixed ($\dot{z}_1 = 0$), because velocity tapers linearly to zero along the bar.
-- **Row sum ($\frac{2+1}{6}m = 50.0\%$):** When both nodes accelerate together as a rigid body ($\ddot{z}_0 = \ddot{z}_1 = a$), the off-diagonal coupling adds in: $\frac{m}{6}(2+1+1+2) = m$ ($100\%$ mass conservation).
+- **Diagonal entry ($\frac{2}{6}\class{sym-mass}{m} = 33.3\%$):** Effective mass felt at Node 0 when Node 1 is held fixed ($\dot{\class{sym-uz}{z_1}} = 0$), because velocity tapers linearly to zero along the bar.
+- **Row sum ($\frac{2+1}{6}\class{sym-mass}{m} = 50.0\%$):** When both nodes accelerate together as a rigid body ($\ddot{\class{sym-uz}{z_0}} = \ddot{\class{sym-uz}{z_1}} = a$), the off-diagonal coupling adds in: $\frac{\class{sym-mass}{m}}{6}(2+1+1+2) = \class{sym-mass}{m}$ ($100\%$ mass conservation).
 
 ### Bending Mass: Where `156/420` and `54/420` Come From
 
-For bending, entry $(i,j)$ of the translational mass matrix is the overlap integral of shape functions $\psi_i$ and $\psi_j$ weighted by local mass per unit length $\rho A(\xi)$:
+For bending, entry $(i, j)$ of the translational mass matrix is the overlap integral of shape functions $\class{sym-psi}{\psi_i}$ and $\class{sym-psi}{\psi_j}$ weighted by local mass per unit length $\class{sym-rho}{\rho}\class{sym-area}{A(\xi)}$:
 
 $$
-M_{t,ij} = L \int_0^1 \rho A(\xi)\,\psi_i(\xi)\,\psi_j(\xi)\,d\xi
+\class{sym-mmat}{M_{t,ij}} = \class{term-mt-integral}{\class{sym-l}{L}\int_0^1 \class{sym-rho}{\rho}\class{sym-area}{A(\class{sym-xi}{\xi})}\,\class{sym-psi}{\psi_i(\xi)}\,\class{sym-psi}{\psi_j(\xi)}\,d\class{sym-xi}{\xi}}.
 $$
 
-For a uniform Euler–Bernoulli shaft ($\Phi = 0$, $A(\xi) = A$):
+For a uniform Euler–Bernoulli shaft ($\class{sym-phi}{\Phi} = 0$, $\class{sym-area}{A(\xi)} = \class{sym-area}{A}$):
 
-- $M_{x_0, x_0} = m \int_0^1 (1 - 3\xi^2 + 2\xi^3)^2 d\xi = \frac{156}{420}\,m \approx \mathbf{37.14\%\,m}$
-- $M_{x_0, x_1} = m \int_0^1 (1 - 3\xi^2 + 2\xi^3)(3\xi^2 - 2\xi^3)\,d\xi = \frac{54}{420}\,m \approx \mathbf{12.86\%\,m}$
-- **Node row sum:** $M_{x_0,x_0} + M_{x_0,x_1} = \frac{156 + 54}{420}\,m = \mathbf{50.0\%\,m}$ at each node, so rigid-body translation recovers $100\%$ of the shaft mass.
-- **Conical taper:** When $d_{or} > d_{ol}$, $A(\xi)$ weights the integral toward $\xi = 1$, shifting both $M_{x_1,x_1}$ and Node 1’s row sum upward automatically.
+- $\class{sym-mmat}{M_{x_0, x_0}} = \class{sym-mass}{m}\int_0^1 (1 - 3\class{sym-xi}{\xi}^2 + 2\class{sym-xi}{\xi}^3)^2 d\class{sym-xi}{\xi} = \frac{156}{420}\,\class{sym-mass}{m} \approx \mathbf{37.14\%\,\class{sym-mass}{m}}$
+- $\class{sym-mmat}{M_{x_0, x_1}} = \class{sym-mass}{m}\int_0^1 (1 - 3\class{sym-xi}{\xi}^2 + 2\class{sym-xi}{\xi}^3)(3\class{sym-xi}{\xi}^2 - 2\class{sym-xi}{\xi}^3)\,d\class{sym-xi}{\xi} = \frac{54}{420}\,\class{sym-mass}{m} \approx \mathbf{12.86\%\,\class{sym-mass}{m}}$
+- **Node row sum:** $\class{sym-mmat}{M_{x_0,x_0}} + \class{sym-mmat}{M_{x_0,x_1}} = \frac{156 + 54}{420}\,\class{sym-mass}{m} = \mathbf{50.0\%\,\class{sym-mass}{m}}$ at each node, so rigid-body translation recovers $100\%$ of the shaft mass.
+- **Conical taper:** When $\class{sym-odr}{d_{or}} > \class{sym-odl}{d_{ol}}$, $\class{sym-area}{A(\xi)}$ weights the integral toward $\class{sym-xi}{\xi} = 1$, shifting both $\class{sym-mmat}{M_{x_1,x_1}}$ and Node 1’s row sum upward automatically.
 
 ```{raw} html
 <figure class="figure-card">
@@ -379,75 +446,147 @@ For a uniform Euler–Bernoulli shaft ($\Phi = 0$, $A(\xi) = A$):
 
 ## 5. Full Energy Derivation & Lagrange’s Equations
 
-Writing the total **kinetic energy** $T$ and **potential energy** $U$ of the spinning element (with spin speed $\Omega$ about $z$ and polar second moment $J = 2I$):
+Writing the total **kinetic energy** $\class{sym-tkin}{T}$ and **potential energy** $\class{sym-upot}{U}$ of the spinning element (with spin speed $\class{sym-omega}{\Omega}$ about $\class{sym-z}{z}$ and polar second moment $\class{sym-je}{J} = 2\class{sym-ie}{I}$):
 
 $$
-T = \underbrace{\frac{1}{2}\int_0^L \rho A (\dot{u}_x^2 + \dot{u}_y^2 + \dot{u}_z^2)\,dz}_{T_{\text{trans}} + T_{\text{axial}}}
-+ \underbrace{\frac{1}{2}\int_0^L \rho I (\dot{\alpha}^2 + \dot{\beta}^2)\,dz}_{T_{\text{rot}}}
-+ \underbrace{\frac{1}{2}\int_0^L \rho J \dot{\theta}^2\,dz}_{T_{\text{torsion}}}
-- \underbrace{\Omega \int_0^L \rho J \dot{\beta}\alpha\,dz}_{T_{\text{gyro}}} + \text{const.}
+\class{sym-tkin}{T} = \class{term-ke-trans}{\underbrace{\frac{1}{2}\int_0^{\class{sym-l}{L}} \class{sym-rho}{\rho}\class{sym-area}{A}(\dot{\class{sym-ux}{u_x}}^2 + \dot{\class{sym-uy}{u_y}}^2 + \dot{\class{sym-uz}{u_z}}^2)\,d\class{sym-z}{z}}_{T_{\text{trans}} + T_{\text{axial}}}}
++ \class{term-ke-rot}{\underbrace{\frac{1}{2}\int_0^{\class{sym-l}{L}} \class{sym-rho}{\rho}\class{sym-ie}{I}(\dot{\class{sym-alpha}{\alpha}}^2 + \dot{\class{sym-beta}{\beta}}^2)\,d\class{sym-z}{z}}_{T_{\text{rot}}}}
++ \class{term-ke-torsion}{\underbrace{\frac{1}{2}\int_0^{\class{sym-l}{L}} \class{sym-rho}{\rho}\class{sym-je}{J}\dot{\class{sym-theta}{\theta}}^2\,d\class{sym-z}{z}}_{T_{\text{torsion}}}}
+- \class{term-ke-gyro}{\underbrace{\class{sym-omega}{\Omega}\int_0^{\class{sym-l}{L}} \class{sym-rho}{\rho}\class{sym-je}{J}\dot{\class{sym-beta}{\beta}}\class{sym-alpha}{\alpha}\,d\class{sym-z}{z}}_{T_{\text{gyro}}}} + \text{const.},
 $$
 
 $$
-U = \underbrace{\frac{1}{2}\int_0^L E I \left[(\beta')^2 + (\alpha')^2\right]dz}_{U_{\text{bend}}}
-+ \underbrace{\frac{1}{2}\int_0^L \kappa G_s A \left[(u_x' - \beta)^2 + (u_y' + \alpha)^2\right]dz}_{U_{\text{shear}}}
-+ \underbrace{\frac{1}{2}\int_0^L \left[E A (u_z')^2 + G_s J (\theta')^2\right]dz}_{U_{\text{axial}} + U_{\text{torsion}}}
-+ \underbrace{\frac{F_a}{2}\int_0^L \left[(u_x')^2 + (u_y')^2\right]dz}_{U_{\text{preload}}}
+\class{sym-upot}{U} = \class{term-pe-bend}{\underbrace{\frac{1}{2}\int_0^{\class{sym-l}{L}} \class{sym-emod}{E}\class{sym-ie}{I}\left[(\class{sym-beta}{\beta}')^2 + (\class{sym-alpha}{\alpha}')^2\right]d\class{sym-z}{z}}_{U_{\text{bend}}}}
++ \class{term-pe-shear}{\underbrace{\frac{1}{2}\int_0^{\class{sym-l}{L}} \class{sym-kappa}{\kappa}\class{sym-gs}{G_s}\class{sym-area}{A}\left[(\class{sym-ux}{u_x}' - \class{sym-beta}{\beta})^2 + (\class{sym-uy}{u_y}' + \class{sym-alpha}{\alpha})^2\right]d\class{sym-z}{z}}_{U_{\text{shear}}}}
++ \class{term-pe-axtor}{\underbrace{\frac{1}{2}\int_0^{\class{sym-l}{L}} \left[\class{sym-emod}{E}\class{sym-area}{A}(\class{sym-uz}{u_z}')^2 + \class{sym-gs}{G_s}\class{sym-je}{J}(\class{sym-theta}{\theta}')^2\right]d\class{sym-z}{z}}_{U_{\text{axial}} + U_{\text{torsion}}}}
++ \class{term-pe-preload}{\underbrace{\frac{\class{sym-fa}{F_a}}{2}\int_0^{\class{sym-l}{L}} \left[(\class{sym-ux}{u_x}')^2 + (\class{sym-uy}{u_y}')^2\right]d\class{sym-z}{z}}_{U_{\text{preload}}}}.
 $$
 
-Substituting the shape functions into $T$ and $U$ and applying Lagrange’s equations gives the element equation of motion:
+Substituting the shape functions into $\class{sym-tkin}{T}$ and $\class{sym-upot}{U}$ and applying Lagrange’s equations gives the element equation of motion:
 
 $$
-\frac{d}{dt}\left(\frac{\partial T}{\partial \dot{\mathbf{q}}_e}\right) - \frac{\partial T}{\partial \mathbf{q}_e} + \frac{\partial U}{\partial \mathbf{q}_e} = \mathbf{Q}_e \quad\Longrightarrow\quad \mathbf{M}_e \ddot{\mathbf{q}}_e + (\Omega \mathbf{G}_e + \mathbf{C}_e)\dot{\mathbf{q}}_e + \mathbf{K}_e \mathbf{q}_e = \mathbf{F}_e
+\class{term-lagrange}{\frac{d}{dt}\left(\frac{\partial \class{sym-tkin}{T}}{\partial \dot{\class{sym-qe}{\mathbf{q}_e}}}\right) - \frac{\partial \class{sym-tkin}{T}}{\partial \class{sym-qe}{\mathbf{q}_e}} + \frac{\partial \class{sym-upot}{U}}{\partial \class{sym-qe}{\mathbf{q}_e}} = \class{sym-fvec}{\mathbf{Q}_e}}
+\quad\Longrightarrow\quad
+\class{term-eom-inertia}{\class{sym-mmat}{\mathbf{M}_e}\ddot{\class{sym-qe}{\mathbf{q}_e}}}
++ \class{term-eom-vel}{(\class{sym-omega}{\Omega}\class{sym-gmat}{\mathbf{G}_e} + \class{sym-cmat}{\mathbf{C}_e})\dot{\class{sym-qe}{\mathbf{q}_e}}}
++ \class{term-eom-stiff}{\class{sym-kmat}{\mathbf{K}_e}\class{sym-qe}{\mathbf{q}_e}} = \class{sym-fvec}{\mathbf{F}_e}.
 $$
 
 | Matrix Term | Integral Definition (per plane) | Symmetry | ROSS Code Location |
 |---|---|---|---|
-| $\mathbf{M}_t$ (translational) | $L \int_0^1 \rho A(\xi)\,\boldsymbol{\psi}^T \boldsymbol{\psi}\,d\xi$ | Symmetric | `shaft_element.py:548–613` |
-| $\mathbf{M}_r$ (rotary inertia) | $L \int_0^1 \rho I(\xi)\,\boldsymbol{\varphi}^T \boldsymbol{\varphi}\,d\xi$ | Symmetric | `shaft_element.py:616–670` |
-| $\mathbf{M}_{am}, \mathbf{M}_{ts}$ (axial, torsion) | $L \int_0^1 \rho A_e\,\mathbf{N}_a^T \mathbf{N}_a\,d\xi,\;\; L \int_0^1 \rho J_e\,\mathbf{N}_a^T \mathbf{N}_a\,d\xi$ | Symmetric | `shaft_element.py:672–710` |
-| $\mathbf{K}_1$ (bending) | $\frac{1}{L}\int_0^1 E I(\xi)\,(\boldsymbol{\varphi}')^T \boldsymbol{\varphi}'\,d\xi$ | Symmetric | `shaft_element.py:778–833` |
-| $\mathbf{K}_2$ (transverse shear) | $L \int_0^1 \kappa G_s A(\xi)\,(\frac{1}{L}\boldsymbol{\psi}' - \boldsymbol{\varphi})^T (\frac{1}{L}\boldsymbol{\psi}' - \boldsymbol{\varphi})\,d\xi$ | Symmetric | `shaft_element.py:835–851` |
-| $\mathbf{K}_{af}$ (axial preload) | $\frac{F_a}{L} \int_0^1 (\boldsymbol{\psi}')^T \boldsymbol{\psi}'\,d\xi$ | Symmetric | `shaft_element.py:853–874` |
-| $\mathbf{K}_{tq}$ (static torque) | $T \cdot \mathbf{K}_{tq}$ (lateral coupling under torque) | Symmetric | `shaft_element.py:714–742, 877` |
-| $\mathbf{K}_{am}, \mathbf{K}_{ts}$ (axial, torsion) | $\frac{E A_e}{L}\begin{bmatrix}1 & -1\\ -1 & 1\end{bmatrix},\;\; \frac{G_s J_e}{L}\begin{bmatrix}1 & -1\\ -1 & 1\end{bmatrix}$ | Symmetric | `shaft_element.py:879–917` |
-| $\mathbf{G}$ (gyroscopic) | $2 L \int_0^1 \rho I(\xi)\,\boldsymbol{\varphi}_x^T \boldsymbol{\varphi}_y\,d\xi$ | Skew-symmetric ($\mathbf{G}^T = -\mathbf{G}$) | `shaft_element.py:991–1089` |
-| $\mathbf{C}$ (Rayleigh damping) | $\alpha \mathbf{M}_e + \beta \mathbf{K}_e$ | Symmetric | `shaft_element.py:962–989` |
+| $\class{sym-mmat}{\mathbf{M}_t}$ (translational) | $\class{sym-l}{L}\int_0^1 \class{sym-rho}{\rho}\class{sym-area}{A(\xi)}\,\class{sym-psi}{\boldsymbol{\psi}}^T\class{sym-psi}{\boldsymbol{\psi}}\,d\class{sym-xi}{\xi}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="mass-matrix" data-code-line="554">shaft_element.py:545–613</button> |
+| $\class{sym-mmat}{\mathbf{M}_r}$ (rotary inertia) | $\class{sym-l}{L}\int_0^1 \class{sym-rho}{\rho}\class{sym-ie}{I(\xi)}\,\class{sym-varphi}{\boldsymbol{\varphi}}^T\class{sym-varphi}{\boldsymbol{\varphi}}\,d\class{sym-xi}{\xi}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="mass-matrix" data-code-line="616">shaft_element.py:616–670</button> |
+| $\class{sym-mmat}{\mathbf{M}_{am}, \mathbf{M}_{ts}}$ (axial, torsion) | $\class{sym-l}{L}\int_0^1 \class{sym-rho}{\rho}\class{sym-ae}{A_e}\,\class{sym-na}{\mathbf{N}_a}^T\class{sym-na}{\mathbf{N}_a}\,d\class{sym-xi}{\xi},\;\; \class{sym-l}{L}\int_0^1 \class{sym-rho}{\rho}\class{sym-je}{J_e}\,\class{sym-na}{\mathbf{N}_a}^T\class{sym-na}{\mathbf{N}_a}\,d\class{sym-xi}{\xi}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="mass-matrix" data-code-line="673">shaft_element.py:672–712</button> |
+| $\class{sym-kmat}{\mathbf{K}_1}$ (bending) | $\frac{1}{\class{sym-l}{L}}\int_0^1 \class{sym-emod}{E}\class{sym-ie}{I(\xi)}\,(\class{sym-varphi}{\boldsymbol{\varphi}}')^T\class{sym-varphi}{\boldsymbol{\varphi}}'\,d\class{sym-xi}{\xi}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="stiffness-matrix" data-code-line="781">shaft_element.py:771–833</button> |
+| $\class{sym-kmat}{\mathbf{K}_2}$ (transverse shear) | $\class{sym-l}{L}\int_0^1 \class{sym-kappa}{\kappa}\class{sym-gs}{G_s}\class{sym-area}{A(\xi)}\,(\frac{1}{\class{sym-l}{L}}\class{sym-psi}{\boldsymbol{\psi}}' - \class{sym-varphi}{\boldsymbol{\varphi}})^T(\frac{1}{\class{sym-l}{L}}\class{sym-psi}{\boldsymbol{\psi}}' - \class{sym-varphi}{\boldsymbol{\varphi}})\,d\class{sym-xi}{\xi}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="stiffness-matrix" data-code-line="835">shaft_element.py:835–851</button> |
+| $\class{sym-kmat}{\mathbf{K}_{af}}$ (axial preload) | $\frac{\class{sym-fa}{F_a}}{\class{sym-l}{L}}\int_0^1 (\class{sym-psi}{\boldsymbol{\psi}}')^T\class{sym-psi}{\boldsymbol{\psi}}'\,d\class{sym-xi}{\xi}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="stiffness-matrix" data-code-line="854">shaft_element.py:853–874</button> |
+| $\class{sym-kmat}{\mathbf{K}_{tq}}$ (static torque) | $\class{sym-torq}{\mathcal{T}}\cdot\class{sym-kmat}{\mathbf{K}_{tq}}$ (lateral coupling under torque) | Symmetric | <button type="button" class="inline-code-ref" data-code-id="torque-transient" data-code-line="726">shaft_element.py:714–742</button>, <button type="button" class="inline-code-ref" data-code-id="stiffness-matrix" data-code-line="877">877</button> |
+| $\class{sym-kmat}{\mathbf{K}_{am}, \mathbf{K}_{ts}}$ (axial, torsion) | $\frac{\class{sym-emod}{E}\class{sym-ae}{A_e}}{\class{sym-l}{L}}\begin{bmatrix}1 & -1\\ -1 & 1\end{bmatrix},\;\; \frac{\class{sym-gs}{G_s}\class{sym-je}{J_e}}{\class{sym-l}{L}}\begin{bmatrix}1 & -1\\ -1 & 1\end{bmatrix}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="stiffness-matrix" data-code-line="880">shaft_element.py:879–919</button> |
+| $\class{sym-kst}{\mathbf{K}_{st}}$ (transient accel.) | Multiplied by $\dot{\class{sym-omega}{\Omega}}$ during run-up / coast-down | Non-symmetric | <button type="button" class="inline-code-ref" data-code-id="torque-transient" data-code-line="942">shaft_element.py:921–960</button> |
+| $\class{sym-gmat}{\mathbf{G}}$ (gyroscopic) | $2\class{sym-l}{L}\int_0^1 \class{sym-rho}{\rho}\class{sym-ie}{I(\xi)}\,\class{sym-varphi}{\boldsymbol{\varphi}_x}^T\class{sym-varphi}{\boldsymbol{\varphi}_y}\,d\class{sym-xi}{\xi}$ | Skew-symmetric ($\class{sym-gmat}{\mathbf{G}}^T = -\class{sym-gmat}{\mathbf{G}}$) | <button type="button" class="inline-code-ref" data-code-id="gyro-damping" data-code-line="1027">shaft_element.py:1018–1089</button> |
+| $\class{sym-cmat}{\mathbf{C}}$ (Rayleigh damping) | $\class{sym-alphad}{\alpha_d}\class{sym-mmat}{\mathbf{M}_e} + \class{sym-betad}{\beta_d}\class{sym-kmat}{\mathbf{K}_e}$ | Symmetric | <button type="button" class="inline-code-ref" data-code-id="gyro-damping" data-code-line="987">shaft_element.py:962–989</button> |
 
 ---
 
 ## 6. How the Equations Become Matrices in ROSS
 
-Evaluating those polynomial integrals analytically in closed form avoids numerical quadrature at runtime. For a cylindrical shaft ($a_1 = b_1 = a_2 = b_2 = \gamma = \delta = 0$), the $4 \times 4$ bending blocks for the $xz$-plane $[x_0, \beta_0, x_1, \beta_1]^T$ are:
+Evaluating those polynomial integrals analytically in closed form avoids numerical quadrature at runtime. For a cylindrical shaft ($\class{sym-taper}{a_1 = b_1 = a_2 = b_2 = \gamma = \delta = 0}$), the $4 \times 4$ bending stiffness block for the $xz$-plane $[\class{sym-ux}{x_0}, \class{sym-beta}{\beta_0}, \class{sym-ux}{x_1}, \class{sym-beta}{\beta_1}]^T$ is:
 
 $$
-\mathbf{K}_{xz}^{\text{cyl}} = \frac{E I}{L^3 (1 + \Phi)} \begin{bmatrix}
-  12 & 6L & -12 & 6L \\
-  6L & (4+\Phi)L^2 & -6L & (2-\Phi)L^2 \\
-  -12 & -6L & 12 & -6L \\
-  6L & (2-\Phi)L^2 & -6L & (4+\Phi)L^2
-\end{bmatrix}
+\class{sym-kmat}{\mathbf{K}_{xz}^{\text{cyl}}} = \class{term-k-block}{\frac{\class{sym-emod}{E}\class{sym-ie}{I}}{\class{sym-l}{L}^3(1 + \class{sym-phi}{\Phi})}\begin{bmatrix}
+  12 & 6\class{sym-l}{L} & -12 & 6\class{sym-l}{L} \\
+  6\class{sym-l}{L} & (4+\class{sym-phi}{\Phi})\class{sym-l}{L}^2 & -6\class{sym-l}{L} & (2-\class{sym-phi}{\Phi})\class{sym-l}{L}^2 \\
+  -12 & -6\class{sym-l}{L} & 12 & -6\class{sym-l}{L} \\
+  6\class{sym-l}{L} & (2-\class{sym-phi}{\Phi})\class{sym-l}{L}^2 & -6\class{sym-l}{L} & (4+\class{sym-phi}{\Phi})\class{sym-l}{L}^2
+\end{bmatrix}},
+$$
+
+```{raw} html
+<div class="eq-code-bar" id="eq-stiffness-block">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="stiffness-matrix" data-code-line="781">shaft_element.py:771–919 · K()</button>
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="torque-transient" data-code-line="726">shaft_element.py:714–742, 921–960 · Ktq() &amp; Kst()</button>
+</div>
+```
+
+and the $4 \times 4$ translational and rotary-inertia mass blocks are:
+
+$$
+\class{sym-mmat}{\mathbf{M}_{t,xz}^{\text{cyl}}} = \class{term-mt-block}{\frac{\class{sym-rho}{\rho}\class{sym-area}{A}\class{sym-l}{L}}{420(1+\class{sym-phi}{\Phi})^2}\begin{bmatrix}
+  156 + 294\class{sym-phi}{\Phi} + 140\class{sym-phi}{\Phi}^2 & (22 + 38.5\class{sym-phi}{\Phi} + 17.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L} & 54 + 126\class{sym-phi}{\Phi} + 70\class{sym-phi}{\Phi}^2 & -(13 + 31.5\class{sym-phi}{\Phi} + 17.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L} \\
+  & (4 + 7\class{sym-phi}{\Phi} + 3.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 & (13 + 31.5\class{sym-phi}{\Phi} + 17.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L} & -(3 + 7\class{sym-phi}{\Phi} + 3.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 \\
+  & & 156 + 294\class{sym-phi}{\Phi} + 140\class{sym-phi}{\Phi}^2 & -(22 + 38.5\class{sym-phi}{\Phi} + 17.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L} \\
+  \text{sym.} & & & (4 + 7\class{sym-phi}{\Phi} + 3.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2
+\end{bmatrix}},
 $$
 
 $$
-\mathbf{M}_{t,xz}^{\text{cyl}} = \frac{\rho A L}{420(1+\Phi)^2}\begin{bmatrix}
-  156 + 294\Phi + 140\Phi^2 & (22 + 38.5\Phi + 17.5\Phi^2)L & 54 + 126\Phi + 70\Phi^2 & -(13 + 31.5\Phi + 17.5\Phi^2)L \\
-  & (4 + 7\Phi + 3.5\Phi^2)L^2 & (13 + 31.5\Phi + 17.5\Phi^2)L & -(3 + 7\Phi + 3.5\Phi^2)L^2 \\
-  & & 156 + 294\Phi + 140\Phi^2 & -(22 + 38.5\Phi + 17.5\Phi^2)L \\
-  \text{sym.} & & & (4 + 7\Phi + 3.5\Phi^2)L^2
-\end{bmatrix}
+\class{sym-mmat}{\mathbf{M}_{r,xz}^{\text{cyl}}} = \class{term-mr-block}{\frac{\class{sym-rho}{\rho}\class{sym-ie}{I}}{30\class{sym-l}{L}(1+\class{sym-phi}{\Phi})^2}\begin{bmatrix}
+  36 & (3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & -36 & (3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} \\
+  & (4 + 5\class{sym-phi}{\Phi} + 10\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 & -(3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & (-1 - 5\class{sym-phi}{\Phi} + 5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 \\
+  & & 36 & -(3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} \\
+  \text{sym.} & & & (4 + 5\class{sym-phi}{\Phi} + 10\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2
+\end{bmatrix}}.
 $$
 
+```{raw} html
+<div class="eq-code-bar" id="eq-mass-blocks">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="mass-matrix" data-code-line="554">shaft_element.py:545–712 · M() translational, rotary, axial &amp; torsion</button>
+</div>
+```
+
+`ShaftElement.G()` (<button type="button" class="inline-code-ref" data-code-id="gyro-damping" data-code-line="1027">shaft_element.py:1018–1089</button>) reuses the **exact same six scalars** as $\class{sym-mmat}{\mathbf{M}_r}$, multiplied by $2$ (since $\class{sym-je}{J} = 2\class{sym-ie}{I}$), placed in the cross-plane entries ($x \leftrightarrow y, \alpha \leftrightarrow \beta$) with opposite signs so $\class{sym-gmat}{\mathbf{G}_e}^T = -\class{sym-gmat}{\mathbf{G}_e}$. For the cylindrical case, the $4\times 4$ coupling block from $yz$-DOFs $[\class{sym-uy}{y_0}, \class{sym-alpha}{\alpha_0}, \class{sym-uy}{y_1}, \class{sym-alpha}{\alpha_1}]^T$ onto $xz$-rows $[\class{sym-ux}{x_0}, \class{sym-beta}{\beta_0}, \class{sym-ux}{x_1}, \class{sym-beta}{\beta_1}]^T$ (with $\class{sym-gmat}{\mathbf{G}_{yz,xz}} = -\class{sym-gmat}{\mathbf{G}_{xz,yz}}^T$) and element Rayleigh damping $\class{sym-cmat}{\mathbf{C}_e}$ are:
+
 $$
-\mathbf{M}_{r,xz}^{\text{cyl}} = \frac{\rho I}{30 L (1+\Phi)^2}\begin{bmatrix}
-  36 & (3 - 15\Phi)L & -36 & (3 - 15\Phi)L \\
-  & (4 + 5\Phi + 10\Phi^2)L^2 & -(3 - 15\Phi)L & (-1 - 5\Phi + 5\Phi^2)L^2 \\
-  & & 36 & -(3 - 15\Phi)L \\
-  \text{sym.} & & & (4 + 5\Phi + 10\Phi^2)L^2
-\end{bmatrix}
+\class{sym-gmat}{\mathbf{G}_{xz,yz}^{\text{cyl}}} = \class{term-g-block}{\frac{2\class{sym-rho}{\rho}\class{sym-ie}{I}}{30\class{sym-l}{L}(1+\class{sym-phi}{\Phi})^2}\begin{bmatrix}
+  36 & -(3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & -36 & -(3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} \\
+  (3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & -(4 + 5\class{sym-phi}{\Phi} + 10\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 & -(3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & (1 + 5\class{sym-phi}{\Phi} - 5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 \\
+  -36 & (3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & 36 & (3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} \\
+  (3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & (1 + 5\class{sym-phi}{\Phi} - 5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 & -(3 - 15\class{sym-phi}{\Phi})\class{sym-l}{L} & -(4 + 5\class{sym-phi}{\Phi} + 10\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2
+\end{bmatrix}},
+\qquad
+\class{sym-cmat}{\mathbf{C}_e} = \class{term-c-rayleigh}{\class{sym-alphad}{\alpha_d}\class{sym-mmat}{\mathbf{M}_e} + \class{sym-betad}{\beta_d}\class{sym-kmat}{\mathbf{K}_e}}.
 $$
 
-`ShaftElement.G()` (`shaft_element.py:1025–1084`) reuses the **exact same six scalars** as $\mathbf{M}_r$, multiplied by $2$ (since $J = 2I$), placed in the cross-plane entries $(x \leftrightarrow y, \alpha \leftrightarrow \beta)$ with opposite signs so $\mathbf{G}^T = -\mathbf{G}$. That skew-symmetry splits each critical speed into rising *forward whirl* and falling *backward whirl* branches on the Campbell diagram.
+```{raw} html
+<div class="eq-code-bar" id="eq-gyro-damping">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="gyro-damping" data-code-line="987">shaft_element.py:962–1089 · C() &amp; G()</button>
+</div>
+```
+
+Skew-symmetry of $\class{sym-gmat}{\mathbf{G}_e}$ splits each bending natural frequency into a rising *forward whirl* branch and a falling *backward whirl* branch as spin speed $\class{sym-omega}{\Omega}$ increases on the Campbell diagram.
+
+<details class="deriv-drawer">
+<summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: conical scalars (m₁..m₁₆, k₁..k₉), axial preload K_af &amp; yz sign convention</span><button type="button" class="pill-badge code-ref-btn" data-code-id="stiffness-matrix" data-code-line="854">shaft_element.py:554–919</button></summary>
+<div class="deriv-body">
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">1</span>Why conical ROSS uses denominators 1260, 210, and 105 instead of 420 and 30</div>
+  <p>Multiplying $\class{sym-psi}{\psi_i}\class{sym-psi}{\psi_j}$ (degree 6) by $\class{sym-area}{A(\xi)}/\class{sym-al}{A_l} = 1 + \class{sym-taper}{a_1}\class{sym-xi}{\xi} + \class{sym-taper}{b_1}\class{sym-xi}{\xi}^2$ raises the integrand to degree 8, whose exact rational fractions share common denominator $1260 = 3 \times 420$ (hence $m_1 = 3 \times 156 = 468$ when $\class{sym-taper}{a_1} = \class{sym-taper}{b_1} = 0$, <code>shaft_element.py:554</code>). Likewise, multiplying degree-4 $\class{sym-varphi}{\varphi_i}\class{sym-varphi}{\varphi_j}$ by degree-4 $\class{sym-ie}{I(\xi)}/\class{sym-iel}{I_l}$ shares denominator $210 = 7 \times 30$ ($m_{11} = g_1 = 7 \times 36 = 252$), and bending stiffness $\class{sym-kmat}{\mathbf{K}_1}$ shares denominator $105$ ($k_1 = 1260 \implies 1260/105 = 12$).</p>
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">2</span>Axial preload geometric stiffness $\class{sym-kmat}{\mathbf{K}_{af}}$</div>
+  <p>Integrating $\frac{\class{sym-fa}{F_a}}{2}\int_0^{\class{sym-l}{L}}(\class{sym-ux}{u_x}')^2 d\class{sym-z}{z}$ over the Timoshenko deflection slopes yields (<code>shaft_element.py:854–874</code>):</p>
+
+$$
+\class{sym-kmat}{\mathbf{K}_{af,xz}} = \class{term-kaf-block}{\frac{\class{sym-fa}{F_a}}{30\class{sym-l}{L}(1+\class{sym-phi}{\Phi})^2}\begin{bmatrix}
+  36 + 60\class{sym-phi}{\Phi} + 30\class{sym-phi}{\Phi}^2 & 3\class{sym-l}{L} & -(36 + 60\class{sym-phi}{\Phi} + 30\class{sym-phi}{\Phi}^2) & 3\class{sym-l}{L} \\
+  & (4 + 5\class{sym-phi}{\Phi} + 2.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 & -3\class{sym-l}{L} & -(1 + 5\class{sym-phi}{\Phi} + 2.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2 \\
+  & & 36 + 60\class{sym-phi}{\Phi} + 30\class{sym-phi}{\Phi}^2 & -3\class{sym-l}{L} \\
+  \text{sym.} & & & (4 + 5\class{sym-phi}{\Phi} + 2.5\class{sym-phi}{\Phi}^2)\class{sym-l}{L}^2
+\end{bmatrix}}.
+$$
+
+  <p>Positive tension ($\class{sym-fa}{F_a} > 0$) adds positive bending stiffness; negative compression ($\class{sym-fa}{F_a} < 0$) softens the shaft and lowers natural frequencies toward the Euler buckling load.</p>
+</div>
+
+<div class="derivation-step">
+  <div class="derivation-step-head"><span class="step-num">3</span>Why translation–rotation entries flip sign between $xz$ and $yz$ planes</div>
+  <p>Because the coordinate frame $(x, y, z)$ is right-handed, a positive rotation $\class{sym-beta}{\beta}$ about $+y$ tilts the $+z$ axis toward $+x$ ($\partial\class{sym-ux}{u_x}/\partial\class{sym-z}{z} = +\class{sym-beta}{\beta} + \class{sym-gamxz}{\gamma_{xz}}$), whereas a positive rotation $\class{sym-alpha}{\alpha}$ about $+x$ tilts $+z$ toward $-y$ ($\partial\class{sym-uy}{u_y}/\partial\class{sym-z}{z} = -\class{sym-alpha}{\alpha} + \class{sym-gamyz}{\gamma_{yz}}$). Replacing $\class{sym-beta}{\beta} \to -\class{sym-alpha}{\alpha}$ keeps all diagonal terms positive while flipping the sign of every translation–rotation coupling entry $(y_i, \alpha_j)$ relative to $(x_i, \beta_j)$.</p>
+</div>
+
+</div>
+</details>
 
 ```{raw} html
 <figure class="figure-card">
@@ -474,7 +613,7 @@ $$
       </div>
       <div class="matrix-inspector" id="matrix-inspector">
         <h4>Click any cell to inspect</h4>
-        <p>Explore how the 12 DOFs decouple into four independent blocks in <code>M()</code> and <code>K()</code>, and how <code>G()</code> couples the xz and yz bending planes.</p>
+        <p>Explore how the 12 DOFs decouple into four independent blocks in <code>M()</code> and <code>K()</code>, and how <code>G()</code> couples the xz and yz bending planes. Click the source line badge in the panel to open the implementing Python lines.</p>
       </div>
     </div>
   </div>
@@ -486,7 +625,7 @@ $$
 <figure class="figure-card">
   <div class="figure-header">
     <h3 class="figure-title">Figure 6 · Live <code>ShaftElement</code> Numerical Calculator (Exact ROSS Formulas)</h3>
-    <span class="pill-badge">Steel: ρ=7810 · E=211 GPa · G=81.2 GPa</span>
+    <button type="button" class="pill-badge code-ref-btn" data-code-id="mass-matrix" data-code-line="554">Steel: ρ=7810 · E=211 GPa · G=81.2 GPa</button>
   </div>
   <div class="figure-body">
     <div class="slider-grid">
@@ -516,16 +655,19 @@ $$
 
 ---
 
-## 7. Global Assembly in `Rotor` & Live Python
+## 7. Architecture, Global Assembly in `Rotor` & Source-Code Map
 
-When you pass $N$ shaft elements to `ross.Rotor(shaft_elements, ...)`, the rotor has $N+1$ nodes and $6(N+1)$ global DOFs. In `Rotor._build_base_matrices()` (`ross/rotor_assembly.py:991–1015`), ROSS stamps every element’s local $12 \times 12$ matrices into the global arrays via `np.ix_`:
+```text
+Element                           (ross/element.py — ABC & save/load)
+  └─ ShaftElement                 (ross/shaft_element.py — 12-DOF conical Timoshenko beam)
+       └─ DualDiameterShaftElement  (separate mass diameters *_m for M/G/Kst vs. *_k for K)
+```
+
+When an industrial shaft section carries a shrink-fitted impeller hub, sleeve, or thrust collar that adds mass and inertia without stiffening the load-carrying core, `DualDiameterShaftElement` (<button type="button" class="inline-code-ref" data-code-id="dual-diameter-assembly" data-code-line="1542">shaft_element.py:1436–1579</button>) builds an internal `ShaftElement` from the stiffness diameters (`idl_k`, `odl_k`, `idr_k`, `odr_k`) for `K()` (and therefore the stiffness-proportional part of `C()`), while inheriting `M()`, `G()`, `Kst()`, mass, and plotting from the outer mass geometry.
+
+When you pass $N$ shaft elements to `ross.Rotor(shaft_elements, ...)`, the rotor has $N+1$ nodes and $6(N+1)$ global DOFs. In `Rotor._build_base_matrices()` (<button type="button" class="inline-code-ref" data-code-id="dual-diameter-assembly" data-code-line="1074">ross/rotor_assembly.py:1039–1119</button>), ROSS stamps every element’s local $12 \times 12$ matrices into the global arrays via `np.ix_` (and resolves precedence between global proportional damping, elemental `C()`, and modal damping):
 
 ```python
-M0 = np.zeros((self.ndof, self.ndof))
-K0 = np.zeros((self.ndof, self.ndof))
-C0 = np.zeros((self.ndof, self.ndof))
-G0 = np.zeros((self.ndof, self.ndof))
-
 for elm in elements:
     dofs = list(elm.dof_global_index.values())
 
@@ -533,13 +675,22 @@ for elm in elements:
     K0[np.ix_(dofs, dofs)] += elm.K()
     C0[np.ix_(dofs, dofs)] += elm.C()
     G0[np.ix_(dofs, dofs)] += elm.G()
+
+    if id(elm) in shaft_ids:
+        Ksdt0[np.ix_(dofs, dofs)] += elm.Kst()
+```
+
+```{raw} html
+<div class="eq-code-bar" id="eq-global-assembly">
+  <button type="button" class="pill-badge code-ref-btn" data-code-id="dual-diameter-assembly" data-code-line="1074">rotor_assembly.py:1060–1119 · _build_base_matrices</button>
+</div>
 ```
 
 ```{raw} html
 <figure class="figure-card">
   <div class="figure-header">
     <h3 class="figure-title">Figure 7 · Global Matrix Assembly of Two Adjacent Shaft Elements (18×18)</h3>
-    <span class="pill-badge">M0[np.ix_(dofs, dofs)] += elm.M()</span>
+    <button type="button" class="pill-badge code-ref-btn" data-code-id="dual-diameter-assembly" data-code-line="1077">M0[np.ix_(dofs, dofs)] += elm.M()</button>
   </div>
   <div class="figure-body">
     <svg viewBox="0 0 760 220" width="100%" role="img" aria-label="Global matrix assembly showing overlapping 6x6 node block">
@@ -594,9 +745,21 @@ for elm in elements:
 </figure>
 ```
 
-### Hands-On Verification in Python (Live in Browser)
+| Pipeline Stage | Class & Method | Key Responsibility | Source Lines |
+|---|---|---|---|
+| **0. DOF convention** | `ShaftElement`, `dof_mapping()` | 12-DOF local ordering `[x₀, y₀, z₀, α₀, β₀, θ₀, x₁, y₁, z₁, α₁, β₁, θ₁]` | <button type="button" class="inline-code-ref" data-code-id="dof-mapping" data-code-line="474">shaft_element.py:21–38, 474–513</button> |
+| **1. Geometry & taper** | `ShaftElement.__init__()` | Frustum mass $\class{sym-mass}{m}$, taper coefficients $\class{sym-taper}{a_1..δ}$, mid-element $(\class{sym-area}{A}, \class{sym-ie}{I_e})$, `beam_cg`, $\class{sym-sld}{\text{sld}}$ | <button type="button" class="inline-code-ref" data-code-id="taper-geometry" data-code-line="201">shaft_element.py:201–269</button> |
+| **2. Shear closure** | `ShaftElement.__init__()` | Cowper (1966) or Hutchinson (2001) $\class{sym-kappa}{\kappa}$ and shear parameter $\class{sym-phi}{\Phi}$ | <button type="button" class="inline-code-ref" data-code-id="shear-phi" data-code-line="271">shaft_element.py:271–308</button> |
+| **3. Mass matrix** | `ShaftElement.M()` | Consistent translational $\class{sym-mmat}{\mathbf{M}_t}$, rotary $\class{sym-mmat}{\mathbf{M}_r}$, axial $\class{sym-mmat}{\mathbf{M}_{am}}$, torsion $\class{sym-mmat}{\mathbf{M}_{ts}}$ | <button type="button" class="inline-code-ref" data-code-id="mass-matrix" data-code-line="545">shaft_element.py:545–712</button> |
+| **4. Stiffness matrices** | `ShaftElement.K()`, `Ktq()`, `Kst()` | Bending $\class{sym-kmat}{\mathbf{K}_1}$, shear $\class{sym-kmat}{\mathbf{K}_2}$, preload $\class{sym-kmat}{\mathbf{K}_{af}}$, torque $\class{sym-kmat}{\mathbf{K}_{tq}}$, axial/torsion, transient $\class{sym-kst}{\mathbf{K}_{st}}$ | <button type="button" class="inline-code-ref" data-code-id="stiffness-matrix" data-code-line="771">shaft_element.py:771–919</button>, <button type="button" class="inline-code-ref" data-code-id="torque-transient" data-code-line="714">714–742, 921–960</button> |
+| **5. Damping & gyro** | `ShaftElement.C()`, `G()` | Rayleigh proportional $\class{sym-cmat}{\mathbf{C}_e}$ and skew-symmetric gyroscopic $\class{sym-gmat}{\mathbf{G}_e}$ | <button type="button" class="inline-code-ref" data-code-id="gyro-damping" data-code-line="962">shaft_element.py:962–1089</button> |
+| **6. Dual-diameter & assembly** | `DualDiameterShaftElement`, `Rotor._build_base_matrices()` | Separate mass/stiffness diameters; `np.ix_` global stamping & damping precedence | <button type="button" class="inline-code-ref" data-code-id="dual-diameter-assembly" data-code-line="1519">shaft_element.py:1519–1564</button>, <button type="button" class="inline-code-ref" data-code-id="dual-diameter-assembly" data-code-line="1060">rotor_assembly.py:1060–1119</button> |
 
-Edit the snippet below and click **▶ Run** (or press `Ctrl+Enter`) to execute real `ross` code directly in your browser via **Pyodide (WebAssembly)**—including an interactive Plotly rotor plot.
+---
+
+## 8. Hands-On Verification in Python (Live in Browser)
+
+Edit the snippet below and click **Run** (or press `Ctrl+Enter`) to execute `ross` directly in your browser via **Pyodide (WebAssembly)**—including an interactive Plotly rotor plot.
 
 ```{raw} html
 <div class="py-runner" data-title="inspect_shaft_element.py">
@@ -658,20 +821,23 @@ rotor.plot_rotor().show()</textarea>
 </div>
 ```
 
-:::{tip}
-`ShaftElement` computes `self.slenderness_ratio = (G_s * A * L**2) / (E * Ie)` (`shaft_element.py:261`). When you call `rotor.plot_rotor(check_sld=True)`, ROSS highlights any element with slenderness ratio `< 1.6` in yellow—warning that the slice is very short relative to its diameter (disk-like rather than beam-like).
-:::
+### Modeling Assumptions & Limitations
+
+- **Linear small-deflection beam kinematics:** Cross-sections remain plane and circular; axial, torsional, and lateral bending subspaces are uncoupled inside `ShaftElement` unless `torque != 0` (`Ktq()`), gear couplings (`MultiRotor`), or asymmetric bearings couple them.
+- **Mid-element shear factor on cones:** While $\class{sym-area}{A(\xi)}$ and $\class{sym-ie}{I(\xi)}$ are integrated analytically as degree-2 and degree-4 polynomials in bending and gyroscopic matrices, the scalar shear parameter $\class{sym-phi}{\Phi}$ uses mid-element properties $(\class{sym-area}{A}, \class{sym-ie}{I_e})$ and axial/torsional blocks use end-averaged $(\class{sym-ae}{A_e}, \class{sym-je}{J_e})$. Split steep cones into several shorter elements when high accuracy is required.
+- **Slenderness check:** `ShaftElement` computes `self.slenderness_ratio = (G_s * A * L**2) / (E * Ie)` (<button type="button" class="inline-code-ref" data-code-id="taper-geometry" data-code-line="260">shaft_element.py:260–261</button>). Calling `rotor.plot_rotor(check_sld=True)` highlights any element with $\class{sym-sld}{\text{sld}} < 1.6$ in yellow—warning that the slice is very short relative to its diameter (disk-like rather than beam-like).
+- **Damping precedence in `Rotor`:** When both global proportional damping (`alpha`/`beta` on `Rotor`) and elemental `ShaftElement(..., alpha=..., beta=...)` or modal damping are supplied, `Rotor._build_base_matrices()` (<button type="button" class="inline-code-ref" data-code-id="dual-diameter-assembly" data-code-line="1094">rotor_assembly.py:1094–1118</button>) emits a `UserWarning` and applies global proportional damping.
 
 ---
 
-## 8. References
+## 9. References
 
-- **Genta, G., & Gugliotta, A. (1988).** A conical element for finite element rotor dynamics. *Journal of Sound and Vibration*, 120(1), 175–182.
-- **Friswell, M. I., Penny, J. E. T., Garvey, S. D., & Lees, A. W. (2010).** *Dynamics of Rotating Machines*. Cambridge University Press.
-- **Cowper, G. R. (1966).** The shear coefficient in Timoshenko’s beam theory. *Journal of Applied Mechanics*, 33(2), 335–340.
-- **Nelson, H. D. (1980).** A finite rotating shaft element using Timoshenko beam theory. *Journal of Mechanical Design*, 102(4), 793–803.
+```{bibliography}
+:filter: docname in docnames
+```
 
 ```{raw} html
+<script src="../_static/ross-code-inspector.js"></script>
 <script src="../_static/shaft-element-fem.js"></script>
 <script src="../_static/ross-pyodide.js"></script>
 ```
