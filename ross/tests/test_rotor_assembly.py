@@ -3882,3 +3882,487 @@ def test_speed_dependent_stiffness_sums_each_shaft_and_disk_once():
     assert np.any(shafts)
     assert np.any(disks)
     assert_allclose(rotor.Ksdt0, shafts + disks)
+
+
+def _tutorial_shaft():
+    """Shaft and disk of the tutorial rotor."""
+    material = Material(name="Steel_tutorial_tilt", rho=7810, E=211e9, G_s=81.2e9)
+    shaft = [ShaftElement(L=0.25, idl=0, odl=0.05, material=material) for _ in range(4)]
+    disk = DiskElement.from_geometry(
+        n=2, material=material, width=0.07, i_d=0.05, o_d=0.28
+    )
+    return shaft, disk
+
+
+def _tutorial_bearings():
+    return [
+        BearingElement(n=0, kxx=1e8, cxx=0),
+        BearingElement(n=4, kxx=1e8, cxx=0),
+    ]
+
+
+@pytest.fixture(scope="module")
+def axial_tilt_bearing():
+    """Pure axial + tilt bearing (no radial support) with and without tilt terms."""
+    speed = [Q_(90.0, "RPM").to("rad/s").m]
+    on = BearingElement(
+        n=0,
+        kxx=0,
+        cxx=0,
+        kzz=3.4e11,
+        czz=2.3e10,
+        kaa=3.5e11,
+        kbb=3.5e11,
+        caa=2.4e10,
+        cbb=2.4e10,
+        speed=speed,
+        tag="thrust_on",
+    )
+    off = BearingElement(
+        n=0,
+        kxx=0,
+        cxx=0,
+        kzz=3.4e11,
+        czz=2.3e10,
+        speed=speed,
+        tag="thrust_off",
+    )
+    return {"on": on, "off": off}
+
+
+def test_tilt_bearing_global_dof_indices():
+    shaft, disk = _tutorial_shaft()
+    tilt = BearingElement(n=3, kxx=1e7, cxx=0, kzz=1e8, kaa=2e5, kbb=3e5, kza=4e4)
+    rotor = Rotor(shaft, [disk], _tutorial_bearings() + [tilt])
+    assert tilt.dof_global_index == {
+        "x_3": 18,
+        "y_3": 19,
+        "z_3": 20,
+        "alpha_3": 21,
+        "beta_3": 22,
+    }
+    K = rotor.K(0)
+    K_base = Rotor(shaft, [disk], _tutorial_bearings()).K(0)
+    dK = K - K_base
+    atol = 1e-9 * np.max(np.abs(K))
+    block = np.ix_([18, 19, 20, 21, 22], [18, 19, 20, 21, 22])
+    expected = np.zeros((5, 5))
+    expected[0, 0] = expected[1, 1] = 1e7
+    expected[2, 2] = 1e8
+    expected[3, 3], expected[4, 4], expected[2, 3] = 2e5, 3e5, 4e4
+    assert_allclose(dK[block], expected, rtol=1e-9, atol=atol)
+    dK[block] = 0
+    assert np.max(np.abs(dK)) <= atol
+
+
+def test_tilt_bearing_on_point_mass_node_raises():
+    shaft, disk = _tutorial_shaft()
+    housing = BearingElement(n=0, n_link=5, kxx=1e8, cxx=0)
+    tilt = BearingElement(n=5, kxx=1e8, cxx=0, kaa=1e5, kbb=1e5)
+    with pytest.raises(ValueError, match="point-mass node"):
+        Rotor(
+            shaft,
+            [disk],
+            [housing, BearingElement(n=4, kxx=1e8, cxx=0), tilt],
+            [PointMass(n=5, m=1.0)],
+        )
+
+
+def test_tilt_bearing_linked_to_point_mass_grounds_tilt():
+    shaft, disk = _tutorial_shaft()
+    tilt = BearingElement(n=0, n_link=5, kxx=1e8, cxx=10.0, kaa=1e5, kbb=2e5, caa=3.0)
+    support = BearingElement(n=5, kxx=1e9, cxx=0)
+    bearings = [tilt, BearingElement(n=4, kxx=1e8, cxx=0), support]
+    with pytest.warns(UserWarning, match="grounded in tilt"):
+        rotor = Rotor(shaft, [disk], bearings, [PointMass(n=5, m=1.0)])
+
+    assert list(tilt.dof_global_index) == [
+        "x_0", "y_0", "z_0", "alpha_0", "beta_0", "x_5", "y_5", "z_5",
+    ]  # fmt: skip
+    assert list(tilt.dof_global_index.values()) == [0, 1, 2, 3, 4, 30, 31, 32]
+
+    K = tilt.K(0)
+    assert K.shape == (8, 8)
+    full = BearingElement(n=0, n_link=1, kxx=1e8, cxx=10.0, kaa=1e5, kbb=2e5, caa=3.0)
+    keep = list(range(8))
+    assert_equal(K, full.K(0)[np.ix_(keep, keep)])
+    assert_equal(tilt.C(0), full.C(0)[np.ix_(keep, keep)])
+    assert_equal(tilt.M(0), full.M(0)[np.ix_(keep, keep)])
+
+    K_rotor = rotor.K(0)
+    K_base = Rotor(
+        shaft,
+        [disk],
+        [BearingElement(n=0, n_link=5, kxx=1e8, cxx=10.0)] + bearings[1:],
+        [PointMass(n=5, m=1.0)],
+    ).K(0)
+    dK = K_rotor - K_base
+    atol = 1e-9 * np.max(np.abs(K_rotor))
+    assert_allclose([dK[3, 3], dK[4, 4]], [1e5, 2e5], rtol=1e-9)
+    dK[3, 3] = dK[4, 4] = 0
+    assert np.max(np.abs(dK)) <= atol
+    assert rotor.C(0)[3, 3] == 3.0
+
+    tilt.n_link = 4
+    rotor_shaft_link = Rotor(shaft, [disk], [tilt, BearingElement(n=0, kxx=1e8, cxx=0)])
+    assert tilt.K(0).shape == (10, 10)
+    assert tilt.dof_global_index["alpha_4"] == 27
+    assert tilt.dof_global_index["beta_4"] == 28
+    assert_allclose(rotor_shaft_link.K(0)[3, 27], -1e5, rtol=1e-9)
+
+
+def test_tilt_bearing_in_multi_rotor(tmp_path):
+    from ross.multi_rotor.multi_rotor import MultiRotor, two_shaft_rotor_example
+
+    base = two_shaft_rotor_example()
+    r1 = base.rotors["driving"]
+    r2 = base.rotors["driven"]
+
+    tilt = BearingElement(
+        n=1,
+        kxx=0,
+        cxx=0,
+        kzz=1e9,
+        czz=1e6,
+        kaa=5e6,
+        kbb=5e6,
+        caa=5e3,
+        cbb=5e3,
+        tag="mr_thrust",
+    )
+    r1_with_tilt = Rotor(
+        r1.shaft_elements,
+        r1.disk_elements,
+        list(r1.bearing_elements) + [tilt],
+        r1.point_mass_elements,
+        rated_w=r1.rated_w,
+    )
+    mr = MultiRotor(
+        r1_with_tilt,
+        r2,
+        coupled_nodes=base.coupled_nodes,
+        gear_mesh_stiffness=base.mesh.stiffness,
+    )
+
+    dK = mr.K(0) - base.K(0)
+    dofs = [6 * 1 + i for i in range(5)]
+    expected = np.diag([0.0, 0.0, 1e9, 5e6, 5e6])
+    atol = 1e-9 * np.max(np.abs(mr.K(0)))
+    assert_allclose(dK[np.ix_(dofs, dofs)], expected, rtol=1e-9, atol=atol)
+
+    modal = mr.run_modal(speed=0, num_modes=8)
+    assert np.all(np.isfinite(modal.wn))
+    crit = mr.run_critical_speed(num_modes=8)
+    assert np.all(np.isfinite(crit.wd()))
+    crit_driven = mr.run_critical_speed(num_modes=8, shaft=1)
+    assert np.all(np.isfinite(crit_driven.wd()))
+
+    base.run_static()
+    mr.run_static()
+    assert_allclose(
+        list(mr.bearing_forces_nodal.values()),
+        list(base.bearing_forces_nodal.values()),
+        rtol=1e-6,
+    )
+
+    file = tmp_path / "mr_tilt.toml"
+    mr.save(file)
+    loaded = MultiRotor.load(file)
+    assert_allclose(loaded.K(0), mr.K(0), rtol=1e-12)
+    assert_allclose(loaded.C(0), mr.C(0), rtol=1e-12)
+
+
+def test_tilt_frequency_of_a_rigid_disk():
+    """Disk on a short stiff light shaft, pinned laterally at node 0 by a
+    bearing that also carries a pure moment stiffness kaa = kbb: the tilt
+    frequency is sqrt(kaa / (I_d + m d^2)), d from node 0 to the disk."""
+    light = Material(name="light_stiff_tilt", rho=1.0, E=2.1e11, G_s=8.1e10)
+    shaft = [ShaftElement(L=0.05, idl=0.0, odl=0.15, material=light) for _ in range(2)]
+    m, Id, d = 80.0, 1.0, 0.1
+    disk = DiskElement(n=2, m=m, Id=Id, Ip=2.0)
+    kaa = 1e5
+    pivot = BearingElement(n=0, kxx=1e12, kyy=1e12, cxx=0, kaa=kaa, kbb=kaa)
+    rotor = Rotor(shaft, [disk], [pivot])
+    modal = rotor.run_modal(speed=0, num_modes=12, sparse=False)
+    expected = np.sqrt(kaa / (Id + m * d**2))
+    wn = modal.wn[modal.wn > 1.0]
+    assert_allclose(wn[:2], expected, rtol=5e-3)
+    free = Rotor(shaft, [disk], [BearingElement(n=0, kxx=1e12, kyy=1e12, cxx=0)])
+    wn_free = free.run_modal(speed=0, num_modes=12, sparse=False).wn
+    assert np.all(np.abs(wn_free - expected) > 0.5 * expected)
+
+
+def _lateral_frequencies(rotor, speed):
+    """Natural frequencies of the lightly damped modes with lateral content."""
+    modal = rotor.run_modal(speed, num_modes=24, sparse=False)
+    lateral = []
+    for i in range(len(modal.wn)):
+        v = modal.evectors[: rotor.ndof, i]
+        xy = np.r_[v[0::6], v[1::6]]
+        if (
+            np.linalg.norm(xy) > 0.05 * np.linalg.norm(v)
+            and modal.damping_ratio[i] < 0.5
+        ):
+            lateral.append(modal.wn[i])
+    return np.array(lateral)
+
+
+def test_thrust_bearing_tilt_shifts_lateral_frequency(axial_tilt_bearing):
+    shaft, disk = _tutorial_shaft()
+    on, off = axial_tilt_bearing["on"], axial_tilt_bearing["off"]
+    assert {"kaa", "kbb", "caa", "cbb"} <= set(on._rotational_coefficient_list())
+    assert len(on.dof_mapping()) == 5 and len(off.dof_mapping()) == 3
+    speed = on.speed[0]
+
+    base = _lateral_frequencies(Rotor(shaft, [disk], _tutorial_bearings()), speed)
+    with_off = _lateral_frequencies(
+        Rotor(shaft, [disk], [off] + _tutorial_bearings()), speed
+    )
+    with_on = _lateral_frequencies(
+        Rotor(shaft, [disk], [on] + _tutorial_bearings()), speed
+    )
+    assert_allclose(with_off[:8], base[:8], rtol=1e-9)
+    assert with_on[0] / base[0] - 1.0 > 0.05
+
+
+def test_thrust_bearing_static_ucs_level1(axial_tilt_bearing):
+    shaft, disk = _tutorial_shaft()
+    on, off = axial_tilt_bearing["on"], axial_tilt_bearing["off"]
+    speed = on.speed[0]
+    assert not on.radial_support and not off.radial_support
+    assert all(b.radial_support for b in _tutorial_bearings())
+
+    rotor_0 = Rotor(shaft, [disk], _tutorial_bearings(), rated_w=speed)
+    rotor_t = Rotor(shaft, [disk], [on] + _tutorial_bearings(), rated_w=speed)
+    assert rotor_t.bearing_elements[0] is on
+
+    rotor_0.run_static()
+    forces_0 = dict(rotor_0.bearing_forces_nodal)
+    rotor_t.run_static()
+    forces_t = dict(rotor_t.bearing_forces_nodal)
+    assert forces_t == forces_0
+    assert_allclose(list(forces_t.values()), [234.9864, 234.9864], rtol=1e-6)
+
+    ucs_0 = rotor_0.run_ucs(num=5)
+    ucs_t = rotor_t.run_ucs(num=5)
+    assert_equal(ucs_t.wn, ucs_0.wn)
+    assert ucs_t.intersection_points == ucs_0.intersection_points
+    assert ucs_t.bearing is rotor_t.bearing_elements[1]
+
+    rotor_off = Rotor(shaft, [disk], [off] + _tutorial_bearings(), rated_w=speed)
+    level_0 = rotor_0.run_level1(n=2, num=3)
+    level_t = rotor_off.run_level1(n=2, num=3)
+    assert_equal(level_t.stiffness_range, level_0.stiffness_range)
+    assert_allclose(level_t.log_dec, level_0.log_dec, rtol=1e-6)
+
+
+def test_level1_and_critical_speeds_skip_overdamped_tilt_roots():
+    from ross.rotor_assembly import OSCILLATORY_DAMPING_LIMIT
+
+    speed = 1500.0 * np.pi / 30.0
+    mat = Material(name="Steel_t", rho=7810, E=211e9, G_s=81.2e9)
+    shaft = [ShaftElement(L=0.25, idl=0, odl=0.08, material=mat) for _ in range(6)]
+    disk = DiskElement.from_geometry(n=3, material=mat, width=0.07, i_d=0.08, o_d=0.4)
+    journals = [
+        BearingElement(n=j, kxx=1e8, kyy=0.8e8, kxy=2e7, kyx=-2e7, cxx=1e5, cyy=1e5)
+        for j in (0, 6)
+    ]
+    # thrust-like stiffness and damping on node 1 (little rotary inertia)
+    thrust = BearingElement(
+        n=1,
+        kxx=0,
+        cxx=0,
+        kzz=4.3e9,
+        czz=3.4e7,
+        kaa=1.6e7,
+        kbb=1.6e7,
+        caa=1.25e5,
+        cbb=1.25e5,
+        speed=[speed],
+    )
+    rotor = Rotor(shaft, [disk], journals + [thrust], rated_w=speed)
+    modal = rotor.run_modal(speed)
+    overdamped = modal.damping_ratio >= OSCILLATORY_DAMPING_LIMIT
+    assert overdamped[0] and modal.whirl_direction()[0] != "Backward"
+
+    level = rotor.run_level1(n=2, stiffness_range=(1, 2), num=2)
+    cross = BearingElement(n=2, kxx=0, cxx=0, kxy=1.0, kyx=-1.0)
+    ref = Rotor(shaft, [disk], journals + [thrust, cross]).run_modal(speed)
+    mask = (ref.whirl_direction() != "Backward") & (
+        ref.damping_ratio < OSCILLATORY_DAMPING_LIMIT
+    )
+    assert_allclose(level.log_dec[0], ref.log_dec[mask][0], rtol=1e-9)
+    assert level.log_dec[0] < 2.0
+
+    crit = rotor.run_critical_speed(num_modes=8)
+    assert crit.wn().size >= 2 and np.all(np.isfinite(crit.wn()))
+    assert np.all(crit.damping_ratio < OSCILLATORY_DAMPING_LIMIT)
+    assert np.all(crit.wd() > 0.5 * crit.wn())
+
+
+def _damped_journal_rotor(c, rated_w=None):
+    mat = Material(name="Steel_t", rho=7810, E=211e9, G_s=81.2e9)
+    shaft = [ShaftElement(L=0.25, idl=0, odl=0.08, material=mat) for _ in range(6)]
+    disk = DiskElement.from_geometry(n=3, material=mat, width=0.07, i_d=0.08, o_d=0.4)
+    journals = [
+        BearingElement(n=j, kxx=1e8, kyy=0.8e8, kxy=2e7, kyx=-2e7, cxx=c, cyy=c)
+        for j in (0, 6)
+    ]
+    return Rotor(shaft, [disk], journals, rated_w=rated_w)
+
+
+def test_critical_speeds_skip_overdamped_modes_without_a_thrust_bearing():
+    from ross.rotor_assembly import OSCILLATORY_DAMPING_LIMIT
+
+    rotor = _damped_journal_rotor(1e5)
+    modal = rotor.run_modal(0)
+    assert np.any(modal.damping_ratio > 0.97)
+    crit = rotor.run_critical_speed(num_modes=12)
+    assert_allclose(
+        crit.wd(),
+        [247.01, 247.52, 1078.5, 2081.41, 2976.86, 3018.06],
+        rtol=2e-4,
+    )
+    assert np.all(crit.damping_ratio < OSCILLATORY_DAMPING_LIMIT)
+
+
+def test_level1_has_no_jump_to_an_overdamped_mode_without_a_thrust_bearing():
+    speed = 1500.0 * np.pi / 30.0
+    for c in (6e4, 7e4):
+        rotor = _damped_journal_rotor(c, rated_w=speed)
+        level = rotor.run_level1(n=3, stiffness_range=(0, 4e7), num=9)
+        log_dec = np.asarray(level.log_dec, dtype=float)
+        assert np.all(log_dec < 0.01), log_dec
+        assert np.all(np.diff(log_dec) < 0.0), log_dec
+    rotor = _damped_journal_rotor(1e5, rated_w=speed)
+    level = rotor.run_level1(n=3, stiffness_range=(0, 4e7), num=5)
+    assert_allclose(
+        level.log_dec, [0.0097, -3.59, -4.68, -5.13, -5.36], rtol=0.01, atol=5e-4
+    )
+
+
+@pytest.mark.parametrize(
+    "c_high, expected",
+    [
+        (3000.0, [92.6, 96.9, 286.2, 317.6, 583.6, 643.8]),
+        (4000.0, [92.6, 96.9, 292.4, 324.5, 774.3, 1086.8]),
+    ],
+)
+def test_critical_speed_of_a_mode_crossing_the_damping_limit(c_high, expected):
+    from ross.rotor_assembly import OSCILLATORY_DAMPING_LIMIT
+
+    base = rotor_example()
+    speeds = np.array([0.0, 1000.0])
+    bearings = [
+        BearingElement(
+            n,
+            kxx=[1e6, 1e6],
+            kyy=[0.8e6, 0.8e6],
+            cxx=[2500.0, c_high],
+            cyy=[2500.0, c_high],
+            speed=speeds,
+        )
+        for n in (0, 6)
+    ]
+    rotor = Rotor(base.shaft_elements, base.disk_elements, bearings)
+    crit = rotor.run_critical_speed(num_modes=12)
+    assert_allclose(crit.wd(), expected, atol=0.1)
+    assert np.all(crit.damping_ratio < OSCILLATORY_DAMPING_LIMIT)
+
+
+def test_critical_speed_with_a_speed_dependent_hold_above_table():
+    base = rotor_example()
+    speeds = Q_([500.0, 1000.0, 1500.0, 2000.0, 3000.0], "RPM").to("rad/s").m
+    scale = np.sqrt(speeds[0] / speeds)
+    thrust = BearingElement(
+        n=3,
+        kxx=0,
+        cxx=0,
+        kzz=6.9e9 * scale,
+        czz=1.4e8 * (speeds[0] / speeds),
+        kaa=2.5e7 * scale,
+        kbb=2.5e7 * scale,
+        caa=5.2e5 * (speeds[0] / speeds),
+        cbb=5.2e5 * (speeds[0] / speeds),
+        speed=speeds,
+        speed_extrapolation="hold_above",
+    )
+    rotor = Rotor(
+        base.shaft_elements, base.disk_elements, base.bearing_elements + [thrust]
+    )
+    crit = rotor.run_critical_speed(num_modes=6)
+    assert np.all(np.isfinite(crit.wn())) and crit.wn().size == 3
+    assert_allclose(crit.wn()[:2], [91.8, 96.3], atol=0.5)
+    assert crit.wn()[2] > 400.0
+
+
+def test_summary_bearing_forces_follow_their_tags(axial_tilt_bearing):
+    shaft, disk = _tutorial_shaft()
+    on = axial_tilt_bearing["on"]
+    rotor = Rotor(shaft, [disk], [on] + _tutorial_bearings(), rated_w=on.speed[0])
+    fig = rotor.summary().plot()
+    table = [t for t in fig.data if t.type == "table"][-1]
+    header = list(table.header.values)
+    tags = list(table.cells.values[header.index("Tag")])
+    col = [h for h in header if h.startswith("Bearing force")][0]
+    forces = list(table.cells.values[header.index(col)])
+    assert len(forces) == len(tags) == 3
+    by_tag = dict(zip(tags, forces, strict=True))
+    assert by_tag[on.tag] == "-"
+    for tag, force in rotor.bearing_forces_tag.items():
+        assert float(by_tag[tag]) == pytest.approx(force, rel=1e-3)
+
+
+@pytest.mark.filterwarnings("ignore:Singular matrix:UserWarning")
+def test_model_reduction_keeps_tilt_of_linked_bearing():
+    from ross.model_reduction import ModelReduction
+
+    shaft, disk = _tutorial_shaft()
+    bearings = [
+        BearingElement(n=0, n_link=4, kxx=1e8, cxx=0),
+        BearingElement(n=4, kxx=1e8, cxx=0, kaa=1e5, kbb=1e5),
+    ]
+    rotor = Rotor(shaft, [disk], bearings)
+    assert 4 in rotor.link_nodes
+    mr = ModelReduction(
+        rotor=rotor, speed=0.0, method="guyan", dof_mapping=["x", "y", "alpha", "beta"]
+    )
+    assert {24, 25, 27, 28} <= set(mr.selected_dofs)
+
+    plain = [bearings[0], BearingElement(n=4, kxx=1e8, cxx=0)]
+    mr_plain = ModelReduction(
+        rotor=Rotor(shaft, [disk], plain),
+        speed=0.0,
+        method="guyan",
+        dof_mapping=["x", "y", "alpha", "beta"],
+    )
+    assert {24, 25} <= set(mr_plain.selected_dofs)
+    assert not {27, 28} & set(mr_plain.selected_dofs)
+
+
+def test_4dof_conversion_keeps_tilt_terms(axial_tilt_bearing):
+    shaft, disk = _tutorial_shaft()
+    on = axial_tilt_bearing["on"]
+    speed = on.speed[0]
+    rotor = Rotor(shaft, [disk], [on] + _tutorial_bearings())
+    base = Rotor(shaft, [disk], _tutorial_bearings())
+    rotor_4, base_4 = convert_6dof_to_4dof(rotor), convert_6dof_to_4dof(base)
+    dK = rotor_4.K(speed) - base_4.K(speed)
+    dC = rotor_4.C(speed) - base_4.C(speed)
+    assert_allclose(dK[2, 2], on.kaa_interpolated(speed), rtol=1e-12)
+    assert_allclose(dK[3, 3], on.kbb_interpolated(speed), rtol=1e-12)
+    assert_allclose(dC[2, 2], on.caa_interpolated(speed), rtol=1e-12)
+    assert dK.shape == (20, 20)
+    dK[2, 2] = dK[3, 3] = 0
+    assert np.max(np.abs(dK)) <= 1e-12 * on.kaa_interpolated(speed)
+
+
+def test_tilt_bearing_hover_groups_terms():
+    tilt = BearingElement(n=0, kxx=1e7, cxx=0, kzz=1e8, czz=10.0, kaa=2e5, kza=3e4)
+    _, hover = tilt._hover_info()
+    assert "Axial:<br>Kzz: 1.000e+08 ... 1.000e+08 N/m<br>" in hover
+    assert "Rotational:<br>Kaa: 2.000e+05 ... 2.000e+05 N·m/rad<br>" in hover
+    assert "Kza: 3.000e+04 ... 3.000e+04 N/rad<br>" in hover
+    assert hover.index("Kyy") < hover.index("Axial") < hover.index("Rotational")
+    _, plain = BearingElement(n=0, kxx=1e7, cxx=0)._hover_info()
+    assert "Rotational" not in plain and "Axial" not in plain

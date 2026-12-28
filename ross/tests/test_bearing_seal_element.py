@@ -1,5 +1,6 @@
 import os
 import pickle
+from hashlib import sha256
 from pathlib import Path
 from tempfile import tempdir
 import control as ct
@@ -9,14 +10,19 @@ import pytest
 from numpy.testing import assert_allclose
 
 from ross.bearing_seal_element import (
+    ROTATIONAL_COEFFICIENTS,
     BallBearingElement,
     BearingElement,
     CylindricalBearing,
     MagneticBearingElement,
     RollerBearingElement,
     SealElement,
+    bearing_example,
+    coefficient_units,
+    seal_example,
 )
 from ross.bearings.magnetic.amb_controllers import laplace_variable
+from ross.stochastic.st_bearing_seal_element import ST_BearingElement
 from ross.units import Q_
 
 
@@ -992,3 +998,523 @@ def test_cylindrical_rejects_speed_without_equilibrium():
             radial_clearance=Q_(0.1, "mm"),
             oil_viscosity=0.1,
         )
+
+
+BEARING_EXAMPLE_TOML = """\
+[BearingElement_None]
+color = "#355d7a"
+cxx = [ 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0,]
+cxy = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+cyx = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+cyy = [ 150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0,]
+czz = [ 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0,]
+interpolation = "pchip"
+kxx = [ 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0, 1000000.0,]
+kxy = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+kyx = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+kyy = [ 800000.0, 800000.0, 800000.0, 800000.0, 800000.0, 800000.0, 800000.0, 800000.0, 800000.0, 800000.0, 800000.0,]
+kzz = [ 100000.0, 100000.0, 100000.0, 100000.0, 100000.0, 100000.0, 100000.0, 100000.0, 100000.0, 100000.0, 100000.0,]
+mxx = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+mxy = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+myx = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+myy = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+mzz = [ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,]
+n = 0
+scale_factor = 1
+speed = [ 0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0, 140.0, 160.0, 180.0, 200.0,]
+"""
+BASELINE_SHA256 = {
+    "save.toml": "b931a77a0035fb7503670ac8940cf2458d4b08539ce76a16d7f188fe189c9fa1",
+    "save.json": "d4f242ec65df183308512919932d83f6ea35fe31040f7a0b85dc4c24966f8017",
+    "table.toml": "ce037ecd41db67a73c11b74da8050e056e9a16c0a10dc4296709b9be2c37b2ec",
+    "table.json": "321aa5bc2e6e55056afdd13c19f474ac57b59c51d1d13f903051d2db3382d32b",
+    "seal.toml": "ddc9680cd55bc14847e1a5d78ad76af2fd40283fca6f942754b44ac6626800f6",
+    "seal.json": "bc91f9189c7f88ac1de5e9b5816a70a32c1800b8dd6238383f08204a2017dc28",
+}
+BASELINE_FORMAT_TABLE_ROW = (
+    "|      0.0      | 1000000.0 |  800000.0 |    0.0    |    0.0    |  100000.0 "
+    "|    200.0    |    150.0    |     0.0     |     0.0     |     50.0    |"
+)
+BASELINE_FORMAT_TABLE_HEADER = (
+    "| Speed [rad/s] | kxx [N/m] | kyy [N/m] | kxy [N/m] | kyx [N/m] | kzz [N/m] "
+    "| cxx [N*s/m] | cyy [N*s/m] | cxy [N*s/m] | cyx [N*s/m] | czz [N*s/m] |"
+)
+BASELINE_FORMAT_TABLE_SHA256 = (
+    "72bf37e93c106a80a847b29b976dad003a6a2cb4703cd2b40e908ac35b47cbcd"
+)
+
+TRANSLATIONAL = [
+    "kxx", "kyy", "kxy", "kyx", "kzz",
+    "cxx", "cyy", "cxy", "cyx", "czz",
+    "mxx", "myy", "mxy", "myx", "mzz",
+]  # fmt: skip
+
+NON_SI_UNITS = {
+    "N*m/rad": "lbf*inch/degree",
+    "N/rad": "lbf/degree",
+    "N": "lbf",
+    "N*m*s/rad": "lbf*inch*s/degree",
+    "N*s/rad": "lbf*s/degree",
+    "N*s": "lbf*s",
+    "kg*m**2": "lb*inch**2",
+    "kg*m/rad": "lb*inch/degree",
+    "kg*m": "lb*inch",
+}
+
+
+def _sha256(path):
+    return sha256(Path(path).read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+
+
+def _distinct_rotational_values():
+    """One distinct nonzero value per rotational coefficient name."""
+    return {name: float(i + 1) for i, name in enumerate(ROTATIONAL_COEFFICIENTS)}
+
+
+def test_rotational_names_and_units():
+    assert len(ROTATIONAL_COEFFICIENTS) == 48
+    assert len(set(ROTATIONAL_COEFFICIENTS)) == 48
+    expected = {
+        "kaa": "N*m/rad", "kab": "N*m/rad", "kba": "N*m/rad", "kbb": "N*m/rad",
+        "kza": "N/rad", "kzb": "N/rad", "kaz": "N", "kbz": "N",
+        "kxa": "N/rad", "kxb": "N/rad", "kya": "N/rad", "kyb": "N/rad",
+        "kax": "N", "kbx": "N", "kay": "N", "kby": "N",
+        "caa": "N*m*s/rad", "cbb": "N*m*s/rad", "cza": "N*s/rad", "caz": "N*s",
+        "cxa": "N*s/rad", "cby": "N*s",
+        "maa": "kg*m**2", "mab": "kg*m**2", "mza": "kg*m/rad", "mbz": "kg*m",
+        "mxa": "kg*m/rad", "max": "kg*m", "may": "kg*m",
+        "kxx": "N/m", "czz": "N*s/m", "mxy": "kg",
+    }  # fmt: skip
+    for name, unit in expected.items():
+        assert coefficient_units(name) == unit, name
+    for name in ROTATIONAL_COEFFICIENTS:
+        si = coefficient_units(name)
+        prefix, row, col = name
+        length_power = (row in "ab") + (col in "ab")
+        base = {"k": "N/m", "c": "N*s/m", "m": "kg"}[prefix]
+        assert (
+            Q_(1.0, si).dimensionality
+            == (Q_(1.0, base) * Q_(1.0, "m") ** length_power).dimensionality
+        ), name
+
+
+def test_dof_mapping_3_and_5():
+    plain = BearingElement(n=0, kxx=1e6, cxx=1e2, kzz=1e5)
+    assert plain.dof_mapping() == {"x_0": 0, "y_0": 1, "z_0": 2}
+    assert plain.K(0).shape == (3, 3)
+
+    tilt = BearingElement(n=0, kxx=1e6, cxx=1e2, kzz=1e5, kaa=2e4)
+    assert tilt.dof_mapping() == {
+        "x_0": 0,
+        "y_0": 1,
+        "z_0": 2,
+        "alpha_0": 3,
+        "beta_0": 4,
+    }
+    assert tuple(tilt.dof_local_index()._fields) == (
+        "x_0",
+        "y_0",
+        "z_0",
+        "alpha_0",
+        "beta_0",
+    )
+    for matrix in (tilt.K(0), tilt.C(0), tilt.M(0), tilt.G()):
+        assert matrix.shape == (5, 5)
+
+    assert len(BearingElement(n=0, kxx=1, cxx=1, cza=3.0).dof_mapping()) == 5
+    assert len(BearingElement(n=0, kxx=1, cxx=1, mbb=3.0).dof_mapping()) == 5
+
+
+def test_rotational_zero_is_not_created():
+    speed = [100.0, 200.0, 300.0]
+    for zero in (0, 0.0, [0.0, 0.0, 0.0], np.zeros(3), Q_(0.0, "N*m/rad")):
+        bearing = BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=zero, speed=speed)
+        assert bearing.dof_mapping() == {"x_0": 0, "y_0": 1, "z_0": 2}
+        assert "kaa" not in bearing.__dict__
+        assert "kaa_interpolated" not in bearing.__dict__
+        assert bearing._get_coefficient_list() == TRANSLATIONAL
+    partly = BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=[0.0, 0.0, 1.0], speed=speed)
+    assert partly._get_coefficient_list() == TRANSLATIONAL + ["kaa"]
+
+
+def test_rotational_matrix_positions():
+    values = _distinct_rotational_values()
+    bearing = BearingElement(
+        n=0,
+        kxx=1e6,
+        kyy=2e6,
+        kxy=3e6,
+        kyx=4e6,
+        kzz=5e6,
+        cxx=10.0,
+        cyy=20.0,
+        cxy=30.0,
+        cyx=40.0,
+        czz=50.0,
+        mxx=0.1,
+        myy=0.2,
+        mxy=0.3,
+        myx=0.4,
+        mzz=0.5,
+        **values,
+    )
+    symbols = "xyzab"
+    translational = {
+        "k": [[1e6, 3e6, 0], [4e6, 2e6, 0], [0, 0, 5e6]],
+        "c": [[10.0, 30.0, 0], [40.0, 20.0, 0], [0, 0, 50.0]],
+        "m": [[0.1, 0.3, 0], [0.4, 0.2, 0], [0, 0, 0.5]],
+    }
+    for prefix, method in (("k", bearing.K), ("c", bearing.C), ("m", bearing.M)):
+        matrix = method(0)
+        expected = np.zeros((5, 5))
+        expected[:3, :3] = translational[prefix]
+        for i, row in enumerate(symbols):
+            for j, col in enumerate(symbols):
+                name = f"{prefix}{row}{col}"
+                if name in values:
+                    expected[i, j] = values[name]
+        assert_allclose(matrix, expected, rtol=0, atol=0)
+        assert matrix[3, 3] == values[f"{prefix}aa"]
+        assert matrix[3, 4] == values[f"{prefix}ab"]
+        assert matrix[4, 3] == values[f"{prefix}ba"]
+        assert matrix[2, 3] == values[f"{prefix}za"]
+        assert matrix[3, 2] == values[f"{prefix}az"]
+        assert matrix[0, 4] == values[f"{prefix}xb"]
+        assert matrix[4, 1] == values[f"{prefix}by"]
+        assert matrix[0, 2] == matrix[2, 0] == matrix[1, 2] == matrix[2, 1] == 0
+
+    tilt = BearingElement(n=0, kxx=1e6, cxx=1e2, kzz=1e5, kaa=2e4, kbb=3e4, kza=7.0)
+    # fmt: off
+    assert_allclose(tilt.K(0), np.array(
+        [[1e6, 0.0, 0.0, 0.0, 0.0],
+         [0.0, 1e6, 0.0, 0.0, 0.0],
+         [0.0, 0.0, 1e5, 7.0, 0.0],
+         [0.0, 0.0, 0.0, 2e4, 0.0],
+         [0.0, 0.0, 0.0, 0.0, 3e4]]), rtol=0, atol=0)
+    # fmt: on
+
+
+def test_rotational_link_block_form():
+    linked = BearingElement(n=0, n_link=7, kxx=1e6, cxx=1e2, kaa=2e4, caa=3.0)
+    grounded = BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=2e4, caa=3.0)
+    for name in ("K", "C", "M"):
+        block = getattr(grounded, name)(0)
+        expected = np.block([[block, -block], [-block, block]])
+        assert_allclose(getattr(linked, name)(0), expected, rtol=0, atol=0)
+    assert linked.K(0).shape == (10, 10)
+    assert linked.dof_mapping() == grounded.dof_mapping()
+
+
+def test_rotational_tables_are_interpolated():
+    speed = [100.0, 200.0, 300.0]
+    frequency = [50.0, 150.0]
+    kaa = [[1e4, 2e4], [3e4, 4e4], [5e4, 6e4]]
+    bearing = BearingElement(
+        n=0,
+        kxx=np.ones((3, 2)) * 1e6,
+        cxx=np.ones((3, 2)) * 1e2,
+        kaa=kaa,
+        kza=[[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]],
+        speed=speed,
+        frequency=frequency,
+        interpolation="linear",
+    )
+    assert bearing.kaa_interpolated.kind == "grid"
+    assert bearing.K(frequency=100.0, speed=200.0)[3, 3] == pytest.approx(3.5e4)
+    assert bearing.K(frequency=100.0, speed=200.0)[2, 3] == pytest.approx(3.5)
+
+
+def test_unknown_coefficient_names_raise():
+    for name in ("kxz", "kzx", "cyz", "mzy", "czx"):
+        with pytest.raises(TypeError, match=name):
+            BearingElement(n=0, kxx=1e6, cxx=1e2, **{name: 1.0})
+    for name in ("kzz_extra", "color_map", "kaq"):
+        BearingElement(n=0, kxx=1e6, cxx=1e2, **{name: 1.0})
+    with pytest.raises(TypeError, match="kzy"):
+        CylindricalBearing(
+            n=0,
+            speed=Q_([1500, 2000], "RPM"),
+            weight=525,
+            bearing_length=Q_(30, "mm"),
+            journal_diameter=Q_(100, "mm"),
+            radial_clearance=Q_(0.1, "mm"),
+            oil_viscosity=0.1,
+            kzy=1.0,
+        )
+    with pytest.raises(TypeError, match="kxz"):
+        BearingElement(n=0, kxx=1e6, cxx=1e2, kxz=0.0)
+
+
+def test_rotational_pint_quantities_convert_to_si():
+    values = _distinct_rotational_values()
+    quantities = {
+        name: Q_(value, coefficient_units(name)).to(
+            NON_SI_UNITS[coefficient_units(name)]
+        )
+        for name, value in values.items()
+    }
+    bearing = BearingElement(n=0, kxx=1e6, cxx=1e2, **quantities)
+    for name, value in values.items():
+        assert_allclose(getattr(bearing, name), [value], rtol=1e-12, err_msg=name)
+        assert not np.isclose(quantities[name].m, value), name
+
+    bearing = BearingElement(
+        n=0,
+        kxx=1e6,
+        cxx=1e2,
+        kaa=Q_([1.0, 2.0], "kN*m/rad"),
+        cza=Q_([3.0, 4.0], "N*s/mrad"),
+        speed=Q_([1000, 2000], "RPM"),
+    )
+    assert_allclose(bearing.kaa, [1e3, 2e3], rtol=1e-12)
+    assert_allclose(bearing.cza, [3e3, 4e3], rtol=1e-12)
+
+
+def test_format_table_rotational_units():
+    bearing = BearingElement(
+        n=0,
+        kxx=1e6,
+        cxx=1e2,
+        kaa=[2e4, 4e4],
+        kza=[3.0, 5.0],
+        kaz=[7.0, 9.0],
+        caa=[1.0, 1.0],
+        maa=[0.5, 0.5],
+        speed=[100.0, 200.0],
+    )
+    table = bearing.format_table(coefficients=["kaa", "kza"])
+    header = table.field_names
+    assert header == ["Speed [rad/s]", "kaa [N*m/rad]", "kza [N/rad]"]
+    assert table.rows[0] == [100.0, 2e4, 3.0]
+    assert table.rows[-1] == [200.0, 4e4, 5.0]
+
+    table = bearing.format_table(coefficients=["kxx", "kaz", "caa", "cxx"])
+    assert table.field_names == [
+        "Speed [rad/s]",
+        "kxx [N/m]",
+        "kaz [N]",
+        "caa [N*m*s/rad]",
+        "cxx [N*s/m]",
+    ]
+
+    table = bearing.format_table(
+        coefficients=["kxx", "kaa"], stiffness_units="lbf/inch"
+    )
+    assert table.field_names[1:] == ["kxx [lbf/inch]", "kaa [N*m/rad]"]
+    table = bearing.format_table(
+        coefficients=["kaa", "kxx"], stiffness_units="kN*m/rad"
+    )
+    assert table.field_names[1:] == ["kaa [kN*m/rad]", "kxx [N/m]"]
+    assert table.rows[0][1] == pytest.approx(20.0)
+
+    default = bearing.format_table()
+    assert default.field_names[-4:] == [
+        "kaa [N*m/rad]",
+        "kza [N/rad]",
+        "kaz [N]",
+        "caa [N*m*s/rad]",
+    ]
+
+    plain = bearing_example()
+    table = plain.format_table(speed=[0.0, 100.0], coefficients=["kaa", "kzb"])
+    assert table.field_names == ["Speed [rad/s]", "kaa [N*m/rad]", "kzb [N/rad]"]
+    assert table.rows == [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]
+
+
+def test_plot_rotational_units():
+    bearing = BearingElement(
+        n=0, kxx=1e6, cxx=1e2, kaa=[2e4, 4e4], kbb=[2e4, 4e4], speed=[100.0, 200.0]
+    )
+    fig = bearing.plot(["kaa", "kbb"])
+    assert len(fig.data) == 2
+    assert "N*m/rad" in fig.data[0].hovertemplate
+    assert_allclose(fig.data[0].y[[0, -1]], [2e4, 4e4])
+    fig = bearing.plot("kaa", stiffness_units="kN*m/rad")
+    assert_allclose(fig.data[0].y[[0, -1]], [20.0, 40.0])
+    with pytest.raises(ValueError, match="same units"):
+        bearing.plot(["kxx", "kaa"])
+    fig = bearing.plot("kxx")
+    assert "Coefficient (N/m)" in fig.data[0].hovertemplate
+
+
+def test_lazy_creation_keeps_existing_outputs(tmp_path):
+    bearing = bearing_example()
+    assert bearing._get_coefficient_list() == TRANSLATIONAL
+
+    bearing.save(tmp_path / "save.toml")
+    assert (tmp_path / "save.toml").read_text() == BEARING_EXAMPLE_TOML
+    bearing.save(tmp_path / "save.json")
+    bearing.save_coefficient_table(tmp_path / "table.toml")
+    bearing.save_coefficient_table(tmp_path / "table.json")
+    seal = seal_example()
+    seal.save(tmp_path / "seal.toml")
+    seal.save(tmp_path / "seal.json")
+    for name, digest in BASELINE_SHA256.items():
+        assert _sha256(tmp_path / name) == digest, name
+
+    table_text = f"{bearing.format_table()}\n{seal.format_table()}".replace(
+        "\r\n", "\n"
+    )
+    assert sha256(table_text.encode()).hexdigest() == BASELINE_FORMAT_TABLE_SHA256
+    lines = str(bearing.format_table()).splitlines()
+    assert lines[1] == BASELINE_FORMAT_TABLE_HEADER
+    assert lines[3] == BASELINE_FORMAT_TABLE_ROW
+
+    assert repr(bearing).count("=") == 20
+    assert "kaa" not in repr(bearing)
+
+
+def test_rotational_equality():
+    plain = BearingElement(n=0, kxx=1e6, cxx=1e2)
+    tilt = BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=2e4)
+    zero = BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=0.0)
+    assert plain == zero
+    assert plain != tilt
+    assert tilt != plain
+    assert tilt == BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=2e4)
+    assert tilt != BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=3e4)
+    assert tilt != BearingElement(n=0, kxx=1e6, cxx=1e2, kbb=2e4)
+    assert "kaa=[20000.0]" in repr(tilt)
+
+
+def test_speed_extrapolation_hold_above(tmp_path):
+    with pytest.raises(ValueError, match="speed_extrapolation"):
+        BearingElement(n=0, kxx=1e6, cxx=0, speed_extrapolation="invalid")
+
+    speed = [100.0, 200.0, 300.0]
+    kzz = [9e8, 6e8, 4e8]
+    kaa = [9e6, 6e6, 4e6]
+    held = BearingElement(
+        n=0,
+        kxx=0,
+        cxx=0,
+        kzz=kzz,
+        kaa=kaa,
+        speed=speed,
+        speed_extrapolation="hold_above",
+        tag="thrust",
+    )
+    linear = BearingElement(n=0, kxx=0, cxx=0, kzz=kzz, kaa=kaa, speed=speed)
+    assert held != linear
+    assert not held.radial_support
+
+    with pytest.warns(UserWarning, match="speed_extrapolation='hold_above'"):
+        K_high = held.K(1000.0)
+    assert_allclose(K_high, held.K(300.0), rtol=1e-14)
+    # warns once per element
+    assert_allclose(held.K(2000.0), held.K(300.0), rtol=1e-14)
+
+    table = held.format_table(speed=[300.0, 1000.0], coefficients=["kzz", "kaa"])
+    assert table.rows[0][1:] == table.rows[1][1:]
+
+    file = tmp_path / "held.toml"
+    held.save(file)
+    loaded = BearingElement.load(file)
+    assert loaded == held
+    with pytest.warns(UserWarning, match="hold_above"):
+        assert_allclose(loaded.K(1000.0), held.K(300.0), rtol=1e-14)
+
+    table_file = tmp_path / "held_table.toml"
+    held.save_coefficient_table(table_file)
+    reloaded = BearingElement.load(table_file)
+    assert reloaded == held
+    with pytest.warns(UserWarning, match="hold_above"):
+        assert_allclose(reloaded.K(1000.0), held.K(300.0), rtol=1e-14)
+
+
+@pytest.mark.parametrize("suffix", [".toml", ".json"])
+def test_rotational_save_load_round_trip(tmp_path, suffix):
+    speed = [100.0, 200.0, 300.0]
+    frequency = [50.0, 150.0]
+    rng = np.random.default_rng(0)
+    tilt_2d = {
+        name: rng.uniform(1.0, 2.0, (3, 2)) * scale
+        for name, scale in (("kaa", 1e4), ("kbb", 1e4), ("kza", 10.0), ("caa", 5.0))
+    }
+    bearing = BearingElement(
+        n=3,
+        kxx=np.full((3, 2), 1e6),
+        cxx=np.full((3, 2), 1e2),
+        kzz=rng.uniform(1e5, 2e5, (3, 2)),
+        speed=speed,
+        frequency=frequency,
+        tag="tilt2d",
+        **tilt_2d,
+    )
+    file = tmp_path / f"tilt{suffix}"
+    bearing.save(file)
+    loaded = BearingElement.load(file)
+    assert loaded == bearing
+    assert loaded._get_coefficient_list() == bearing._get_coefficient_list()
+    assert len(loaded.dof_mapping()) == 5
+    for f, w in ((50.0, 100.0), (120.0, 250.0), (150.0, 300.0)):
+        for name in ("K", "C", "M"):
+            assert_allclose(
+                getattr(loaded, name)(frequency=f, speed=w),
+                getattr(bearing, name)(frequency=f, speed=w),
+                rtol=1e-15,
+            )
+
+    table_file = tmp_path / f"table{suffix}"
+    bearing.save_coefficient_table(table_file)
+    table = BearingElement.load(table_file)
+    assert table == bearing
+
+    bearing_1d = BearingElement(
+        n=0, kxx=1e6, cxx=1e2, kaa=[1e4, 2e4, 3e4], mbb=0.3, speed=speed
+    )
+    file = tmp_path / f"tilt1d{suffix}"
+    bearing_1d.save(file)
+    loaded = BearingElement.load(file)
+    assert loaded == bearing_1d
+    assert_allclose(loaded.K(150.0), bearing_1d.K(150.0), rtol=1e-15)
+    assert_allclose(loaded.M(150.0), bearing_1d.M(150.0), rtol=1e-15)
+
+
+def test_rotational_pickle():
+    bearing = BearingElement(n=0, kxx=1e6, cxx=1e2, kaa=2e4, cbb=1.0)
+    restored = pickle.loads(pickle.dumps(bearing))
+    assert restored == bearing
+    assert_allclose(restored.K(10.0), bearing.K(10.0))
+
+
+def test_st_bearing_element_accepts_rotational_coefficients():
+    elements = ST_BearingElement(
+        n=1,
+        kxx=[1e6, 2e6],
+        cxx=[1e3, 2e3],
+        kaa=[3e4, 4e4],
+        kza=Q_(5.0, "N/mrad"),
+        is_random=["kxx", "cxx", "kaa"],
+    )
+    bearings = list(iter(elements))
+    assert [b.kaa for b in bearings] == [[3e4], [4e4]]
+    assert all(b.kza == [5e3] for b in bearings)
+    assert all(len(b.dof_mapping()) == 5 for b in bearings)
+    fig = elements.plot_random_var(["kaa"])
+    assert len(fig.data) > 0
+    with pytest.raises(TypeError, match="kxz"):
+        ST_BearingElement(n=1, kxx=[1e6, 2e6], cxx=1e3, kxz=1.0, is_random=["kxx"])
+
+
+def test_st_bearing_element_accepts_axial_coefficients():
+    elements = ST_BearingElement(
+        n=1,
+        kxx=0,
+        cxx=0,
+        kzz=[1e9, 2e9],
+        czz=Q_(3.0, "kN*s/m"),
+        kaa=[1e6, 2e6],
+        is_random=["kzz", "kaa"],
+    )
+    bearings = list(iter(elements))
+    assert [b.kzz for b in bearings] == [[1e9], [2e9]]
+    assert all(b.czz == [3e3] for b in bearings)
+    assert [b.kaa for b in bearings] == [[1e6], [2e6]]
+    K = bearings[1].K(0)
+    dofs = bearings[1].dof_mapping()
+    assert K[dofs["z_0"], dofs["z_0"]] == 2e9
+    radial = ST_BearingElement(
+        n=1, kxx=[1e6, 2e6], cxx=1e3, kzz=5e8, czz=1e3, is_random=["kxx"]
+    )
+    assert all(b.kzz == [5e8] and b.czz == [1e3] for b in radial)

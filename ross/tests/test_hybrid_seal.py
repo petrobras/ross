@@ -138,6 +138,19 @@ def test_hybrid_coefficients_combination(hybrid_seal):
     _assert_hole_pattern_stage_physics(hybrid_seal)
 
 
+def test_hybrid_coefficient_keys(hybrid_seal):
+    """The coefficient sum runs over the 15 translational names only."""
+    expected = [
+        "kxx", "kyy", "kxy", "kyx", "kzz",
+        "cxx", "cyy", "cxy", "cyx", "czz",
+        "mxx", "myy", "mxy", "myx", "mzz",
+    ]  # fmt: skip
+    assert hybrid_seal.laby._get_coefficient_list() == expected
+    assert hybrid_seal.hole_pattern._get_coefficient_list() == expected
+    assert hybrid_seal._get_coefficient_list() == expected
+    assert hybrid_seal.dof_mapping() == {"x_0": 0, "y_0": 1, "z_0": 2}
+
+
 @pytest.fixture
 def hybrid_seal_gc():
     """HybridSeal fixture for testing hybrid seal with gas composition."""

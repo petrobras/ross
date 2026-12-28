@@ -1734,23 +1734,13 @@ class MultiRotor(Rotor):
 
         num_modes = (self.ndof - 4) * 2 if speed_range is not None else num_modes
 
-        modal = self.run_modal(0, num_modes)
-
-        def modal_at(speed):
+        def modal_at(speed, n_modes):
             frequency = None if ratio == 1 else ratio * speed
-            return self.run_modal(speed, num_modes, frequency=frequency)
+            return self.run_modal(speed, n_modes, frequency=frequency)
 
-        def w_crit(speed_type):
-            w0 = getattr(modal, speed_type)
-            w = np.zeros_like(w0)
-
-            for i in range(len(w)):
-                func = lambda s: ratio * s - getattr(modal_at(s), speed_type)[i]
-                w[i] = newton(func=func, x0=w0[i] / ratio, rtol=rtol)
-
-            return w
-
-        return self._run_critical_speed(modal_at, w_crit, speed_range)
+        return self._run_critical_speed(
+            modal_at, num_modes, rtol, speed_range, ratio=ratio
+        )
 
     @check_units
     def run_harmonic_balance_response(

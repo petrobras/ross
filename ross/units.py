@@ -100,6 +100,23 @@ for i, unit in zip(["k", "c", "m"], ["N/m", "N*s/m", "kg"], strict=True):
         for k in ["x", "y", "z"]:
             units["".join([i, j, k])] = unit
 
+# Rotational bearing coefficients (a = alpha, rotation about x; b = beta,
+# rotation about y). They are matched on the full argument name only, never on
+# an "_"-separated component: some of the names are ordinary words or
+# abbreviations ("max", "may", "cab") that appear as components of unrelated
+# arguments (e.g. ``t_max``), which must not be converted to a coefficient unit.
+_rotational_blocks = {
+    ("aa", "ab", "ba", "bb"): ("N*m/rad", "N*m*s/rad", "kg*m**2"),
+    ("za", "zb", "xa", "xb", "ya", "yb"): ("N/rad", "N*s/rad", "kg*m/rad"),
+    ("az", "bz", "ax", "bx", "ay", "by"): ("N", "N*s", "kg*m"),
+}
+rotational_coefficient_units = {
+    f"{prefix}{pair}": unit
+    for pairs, block_units in _rotational_blocks.items()
+    for pair in pairs
+    for prefix, unit in zip(["k", "c", "m"], block_units, strict=True)
+}
+
 
 def _to_base_unit(value, unit):
     """Return the magnitude of value in unit.
@@ -188,6 +205,16 @@ def check_units(func):
             if "flow_m" in arg_name:
                 names.insert(0, "flow_m")
 
+            if arg_name in rotational_coefficient_units:
+                base_unit_args.append(
+                    arg_value
+                    if arg_value is None
+                    else _to_base_unit(
+                        arg_value, rotational_coefficient_units[arg_name]
+                    )
+                )
+                continue
+
             if arg_name not in names:
                 # check first for arg_name in units
                 names.insert(0, arg_name)
@@ -197,6 +224,10 @@ def check_units(func):
                     break
             else:
                 base_unit_args.append(arg_value)
+        # positional values beyond the named parameters are passed on as they
+        # are, so that the call fails (or binds to *args) as it would without
+        # the decorator instead of being dropped silently
+        base_unit_args.extend(args[len(args_names) :])
 
         base_unit_kwargs = {}
         for k, v in kwargs.items():
@@ -210,6 +241,14 @@ def check_units(func):
                 names.insert(0, "flow_v")
             if "flow_m" in k:
                 names.insert(0, "flow_m")
+
+            if k in rotational_coefficient_units:
+                base_unit_kwargs[k] = (
+                    v
+                    if v is None
+                    else _to_base_unit(v, rotational_coefficient_units[k])
+                )
+                continue
 
             if k not in names:
                 # check first for arg_name in units

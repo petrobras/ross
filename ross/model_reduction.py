@@ -282,7 +282,9 @@ class Guyan(ModelReduction):
         for elm in elements:
             if elm.n in self.rotor.link_nodes:
                 dofs = np.array(list(elm.dof_global_index.values()))
-                local_dofs_l = list(filter(lambda dof: dof < 3, local_dofs))
+                # a bearing with rotational coefficients also has alpha, beta
+                n_node_dofs = 5 if len(elm.dof_mapping()) == 5 else 3
+                local_dofs_l = list(filter(lambda dof: dof < n_node_dofs, local_dofs))
                 include_dofs = dofs[local_dofs_l]
                 for dof in include_dofs:
                     selected_dofs.append(dof)

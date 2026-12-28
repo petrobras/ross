@@ -5535,9 +5535,15 @@ class SummaryResults(Results):
             ).map("{:.3e}".format),
         }
 
+        # matched by tag: elements without radial support (thrust bearings,
+        # seals) have no static reaction and show "-"
         bearing_forces = [
-            "{:.4g}".format(float(Q_(float(v), "N").to(force_units).m))
-            for v in self.brg_forces.values()
+            "{:.4g}".format(
+                float(Q_(float(self.brg_forces[tag]), "N").to(force_units).m)
+            )
+            if tag in self.brg_forces
+            else "-"
+            for tag in self.df_bearings["tag"]
         ]
         bearing_data = {
             "Tag": self.df_bearings["tag"],
