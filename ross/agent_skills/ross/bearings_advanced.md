@@ -1,6 +1,6 @@
 # Advanced Bearings
 
-Source: `docs/user_guide/tutorial_bearings_part_1.ipynb`, `docs/user_guide/tutorial_bearings_part_2.ipynb`, `docs/theory_and_code/fluid_film_bearings.ipynb`
+Source: `docs/user_guide/tutorial_bearings_part_1.ipynb`, `docs/user_guide/tutorial_bearings_part_2.ipynb`, `docs/theory_and_code/fluid_film_bearings.md`
 
 ## Coefficient Tables: Speed, Frequency, or Both
 
