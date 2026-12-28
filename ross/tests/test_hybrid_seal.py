@@ -69,7 +69,7 @@ GAS_COMPOSITION = {
 }
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def hybrid_seal():
     """HybridSeal fixture for testing hybrid seal functionality."""
     seal = HybridSeal(
@@ -151,7 +151,7 @@ def test_hybrid_coefficient_keys(hybrid_seal):
     assert hybrid_seal.dof_mapping() == {"x_0": 0, "y_0": 1, "z_0": 2}
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def hybrid_seal_gc():
     """HybridSeal fixture for testing hybrid seal with gas composition."""
     seal = HybridSeal(
