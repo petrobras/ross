@@ -121,10 +121,13 @@ UNITS_MAPPING = {
         "pivot_angle": "deg",
         "oil_supply_temperature": "degC",
         "speed": "RPM",
-        "radial_inclination_angle": "rad",
-        "circumferential_inclination_angle": "rad",
-        "initial_film_thickness": "mm",
         "axial_load": "N",
+    },
+    # the thrust engine; ThrustPad inherits these through its **kwargs (the
+    # schema and the rotor builder both look units up along the class MRO)
+    "FluidFilmThrustBearing": {
+        "oil_flow_v": "l/min",
+        "pad_thickness": "mm",
     },
     "TiltingPad": {
         "journal_diameter": "mm",
