@@ -141,12 +141,49 @@ def _validate_blasius_pair(pair, name):
     return (n_val, m_val)
 
 
+def _resolve_clearances(radial_clearance, inlet_clearance, outlet_clearance):
+    """Resolve uniform or linearly tapered clearances to ``(h_mean, h_in, h_out)``."""
+
+    def _positive_float(value, name):
+        val = float(value)
+        if not (math.isfinite(val) and val > 0.0):
+            raise ValueError(f"{name} must be positive, got {value!r}.")
+        return val
+
+    has_in = inlet_clearance is not None
+    has_out = outlet_clearance is not None
+    if has_in != has_out:
+        raise ValueError(
+            "Both inlet_clearance and outlet_clearance must be specified together."
+        )
+    if has_in:
+        h_in = _positive_float(inlet_clearance, "inlet_clearance")
+        h_out = _positive_float(outlet_clearance, "outlet_clearance")
+        h_mean = 0.5 * (h_in + h_out)
+        if radial_clearance is not None:
+            h_rad = _positive_float(radial_clearance, "radial_clearance")
+            if not math.isclose(h_rad, h_mean, rel_tol=1.0e-9, abs_tol=0.0):
+                raise ValueError(
+                    "radial_clearance conflicts with inlet_clearance and "
+                    f"outlet_clearance: expected mean {h_mean:g}, got {h_rad:g}."
+                )
+        return h_mean, h_in, h_out
+    if radial_clearance is None:
+        raise TypeError(
+            "Specify radial_clearance, or both inlet_clearance and outlet_clearance."
+        )
+    h = _positive_float(radial_clearance, "radial_clearance")
+    return h, h, h
+
+
 @check_units
 def estimate_hole_pattern_blasius(
     hole_diameter,
     hole_depth,
     hole_area_ratio,
-    radial_clearance,
+    radial_clearance=None,
+    inlet_clearance=None,
+    outlet_clearance=None,
 ):
     """Estimate stator Blasius friction coefficients ``(ns, ms)`` from hole geometry.
 
@@ -158,7 +195,9 @@ def estimate_hole_pattern_blasius(
     weights over the normalized dimensionless coordinates
     ``(hole_area_ratio, log(hole_depth / hole_diameter),
     log(radial_clearance / hole_diameter))``, and the effective ``(ns, ms)``
-    pair is recovered from the interpolated ``log(f_s)`` values.
+    pair is recovered from the interpolated ``log(f_s)`` values. For tapered
+    seals given by ``inlet_clearance`` and ``outlet_clearance``, the mean
+    clearance ``0.5 * (inlet_clearance + outlet_clearance)`` is used.
 
     When any dimensionless coordinate falls outside the tabulated range, that
     coordinate is clamped to the tabulated boundary and a ``UserWarning`` is
@@ -175,8 +214,12 @@ def estimate_hole_pattern_blasius(
     hole_area_ratio : float, pint.Quantity
         Fraction of the stator surface area occupied by holes, dimensionless
         in ``[0, 1]``.
-    radial_clearance : float, pint.Quantity
-        Nominal radial clearance of the seal (m).
+    radial_clearance : float, pint.Quantity, optional
+        Nominal uniform radial clearance of the seal (m). Omit when
+        specifying ``inlet_clearance`` and ``outlet_clearance``.
+    inlet_clearance, outlet_clearance : float, pint.Quantity, optional
+        Inlet and outlet radial clearances (m) of a linearly tapered seal;
+        their arithmetic mean is used in the clearance-to-diameter ratio.
 
     Returns
     -------
@@ -218,7 +261,9 @@ def estimate_hole_pattern_blasius(
     hole_diameter = float(hole_diameter)
     hole_depth = float(hole_depth)
     hole_area_ratio = float(hole_area_ratio)
-    radial_clearance = float(radial_clearance)
+    radial_clearance, _, _ = _resolve_clearances(
+        radial_clearance, inlet_clearance, outlet_clearance
+    )
 
     if not (math.isfinite(hole_diameter) and hole_diameter > 0.0):
         raise ValueError(f"hole_diameter must be positive, got {hole_diameter!r}.")
@@ -227,10 +272,6 @@ def estimate_hole_pattern_blasius(
     if not (math.isfinite(hole_area_ratio) and 0.0 <= hole_area_ratio <= 1.0):
         raise ValueError(
             f"hole_area_ratio must lie in [0, 1], got {hole_area_ratio!r}."
-        )
-    if not (math.isfinite(radial_clearance) and radial_clearance > 0.0):
-        raise ValueError(
-            f"radial_clearance must be positive, got {radial_clearance!r}."
         )
 
     if hole_depth == 0.0 or hole_area_ratio == 0.0:
@@ -348,11 +389,15 @@ class HolePatternBaseState:
     Attributes
     ----------
     mass_flux : float
-        Mass flux ``G = rho u`` (kg/(m^2 s)).
+        Nominal axial mass flux ``q_m / H_mean = leakage / (2 pi R H_mean)``
+        (kg/(m^2 s)), equal to ``rho u`` when clearance is uniform.
     leakage : float
-        ``G * 2 pi R H`` (kg/s).
+        Total mass leakage ``2 pi R q_m`` (kg/s), where
+        ``q_m = rho(z) u(z) H_0(z)`` is constant along the land.
     z : ndarray
         Axial coordinate of the stations (m).
+    clearance : ndarray
+        Local radial clearance ``H_0(z)`` at each station (m).
     p, T, rho, u, w : ndarray
         Pressure (Pa), temperature (K), density (kg/m^3), axial and
         circumferential velocity (m/s).
@@ -381,6 +426,7 @@ class HolePatternBaseState:
         "mass_flux",
         "leakage",
         "z",
+        "clearance",
         "p",
         "T",
         "rho",
@@ -412,10 +458,12 @@ class HolePatternBaseState:
         iterations,
         gas,
         choke_location=None,
+        clearance=None,
     ):
         self.mass_flux = mass_flux
         self.leakage = leakage
         self.z = z
+        self.clearance = clearance
         self.p = p
         self.T = T
         self.rho = rho
@@ -442,12 +490,13 @@ class HolePatternSolver:
     ----------
     shaft_radius : float
         Rotor radius (m).
-    radial_clearance : float
-        Radial clearance (m).
+    radial_clearance : float or None
+        Uniform or mean radial clearance (m). May be None when both
+        ``inlet_clearance`` and ``outlet_clearance`` are provided.
     axial_length : float
         Axial length of the seal (m).
     relative_roughness : float
-        Rotor roughness divided by the radial clearance.
+        Rotor roughness divided by the mean radial clearance.
     cell_depth : float
         Depth of the cells (m).
     inlet_pressure, outlet_pressure : float
@@ -481,11 +530,15 @@ class HolePatternSolver:
         Rotor Blasius parameters ``(nr, mr)`` for ``f_r = nr * Re_r**mr``
         when ``friction_model="blasius"``. Default is None.
     stator_relative_roughness : float, optional
-        Stator roughness divided by radial clearance for
+        Stator roughness divided by the mean radial clearance for
         ``friction_model="moody"``. Default is 0.0.
     stator_friction_scale : float, optional
         Positive multiplier applied to the stator Fanning friction factor.
         Default is 1.0.
+    inlet_clearance, outlet_clearance : float, optional
+        Inlet and outlet radial clearances (m) for a linearly tapered land
+        ``H_0(z) = inlet_clearance + (outlet_clearance - inlet_clearance) *
+        (z / axial_length)``. Default is None (uniform ``radial_clearance``).
 
     Attributes
     ----------
@@ -520,9 +573,16 @@ class HolePatternSolver:
         rotor_blasius=None,
         stator_relative_roughness=0.0,
         stator_friction_scale=1.0,
+        inlet_clearance=None,
+        outlet_clearance=None,
     ):
+        radial_clearance, inlet_clearance, outlet_clearance = _resolve_clearances(
+            radial_clearance, inlet_clearance, outlet_clearance
+        )
         self._shaft_radius = shaft_radius
         self.radial_clearance = radial_clearance
+        self.inlet_clearance = inlet_clearance
+        self.outlet_clearance = outlet_clearance
         self.axial_length = axial_length
         self.relative_roughness = relative_roughness
         self.cell_depth = cell_depth
@@ -545,7 +605,9 @@ class HolePatternSolver:
         self.stator_friction_scale = stator_friction_scale
 
         self.dz = axial_length / float(nz)
-        self.area = 2.0 * np.pi * shaft_radius * radial_clearance
+        self.taper_slope = (outlet_clearance - inlet_clearance) / float(axial_length)
+        self.circumference = 2.0 * np.pi * shaft_radius
+        self.area = self.circumference * radial_clearance
 
         # Index maps and signs pairing the cosine and sine components of the
         # four simultaneous perturbations: the time derivative of component c
@@ -691,6 +753,15 @@ class HolePatternSolver:
             )
         return self._solve_base(speed)[1]
 
+    def clearance_at(self, z):
+        """Evaluate the linear axial clearance profile ``H_0(z)`` (m)."""
+        if self.inlet_clearance == self.outlet_clearance:
+            if np.ndim(z) == 0:
+                return self.inlet_clearance
+            return np.full_like(np.asarray(z, dtype=float), self.inlet_clearance)
+        xi = z / self.axial_length
+        return self.inlet_clearance * (1.0 - xi) + self.outlet_clearance * xi
+
     def shear(self, clearance, rho, mu, u, w, surface_speed):
         """Shear stress that the fluid exerts on the walls, resisting the flow (Pa).
 
@@ -699,14 +770,16 @@ class HolePatternSolver:
         ``Re = 2 * rho * V * H / mu``. Under ``friction_model="blasius"``,
         ``f_s = ns * Re_s**ms`` and ``f_r = nr * Re_r**mr``. Under
         ``friction_model="moody"``, both walls use Moody's Fanning formula
-        with ``stator_relative_roughness`` on the stator and
-        ``relative_roughness`` on the rotor. In both models, the stator
+        with absolute wall roughnesses
+        ``e_s = stator_relative_roughness * radial_clearance`` and
+        ``e_r = relative_roughness * radial_clearance`` evaluated at the local
+        ``clearance`` as ``e / clearance``. In both models, the stator
         friction factor is multiplied by ``stator_friction_scale``.
 
         Parameters
         ----------
         clearance : float
-            Radial clearance (m).
+            Local radial clearance (m).
         rho, mu : float
             Density (kg/m^3) and viscosity (Pa s).
         u, w : float
@@ -740,13 +813,16 @@ class HolePatternSolver:
         else:
             alpha = MOODY_FRICTION_COEFFICIENT
             viscous = MOODY_VISCOSITY_SCALE * mu / (rho * clearance)
+            clearance_ratio = self.radial_clearance / clearance
             if us == 0.0:
                 stator = 0.0
             else:
                 fs = alpha * (
                     1.0
                     + (
-                        MOODY_ROUGHNESS_SCALE * self.stator_relative_roughness
+                        MOODY_ROUGHNESS_SCALE
+                        * self.stator_relative_roughness
+                        * clearance_ratio
                         + viscous / us
                     )
                     ** (1.0 / 3.0)
@@ -757,7 +833,12 @@ class HolePatternSolver:
             else:
                 fr = alpha * (
                     1.0
-                    + (MOODY_ROUGHNESS_SCALE * self.relative_roughness + viscous / ur)
+                    + (
+                        MOODY_ROUGHNESS_SCALE
+                        * self.relative_roughness
+                        * clearance_ratio
+                        + viscous / ur
+                    )
                     ** (1.0 / 3.0)
                 )
                 rotor = 0.5 * rho * ur * fr
@@ -812,35 +893,36 @@ class _HolePatternFlow:
         self.h_in = gas.point(solver.inlet_pressure, solver.inlet_temperature).h
         self.s_in = gas.entropy(solver.inlet_pressure, solver.inlet_temperature)
 
-    def base_rhs(self, mass_flux, surface_speed, p, T, w):
+    def base_rhs(self, unit_mass_flow, surface_speed, p, T, w, clearance):
         """Axial derivatives ``(dp/dz, dT/dz, dw/dz)`` and ``(u / a)^2``.
 
-        Continuity ``rho u = G``, axial momentum, circumferential momentum and
-        energy with adiabatic walls and the work of the rotor.
+        Continuity ``rho u H_0(z) = q_m``, axial momentum, circumferential
+        momentum and energy with adiabatic walls and the work of the rotor.
         """
         point = self.gas.point(p, T)
-        clearance = self.solver.radial_clearance
         rho = point.rho
+        mass_flux = unit_mass_flow / clearance
         u = mass_flux / rho
         tau_x, tau_t, tau_rt = self.solver.shear(
             clearance, rho, point.mu, u, w, surface_speed
         )
         u2 = u * u
         mach2 = u2 * point.rho_p_s
-        dw = -tau_t / (clearance * mass_flux)
-        heat = -surface_speed * tau_rt / (clearance * mass_flux)
+        dw = -tau_t / unit_mass_flow
+        heat = -surface_speed * tau_rt / unit_mass_flow
+        area_term = self.solver.taper_slope / clearance
         a11 = 1.0 - u2 * point.rho_p
         a12 = -u2 * point.rho_T
         a21 = point.h_p - u2 * point.rho_p / rho
         a22 = point.cp - u2 * point.rho_T / rho
-        b1 = -tau_x / clearance
-        b2 = heat - w * dw
+        b1 = -tau_x / clearance + rho * u2 * area_term
+        b2 = heat - w * dw + u2 * area_term
         det = a11 * a22 - a12 * a21
         dp = (b1 * a22 - a12 * b2) / det
         dT = (a11 * b2 - a21 * b1) / det
         return dp, dT, dw, mach2
 
-    def _integrate(self, mass_flux, surface_speed, start):
+    def _integrate(self, unit_mass_flow, surface_speed, start):
         """March ``(p, T, w)`` from station 0 with classical RK4.
 
         Returns ``(status, profile)``: status ``"ok"``, ``"choked"`` (the
@@ -851,23 +933,29 @@ class _HolePatternFlow:
         step = self.solver.dz
         half = 0.5 * step
         limit = CHOKED_MZ2_LIMIT
+        clearance_at = self.solver.clearance_at
+        axial_length = self.solver.axial_length
         profile = np.empty((nz + 1, 3))
         p, T, w = start
         profile[0] = start
 
-        def rhs(p, T, w):
+        def rhs(z, p, T, w):
             if not (p > 0.0 and T > 0.0):
                 raise _Overshoot
-            return self.base_rhs(mass_flux, surface_speed, p, T, w)
+            return self.base_rhs(
+                unit_mass_flow, surface_speed, p, T, w, clearance_at(z)
+            )
 
         try:
-            k1 = rhs(p, T, w)
+            k1 = rhs(0.0, p, T, w)
             if k1[3] > limit:
                 return "choked", profile
             for iz in range(1, nz + 1):
-                k2 = rhs(p + half * k1[0], T + half * k1[1], w + half * k1[2])
-                k3 = rhs(p + half * k2[0], T + half * k2[1], w + half * k2[2])
-                k4 = rhs(p + step * k3[0], T + step * k3[1], w + step * k3[2])
+                z_mid = (iz - 0.5) * step
+                z_end = axial_length if iz == nz else iz * step
+                k2 = rhs(z_mid, p + half * k1[0], T + half * k1[1], w + half * k1[2])
+                k3 = rhs(z_mid, p + half * k2[0], T + half * k2[1], w + half * k2[2])
+                k4 = rhs(z_end, p + step * k3[0], T + step * k3[1], w + step * k3[2])
                 if max(k2[3], k3[3], k4[3]) > limit:
                     return "choked", profile
                 p += step * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]) / 6.0
@@ -875,7 +963,7 @@ class _HolePatternFlow:
                 w += step * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2]) / 6.0
                 if not (p > 0.0 and T > 0.0):
                     return "choked", profile
-                k1 = rhs(p, T, w)
+                k1 = rhs(z_end, p, T, w)
                 if k1[3] > limit:
                     return "choked", profile
                 profile[iz] = (p, T, w)
@@ -1026,7 +1114,7 @@ class _HolePatternFlow:
         T2 = gas.temperature_ps(p2, self.s_in, t_in)
         point2 = gas.point(p2, T2)
         head = self.h_in - point2.h
-        if head <= 0.0:
+        if head <= 0.0 or 2.0 * head >= point2.sound_speed**2:
             return None
         u2 = math.sqrt(2.0 * head)
         mass_flux = point2.rho * u2
@@ -1172,15 +1260,17 @@ class _HolePatternFlow:
             return {"status": "range", "error": error}
         if entrance is None:
             return {"status": "choked", "where": "entrance"}
-        mass_flux, start, _ = entrance
-        status, profile = self._integrate(mass_flux, surface_speed, start)
+        inlet_mass_flux, start, _ = entrance
+        unit_mass_flow = inlet_mass_flux * self.solver.inlet_clearance
+        status, profile = self._integrate(unit_mass_flow, surface_speed, start)
         if status == "range":
             return {"status": "range", "error": self._range_error}
         if status != "ok":
             return {"status": status, "where": "land"}
         p4, T4 = profile[-1, 0], profile[-1, 1]
         try:
-            u4 = mass_flux / self.gas.point(p4, T4).rho
+            outlet_mass_flux = unit_mass_flow / self.solver.outlet_clearance
+            u4 = outlet_mass_flux / self.gas.point(p4, T4).rho
             p5 = self.exit_pressure(p4, T4, u4)
         except GasRangeError as error:
             self._range_error = error
@@ -1191,7 +1281,7 @@ class _HolePatternFlow:
             "status": "ok",
             "p2": p2,
             "p5": p5,
-            "mass_flux": mass_flux,
+            "unit_mass_flow": unit_mass_flow,
             "profile": profile,
             "residual": p5 - self.solver.outlet_pressure,
         }
@@ -1340,7 +1430,7 @@ class _HolePatternFlow:
                 "before it reaches the outlet pressure or the choke limit"
             )
         return self._assemble(
-            solution["mass_flux"],
+            solution["unit_mass_flow"],
             solution["profile"],
             choked,
             solution["p2"],
@@ -1362,21 +1452,32 @@ class _HolePatternFlow:
         )
 
     def _assemble(
-        self, mass_flux, profile, choked, p2, p5, iterations, choke_location=None
+        self,
+        unit_mass_flow,
+        profile,
+        choked,
+        p2,
+        p5,
+        iterations,
+        choke_location=None,
     ):
         """Build a :class:`HolePatternBaseState` from a ``(p, T, w)`` profile."""
         solver = self.solver
+        z = np.arange(solver.nz + 1) * solver.dz
+        z[-1] = solver.axial_length
+        clearance = solver.clearance_at(z)
         p, T, w = profile[:, 0].copy(), profile[:, 1].copy(), profile[:, 2].copy()
         points = [self.gas.point(float(a), float(b)) for a, b in zip(p, T, strict=True)]
         rho = np.array([point.rho for point in points])
-        u = mass_flux / rho
+        u = unit_mass_flow / (rho * clearance)
         mach2 = np.array(
             [(v / point.sound_speed) ** 2 for v, point in zip(u, points, strict=True)]
         )
         return HolePatternBaseState(
-            mass_flux=mass_flux,
-            leakage=mass_flux * solver.area,
-            z=np.arange(solver.nz + 1) * solver.dz,
+            mass_flux=unit_mass_flow / solver.radial_clearance,
+            leakage=unit_mass_flow * solver.circumference,
+            z=z,
+            clearance=clearance,
             p=p,
             T=T,
             rho=rho,
@@ -1410,7 +1511,7 @@ class _HolePatternFlow:
         }
         return {key: np.array(values) for key, values in table.items()}
 
-    def _shear_derivatives(self, rho, u, w, mu, surface_speed):
+    def _shear_derivatives(self, clearance, rho, u, w, mu, surface_speed):
         """Central differences of the wall shear at one station.
 
         Returns a dict of 3-vectors (axial, circumferential, rotor
@@ -1418,7 +1519,7 @@ class _HolePatternFlow:
         ``"u"`` and ``"w"``.
         """
         shear = self.solver.shear
-        args = [self.solver.radial_clearance, rho, mu, u, w]
+        args = [clearance, rho, mu, u, w]
         out = {}
         for index, name in enumerate(("h", "rho", "mu", "u", "w")):
             if name == "w":
@@ -1462,7 +1563,8 @@ class _HolePatternFlow:
             The perturbation at station nz.
         """
         solver = self.solver
-        h0 = solver.radial_clearance
+        h0_b = base.clearance
+        dh_dz = solver.taper_slope
         rad = solver._shaft_radius
         depth = solver.cell_depth
         dz = solver.dz
@@ -1506,6 +1608,7 @@ class _HolePatternFlow:
 
         def derivative(i, current, gradients):
             up, wp, rhop, pp, dp_rho, dp_t, dflux, dh_rho, dh_t, htp = gradients
+            h0 = h0_b[i]
             rho, u, w = rho_b[i], u_b[i], w_b[i]
             r1, t1, u1, w1 = current
             p1 = p_rho[i] * r1 + p_t[i] * t1
@@ -1523,8 +1626,8 @@ class _HolePatternFlow:
                     + (rho * h0 / rad) * w1[:, i_th]
                     + (rho * w / rad) * hc[:, i_th]
                 )
-                + up * h0 * r1
-                + rhop * h0 * u1
+                + (up * h0 + u * dh_dz) * r1
+                + (rhop * h0 + rho * dh_dz) * u1
                 + dflux * hc
             )
 
@@ -1700,7 +1803,12 @@ class _HolePatternFlow:
         tables = self._station_tables(base)
         stations = [
             self._shear_derivatives(
-                base.rho[i], base.u[i], base.w[i], tables["mu"][i], surface_speed
+                base.clearance[i],
+                base.rho[i],
+                base.u[i],
+                base.w[i],
+                tables["mu"][i],
+                surface_speed,
             )
             for i in range(solver.nz + 1)
         ]
@@ -1773,8 +1881,12 @@ class _HolePatternFlow:
 class HolePatternSeal(SealElement):
     """Hole-pattern (honeycomb) annular gas seal: leakage and rotordynamic coefficients from a bulk-flow model.
 
-    The model is a single control volume of constant clearance. Its base
-    state follows from continuity, axial and circumferential momentum and
+    The model is a single control volume with uniform clearance
+    ``radial_clearance`` or a linearly tapered clearance profile
+    ``H_0(z) = inlet_clearance + (outlet_clearance - inlet_clearance) *
+    (z / axial_length)``. Its base
+    state follows from continuity (constant mass flow per unit circumference
+    ``rho u H_0``), axial and circumferential momentum and
     energy with adiabatic walls and the work of the rotor, marched along the
     seal for the pressure, the temperature and the swirl velocity. The flow
     enters by an isentropic acceleration with an entrance loss and an inlet
@@ -1790,11 +1902,14 @@ class HolePatternSeal(SealElement):
       Childs and Wade 2004 convention). When ``hole_diameter``, ``hole_depth``
       and ``hole_area_ratio`` are given without ``stator_blasius``, the stator
       parameters are estimated automatically by
-      :func:`estimate_hole_pattern_blasius` and the rotor defaults to
-      Yamada's smooth-wall pair ``(0.0586, -0.217)``.
+      :func:`estimate_hole_pattern_blasius` (using the mean clearance for
+      tapered seals) and the rotor defaults to Yamada's smooth-wall pair
+      ``(0.0586, -0.217)``.
     - ``friction_model="moody"``: Moody's Fanning friction factor on both
       walls, with ``relative_roughness`` on the rotor and
-      ``stator_relative_roughness`` / ``stator_friction_scale`` on the stator.
+      ``stator_relative_roughness`` / ``stator_friction_scale`` on the stator
+      (roughness heights referenced to the mean clearance and evaluated as
+      ``e / H`` at the local clearance).
 
     When ``friction_model`` is None, ``"blasius"`` is selected automatically
     if ``stator_blasius``, ``rotor_blasius``, ``hole_diameter``, ``hole_depth``
@@ -1840,12 +1955,31 @@ class HolePatternSeal(SealElement):
         Node in which the seal will be located.
     shaft_diameter : float, pint.Quantity
         Diameter of the shaft (m).
-    radial_clearance : float, pint.Quantity
-        Seal radial clearance (m).
     axial_length : float, pint.Quantity
         Axial length of the seal (m).
+    inlet_pressure : float, pint.Quantity
+        Inlet pressure (Pa).
+    outlet_pressure : float, pint.Quantity
+        Outlet pressure (Pa).
+    inlet_temperature : float, pint.Quantity
+        Inlet temperature (K).
+    speed : list, pint.Quantity
+        Shaft rotational speeds (rad/s). The base state is solved for each
+        speed.
+    radial_clearance : float, pint.Quantity, optional
+        Uniform seal radial clearance (m). Provide either ``radial_clearance``
+        or both ``inlet_clearance`` and ``outlet_clearance``.
+        Default is None.
+    inlet_clearance : float, pint.Quantity, optional
+        Radial clearance at the seal inlet ``z = 0`` (m) for a linearly
+        tapered seal. Must be paired with ``outlet_clearance``.
+        Default is None.
+    outlet_clearance : float, pint.Quantity, optional
+        Radial clearance at the seal outlet ``z = axial_length`` (m) for a
+        linearly tapered seal. Must be paired with ``inlet_clearance``.
+        Default is None.
     relative_roughness : float, optional
-        Roughness of the rotor surface divided by the radial clearance,
+        Roughness of the rotor surface divided by the mean radial clearance,
         dimensionless. Used when ``friction_model="moody"``.
         Default is 0.0.
     cell_length : float, pint.Quantity, optional
@@ -1861,15 +1995,6 @@ class HolePatternSeal(SealElement):
         ``hole_depth * hole_area_ratio`` and is computed automatically when
         both ``hole_depth`` and ``hole_area_ratio`` are given.
         Default is None.
-    inlet_pressure : float, pint.Quantity
-        Inlet pressure (Pa).
-    outlet_pressure : float, pint.Quantity
-        Outlet pressure (Pa).
-    inlet_temperature : float, pint.Quantity
-        Inlet temperature (K).
-    speed : list, pint.Quantity
-        Shaft rotational speeds (rad/s). The base state is solved for each
-        speed.
     frequency : array, pint.Quantity, optional
         Whirl (excitation) frequencies (rad/s). When given, the coefficients
         are computed at every (speed, frequency) pair and the element carries
@@ -1971,7 +2096,7 @@ class HolePatternSeal(SealElement):
         in ``[0, 1]``.
         Default is None.
     stator_relative_roughness : float, optional
-        Stator surface roughness divided by the radial clearance,
+        Stator surface roughness divided by the mean radial clearance,
         dimensionless. Used only when ``friction_model="moody"``.
         Default is 0.0.
     stator_friction_scale : float, optional
@@ -1993,6 +2118,11 @@ class HolePatternSeal(SealElement):
 
     Attributes
     ----------
+    radial_clearance : float
+        Mean radial clearance ``0.5 * (inlet_clearance + outlet_clearance)`` (m).
+    inlet_clearance, outlet_clearance : float
+        Inlet and outlet radial clearances (m); equal to ``radial_clearance``
+        when untapered.
     gas : SutherlandGas, TabulatedGas or None
         The gas object; None for a real-gas element built from saved
         coefficients.
@@ -2060,12 +2190,14 @@ class HolePatternSeal(SealElement):
         self,
         n,
         shaft_diameter,
-        radial_clearance,
         axial_length,
         inlet_pressure,
         outlet_pressure,
         inlet_temperature,
         speed,
+        radial_clearance=None,
+        inlet_clearance=None,
+        outlet_clearance=None,
         relative_roughness=0.0,
         cell_length=None,
         cell_width=None,
@@ -2096,6 +2228,9 @@ class HolePatternSeal(SealElement):
         stator_friction_scale=1.0,
         **kwargs,
     ):
+        radial_clearance, inlet_clearance, outlet_clearance = _resolve_clearances(
+            radial_clearance, inlet_clearance, outlet_clearance
+        )
         if gas_model not in ("ideal", "real"):
             raise ValueError(
                 f"Invalid gas_model {gas_model!r}; expected 'ideal' or 'real'."
@@ -2217,7 +2352,8 @@ class HolePatternSeal(SealElement):
                     hole_diameter=hole_diameter,
                     hole_depth=hole_depth,
                     hole_area_ratio=hole_area_ratio,
-                    radial_clearance=radial_clearance,
+                    inlet_clearance=inlet_clearance,
+                    outlet_clearance=outlet_clearance,
                 )
             elif cell_depth == 0.0 or hole_depth == 0.0 or hole_area_ratio == 0.0:
                 resolved_stator_blasius = DEFAULT_ROTOR_BLASIUS
@@ -2244,6 +2380,8 @@ class HolePatternSeal(SealElement):
         self.shaft_diameter = shaft_diameter
         self._shaft_radius = shaft_diameter / 2
         self.radial_clearance = radial_clearance
+        self.inlet_clearance = inlet_clearance
+        self.outlet_clearance = outlet_clearance
         self.axial_length = axial_length
         self.relative_roughness = relative_roughness
         self.cell_length = cell_length
@@ -2353,6 +2491,8 @@ class HolePatternSeal(SealElement):
             rotor_blasius=self.rotor_blasius,
             stator_relative_roughness=self.stator_relative_roughness,
             stator_friction_scale=self.stator_friction_scale,
+            inlet_clearance=inlet_clearance,
+            outlet_clearance=outlet_clearance,
         )
 
         coefficients_dict = {}

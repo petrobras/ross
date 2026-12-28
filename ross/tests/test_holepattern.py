@@ -541,24 +541,45 @@ def _static_stiffness_error(inputs, speed, nz, gas=None):
 
     ``K`` is the stiffness at zero whirl frequency. ``K_ref = -pi R
     integral(d p0 / d H) dz`` comes from central differences of the base
-    state in the clearance (steps of 1e-3 H, trapezoid over the stations):
-    with the clearance perturbation ``H1 = -e cos(theta)`` and ``Fx =
-    -integral(p cos(theta) R dtheta dz)``, a static displacement of a seal
-    without circumferential coupling is a local change of clearance. When
-    ``gas`` is given, unsolved seals receive it and the base state is solved
-    directly.
+    state under a uniform clearance shift ``H_0(z) -> H_0(z) +/- delta`` at
+    fixed absolute wall roughness ``e = relative_roughness * H_mean`` (steps
+    of ``1e-3 H_mean``, trapezoid over the stations): with the clearance
+    perturbation ``H1 = -e cos(theta)`` and ``Fx = -integral(p cos(theta) R
+    dtheta dz)``, a static displacement of a seal without circumferential
+    coupling is a local change of clearance. When ``gas`` is given, unsolved
+    seals receive it and the base state is solved directly.
     """
-    clearance = inputs["radial_clearance"]
+    tapered = "inlet_clearance" in inputs and "outlet_clearance" in inputs
+    if tapered:
+        h_in, h_out = inputs["inlet_clearance"], inputs["outlet_clearance"]
+        h_mean = 0.5 * (h_in + h_out)
+    else:
+        h_mean = inputs["radial_clearance"]
+    delta = 1e-3 * h_mean
     profiles = []
     for sign in (1.0, -1.0):
-        changed = dict(inputs, radial_clearance=clearance * (1.0 + sign * 1e-3), nz=nz)
+        h_mean_new = h_mean + sign * delta
+        changed = dict(inputs, nz=nz)
+        if tapered:
+            changed["inlet_clearance"] = h_in + sign * delta
+            changed["outlet_clearance"] = h_out + sign * delta
+        else:
+            changed["radial_clearance"] = h_mean_new
+        if changed.get("relative_roughness", 0.0):
+            changed["relative_roughness"] = (
+                inputs["relative_roughness"] * h_mean / h_mean_new
+            )
+        if changed.get("stator_relative_roughness", 0.0):
+            changed["stator_relative_roughness"] = (
+                inputs["stator_relative_roughness"] * h_mean / h_mean_new
+            )
         if gas is None:
             profiles.append(np.asarray(HolePatternSeal(**changed).p[0][2:-1], float))
         else:
             seal = _unsolved(**changed)
             seal.solver.gas = gas
             profiles.append(np.asarray(seal.solver.base_state(speed).p, float))
-    slope = (profiles[0] - profiles[1]) / (2e-3 * clearance)
+    slope = (profiles[0] - profiles[1]) / (2.0 * delta)
     dz = inputs["axial_length"] / nz
     integral = dz * (np.sum(slope) - 0.5 * (slope[0] + slope[-1]))
     reference = -np.pi * 0.5 * inputs["shaft_diameter"] * integral
@@ -843,7 +864,7 @@ def _simpson(values, dz):
 def _conservation_residuals(seal, speed):
     """Integral balances of the base state, evaluated with Simpson's rule."""
     base = seal.solver.base_state(speed)
-    clearance = seal.radial_clearance
+    clearances = base.clearance
     surface_speed = 0.5 * seal.shaft_diameter * speed
     points = [
         base.gas.point(float(p), float(T)) for p, T in zip(base.p, base.T, strict=True)
@@ -851,24 +872,28 @@ def _conservation_residuals(seal, speed):
     shear = np.array(
         [
             seal.solver.shear(
-                clearance, pt.rho, pt.mu, float(u), float(w), surface_speed
+                float(c), pt.rho, pt.mu, float(u), float(w), surface_speed
             )
-            for pt, u, w in zip(points, base.u, base.w, strict=True)
+            for c, pt, u, w in zip(clearances, points, base.u, base.w, strict=True)
         ]
     )
     rho = np.array([pt.rho for pt in points])
     h = np.array([pt.h for pt in points])
-    g = base.mass_flux
+    unit_mass_flow = base.leakage / (np.pi * seal.shaft_diameter)
     dz = seal.axial_length / seal.nz
-    momentum = (base.p[-1] + g * base.u[-1]) - (base.p[0] + g * base.u[0])
-    momentum += _simpson(shear[:, 0], dz) / clearance
+    momentum = (clearances[-1] * base.p[-1] + unit_mass_flow * base.u[-1]) - (
+        clearances[0] * base.p[0] + unit_mass_flow * base.u[0]
+    )
+    momentum += -seal.solver.taper_slope * _simpson(base.p, dz) + _simpson(
+        shear[:, 0], dz
+    )
     total = h + 0.5 * (base.u**2 + base.w**2)
     energy = total[-1] - total[0]
-    energy += surface_speed * _simpson(shear[:, 2], dz) / (clearance * g)
-    swirl = base.w[-1] - base.w[0] + _simpson(shear[:, 1], dz) / (clearance * g)
+    energy += surface_speed * _simpson(shear[:, 2], dz) / unit_mass_flow
+    swirl = base.w[-1] - base.w[0] + _simpson(shear[:, 1], dz) / unit_mass_flow
     return {
-        "mass": np.max(np.abs(rho * base.u / g - 1.0)),
-        "momentum": momentum / (base.p[0] - base.p[-1]),
+        "mass": np.max(np.abs(rho * base.u * clearances / unit_mass_flow - 1.0)),
+        "momentum": momentum / (seal.radial_clearance * (base.p[0] - base.p[-1])),
         "total_enthalpy": energy / (points[0].cp * base.T[0]),
         "swirl": swirl / surface_speed,
     }
@@ -1761,19 +1786,23 @@ def test_shear_blasius_and_moody_exact_formulas():
         stator_relative_roughness=es,
         stator_friction_scale=m_scale,
     )
-    tx_m, tt_m, trt_m = seal_moody.solver.shear(h, rho, mu, u, w, surface_speed)
-    viscous = MOODY_VISCOSITY_SCALE * mu / (rho * h)
-    fs = MOODY_FRICTION_COEFFICIENT * (
-        1.0 + (MOODY_ROUGHNESS_SCALE * es + viscous / us) ** (1.0 / 3.0)
-    )
-    fr = MOODY_FRICTION_COEFFICIENT * (
-        1.0 + (MOODY_ROUGHNESS_SCALE * er + viscous / ur) ** (1.0 / 3.0)
-    )
-    s_ref = 0.5 * rho * us * fs * m_scale
-    r_ref = 0.5 * rho * ur * fr
-    assert_allclose(tx_m, u * (s_ref + r_ref), rtol=1e-14)
-    assert_allclose(tt_m, w * s_ref + w_rel * r_ref, rtol=1e-14)
-    assert_allclose(trt_m, w_rel * r_ref, rtol=1e-14)
+    for local_h in (seal_moody.radial_clearance, h):
+        tx_m, tt_m, trt_m = seal_moody.solver.shear(
+            local_h, rho, mu, u, w, surface_speed
+        )
+        viscous = MOODY_VISCOSITY_SCALE * mu / (rho * local_h)
+        ratio = seal_moody.radial_clearance / local_h
+        fs = MOODY_FRICTION_COEFFICIENT * (
+            1.0 + (MOODY_ROUGHNESS_SCALE * es * ratio + viscous / us) ** (1.0 / 3.0)
+        )
+        fr = MOODY_FRICTION_COEFFICIENT * (
+            1.0 + (MOODY_ROUGHNESS_SCALE * er * ratio + viscous / ur) ** (1.0 / 3.0)
+        )
+        s_ref = 0.5 * rho * us * fs * m_scale
+        r_ref = 0.5 * rho * ur * fr
+        assert_allclose(tx_m, u * (s_ref + r_ref), rtol=1e-14)
+        assert_allclose(tt_m, w * s_ref + w_rel * r_ref, rtol=1e-14)
+        assert_allclose(trt_m, w_rel * r_ref, rtol=1e-14)
 
     # Symmetry check: identical smooth walls at zero shaft speed share axial shear equally.
     smooth_moody = _unsolved(**FIG4, friction_model="moody")
@@ -2140,3 +2169,472 @@ def test_blasius_save_load_pickle_and_validation(tmp_path):
         _unsolved(**FIG4, stator_friction_scale=0.0)
     with pytest.raises(TypeError, match="cell_depth"):
         HolePatternSeal(**base, kxx=0.0, cxx=0.0)
+
+
+def _without_clearance(inputs):
+    return {k: v for k, v in inputs.items() if k != "radial_clearance"}
+
+
+@pytest.mark.parametrize("friction_model", ["blasius", "moody"])
+def test_taper_zero_regression(friction_model):
+    """inlet_clearance == outlet_clearance == H matches uniform radial_clearance == H."""
+    h = FIG4["radial_clearance"]
+    freqs = 2.0 * np.pi * np.array([40.0, 140.0, 260.0])
+    extra = (
+        {"stator_blasius": (0.0785, -0.1101), "rotor_blasius": (0.0586, -0.217)}
+        if friction_model == "blasius"
+        else {
+            "friction_model": "moody",
+            "relative_roughness": 2.0e-3,
+            "stator_relative_roughness": 1.0e-2,
+        }
+    )
+    uniform = HolePatternSeal(**{**FIG4, **extra}, frequency=freqs)
+    zero_taper = HolePatternSeal(
+        **{**_without_clearance(FIG4), **extra},
+        inlet_clearance=h,
+        outlet_clearance=h,
+        frequency=freqs,
+    )
+    assert zero_taper.radial_clearance == h
+    assert zero_taper.inlet_clearance == h
+    assert zero_taper.outlet_clearance == h
+    assert zero_taper.solver.taper_slope == 0.0
+    # identical code path: machine-precision equality
+    assert_allclose(zero_taper.seal_leakage, uniform.seal_leakage, rtol=1e-14)
+    assert_allclose(zero_taper.p[0], uniform.p[0], rtol=1e-14)
+    for name in COEFFICIENTS:
+        assert_allclose(
+            getattr(zero_taper, name),
+            getattr(uniform, name),
+            rtol=1e-13,
+            err_msg=name,
+        )
+
+
+@pytest.mark.parametrize(
+    "case, h_in_factor, h_out_factor",
+    [
+        ("blasius", 1.25, 0.75),
+        ("blasius", 0.75, 1.25),
+        ("moody", 1.25, 0.75),
+        ("moody", 0.75, 1.25),
+        ("real_methane", 1.20, 0.80),
+        ("real_methane", 0.80, 1.20),
+    ],
+)
+def test_taper_conservation_invariants(heos, case, h_in_factor, h_out_factor):
+    """Tapered lands conserve mass, axial momentum, swirl, and total enthalpy."""
+    if case == "real_methane":
+        base_inputs = _without_clearance(METHANE)
+        h_mean = METHANE["radial_clearance"]
+        extra = {"gas_model": "real", "stator_blasius": (0.0785, -0.1101)}
+        speed = _rad(15200)
+    elif case == "blasius":
+        base_inputs = _without_clearance(FIG4)
+        h_mean = FIG4["radial_clearance"]
+        extra = {"stator_blasius": (0.0785, -0.1101)}
+        speed = _rad(20200)
+    else:
+        base_inputs = _without_clearance(FIG4)
+        h_mean = FIG4["radial_clearance"]
+        extra = {
+            "friction_model": "moody",
+            "relative_roughness": 2.0e-3,
+            "stator_relative_roughness": 1.0e-2,
+        }
+        speed = _rad(20200)
+
+    h_in = h_in_factor * h_mean
+    h_out = h_out_factor * h_mean
+    seal = HolePatternSeal(
+        **{**base_inputs, **extra},
+        inlet_clearance=h_in,
+        outlet_clearance=h_out,
+    )
+    base = seal.solver.base_state(speed)
+    assert base.clearance[0] == pytest.approx(h_in, rel=1e-14)
+    assert base.clearance[-1] == pytest.approx(h_out, rel=1e-14)
+
+    residuals = _conservation_residuals(seal, speed)
+    # u = q_m / (rho * H_0(z)) by construction
+    assert residuals["mass"] < 1e-12, residuals
+    # Simpson quadrature + RK4 error along tapered rough-stator land
+    for name in ("momentum", "total_enthalpy", "swirl"):
+        assert abs(residuals[name]) < 1e-5, (case, h_in_factor, name, residuals)
+
+
+@pytest.mark.parametrize(
+    "h_in, h_out, p_out",
+    [
+        (0.30e-3, 0.20e-3, 4.0e5),
+        (0.20e-3, 0.30e-3, 4.6e5),
+    ],
+    ids=["converging_nozzle", "diverging_diffuser"],
+)
+def test_taper_isentropic_nozzle_analytical_limit(h_in, h_out, p_out):
+    """Frictionless tapered duct reproduces the 1-D isentropic area-Mach relation.
+
+    Independent analytical reference: Anderson, Modern Compressible Flow,
+    A/A* = (1/M) * ((2/(gamma+1)) * (1 + (gamma-1)/2 * M^2))^((gamma+1)/(2*(gamma-1)))
+    and p / rho^gamma = const.
+    """
+    gamma = 1.4
+    seal = _unsolved(
+        n=0,
+        shaft_diameter=0.1,
+        axial_length=0.05,
+        inlet_clearance=h_in,
+        outlet_clearance=h_out,
+        inlet_pressure=5.0e5,
+        outlet_pressure=p_out,
+        inlet_temperature=300.0,
+        speed=[0.0],
+        cell_depth=0.0,
+        entrance_loss_coefficient=0.0,
+        exit_loss_coefficient=0.0,
+        friction_model="blasius",
+        stator_blasius=(1.0e-12, 0.0),
+        rotor_blasius=(1.0e-12, 0.0),
+        **AIR,
+        nz=80,
+    )
+    base = seal.solver.base_state(0.0)
+    assert base.choked is False
+    mach = np.sqrt(base.mach2)
+    m0 = mach[0]
+    exp = (gamma + 1.0) / (2.0 * (gamma - 1.0))
+    area_ratio_exact = (m0 / mach) * (
+        ((1.0 + 0.5 * (gamma - 1.0) * mach**2) / (1.0 + 0.5 * (gamma - 1.0) * m0**2))
+        ** exp
+    )
+    area_ratio_geom = base.clearance / base.clearance[0]
+    isentrope = (base.p / base.p[0]) / ((base.rho / base.rho[0]) ** gamma)
+    # 1e-12 floor friction + RK4 truncation error (observed ~1e-10)
+    assert_allclose(area_ratio_exact, area_ratio_geom, rtol=1e-8)
+    assert_allclose(isentrope, 1.0, rtol=1e-8)
+
+
+@pytest.mark.parametrize(
+    "case, h_in_factor, h_out_factor",
+    [
+        ("blasius", 1.25, 0.75),
+        ("blasius", 0.75, 1.25),
+        ("moody_rough", 1.25, 0.75),
+        ("moody_rough", 0.75, 1.25),
+        ("van_der_waals", 1.20, 0.80),
+        ("van_der_waals", 0.80, 1.20),
+        ("real_methane", 1.20, 0.80),
+    ],
+)
+def test_taper_static_stiffness_matches_clearance_derivative(
+    heos, case, h_in_factor, h_out_factor
+):
+    """Static first-order K(0) equals -pi R integral(d p0 / d H) dz for tapered seals.
+
+    At radius 1e5 m circumferential coupling vanishes, so shifting H_0(z) ->
+    H_0(z) +/- delta at fixed taper slope and absolute roughness checks every
+    taper term in both the base-state ODEs and the first-order perturbation.
+    """
+    radius = 1e5
+    speed = 110.0 / radius
+    gas = None
+    if case == "blasius":
+        h_mean = FIG4["radial_clearance"]
+        inputs = dict(_without_clearance(FIG4), stator_blasius=(0.0785, -0.1101))
+    elif case == "moody_rough":
+        h_mean = FIG4["radial_clearance"]
+        inputs = dict(
+            _without_clearance(FIG4),
+            friction_model="moody",
+            relative_roughness=2.0e-3,
+            stator_relative_roughness=1.0e-2,
+        )
+    elif case == "van_der_waals":
+        h_mean = VDW_SEAL["radial_clearance"]
+        inputs = _without_clearance(VDW_SEAL)
+        gas = _van_der_waals()
+    else:
+        h_mean = METHANE["radial_clearance"]
+        inputs = dict(
+            _without_clearance(METHANE),
+            gas_model="real",
+            stator_blasius=(0.0785, -0.1101),
+        )
+
+    inputs.update(
+        shaft_diameter=2.0 * radius,
+        speed=[speed],
+        inlet_clearance=h_in_factor * h_mean,
+        outlet_clearance=h_out_factor * h_mean,
+    )
+    error = {nz: _static_stiffness_error(inputs, speed, nz, gas) for nz in (40, 80)}
+    # second-order discretisation error (observed 2e-6 to 4.4e-4 at nz=80)
+    assert error[80] < 1e-3, error
+    # second-order convergence ratio is 0.25 (observed 0.24-0.35)
+    assert error[80] < 0.45 * error[40], error
+
+
+@pytest.mark.parametrize("friction_model", ["blasius", "moody"])
+@pytest.mark.parametrize("rpm", [10200, 20200])
+def test_taper_lomakin_stiffness_trend_nelson_1985(friction_model, rpm):
+    """At fixed mean clearance, convergent taper increases K(0) and divergent decreases it.
+
+    Reference: C. C. Nelson (1985), Rotordynamic coefficients for compressible
+    flow in tapered annular seals, ASME J. Tribol. 107(3), 318-325.
+    """
+    h_mean = FIG4["radial_clearance"]
+    base = _without_clearance(dict(FIG4, speed=Q_([rpm], "RPM")))
+    extra = (
+        {"stator_blasius": (0.0785, -0.1101), "rotor_blasius": (0.0586, -0.217)}
+        if friction_model == "blasius"
+        else {"friction_model": "moody", "relative_roughness": 1.0e-3}
+    )
+    speed = _rad(rpm)
+
+    k_static = {}
+    leakage = {}
+    for label, delta in (
+        ("div_strong", -0.25),
+        ("div_mild", -0.10),
+        ("uniform", 0.0),
+        ("conv_mild", 0.10),
+        ("conv_strong", 0.25),
+    ):
+        seal = _unsolved(
+            **{**base, **extra},
+            inlet_clearance=(1.0 + delta) * h_mean,
+            outlet_clearance=(1.0 - delta) * h_mean,
+        )
+        solved = seal.solver.solve(speed, 0.0)
+        k_static[label] = solved["kxx"]
+        leakage[label] = solved["seal_leakage"]
+
+    assert (
+        k_static["div_strong"]
+        < k_static["div_mild"]
+        < k_static["uniform"]
+        < k_static["conv_mild"]
+        < k_static["conv_strong"]
+    ), k_static
+    assert k_static["conv_strong"] > 0.0
+    # Jensen's inequality on hydraulic resistance: uniform clearance leaks most
+    # at a given mean clearance
+    assert leakage["conv_strong"] < leakage["uniform"]
+    assert leakage["div_strong"] < leakage["uniform"]
+
+
+def test_taper_second_order_convergence_and_choked_flow():
+    """Tapered coefficients converge at O(dz^2) and choked flow ignores outlet pressure."""
+    h_mean = FIG4["radial_clearance"]
+    base = _without_clearance(FIG4)
+    speed = _rad(20200)
+    solved = {}
+    for nz in (40, 80, 160, 320):
+        seal = _unsolved(
+            **base,
+            inlet_clearance=1.25 * h_mean,
+            outlet_clearance=0.75 * h_mean,
+            stator_blasius=(0.0785, -0.1101),
+            nz=nz,
+        )
+        solved[nz] = seal.solver.solve_row(speed, [0.5 * speed, speed])
+    finest = solved[320]
+
+    def error(nz, names):
+        return max(
+            _relative([r[name] for r in solved[nz]], [r[name] for r in finest])
+            for name in names
+        )
+
+    e40, e80, e160 = (error(nz, COEFFICIENTS) for nz in (40, 80, 160))
+    assert e80 < 0.35 * e40, (e40, e80)
+    assert e160 < 0.35 * e80, (e80, e160)
+    assert e80 < 2e-3, e80
+    assert error(80, ("seal_leakage",)) < 1e-6
+
+    choked_hi = HolePatternSeal(
+        **dict(base, outlet_pressure=0.20 * 70e5),
+        inlet_clearance=1.3 * h_mean,
+        outlet_clearance=0.7 * h_mean,
+        stator_blasius=(0.0785, -0.1101),
+    )
+    choked_lo = HolePatternSeal(
+        **dict(base, outlet_pressure=0.10 * 70e5),
+        inlet_clearance=1.3 * h_mean,
+        outlet_clearance=0.7 * h_mean,
+        stator_blasius=(0.0785, -0.1101),
+    )
+    assert choked_hi.choked == [True] and choked_lo.choked == [True]
+    assert_allclose(choked_lo.seal_leakage, choked_hi.seal_leakage, rtol=1e-9)
+    for name in COEFFICIENTS:
+        assert_allclose(
+            getattr(choked_lo, name), getattr(choked_hi, name), rtol=1e-9, err_msg=name
+        )
+
+    # Frictionless diverging duct choked at the inlet throat finds the choke limit cleanly.
+    div_choked = _unsolved(
+        n=0,
+        shaft_diameter=0.1,
+        axial_length=0.05,
+        inlet_clearance=0.20e-3,
+        outlet_clearance=0.30e-3,
+        inlet_pressure=5.0e5,
+        outlet_pressure=4.0e5,
+        inlet_temperature=300.0,
+        speed=[0.0],
+        cell_depth=0.0,
+        entrance_loss_coefficient=0.0,
+        exit_loss_coefficient=0.0,
+        friction_model="blasius",
+        stator_blasius=(1.0e-12, 0.0),
+        rotor_blasius=(1.0e-12, 0.0),
+        **AIR,
+    )
+    div_base = div_choked.solver.base_state(0.0)
+    assert div_base.choked is True
+    assert div_base.p5 > 4.0e5
+
+
+def test_taper_api_units_blasius_from_leakage_save_load_and_clearance(tmp_path):
+    """Taper API: pint units, Blasius lookup, from_leakage, save/load, pickle, Rotor clearance."""
+    import ross as rs
+    from ross.seals.holepattern_seal import estimate_hole_pattern_blasius
+
+    ns_mean, ms_mean = estimate_hole_pattern_blasius(
+        3.18e-3, 3.30e-3, 0.684, radial_clearance=0.20e-3
+    )
+    ns_taper, ms_taper = estimate_hole_pattern_blasius(
+        hole_diameter=Q_(3.18, "mm"),
+        hole_depth=Q_(3.30, "mm"),
+        hole_area_ratio=0.684,
+        inlet_clearance=Q_(0.24, "mm"),
+        outlet_clearance=Q_(0.16, "mm"),
+    )
+    assert_allclose((ns_taper, ms_taper), (ns_mean, ms_mean), rtol=1e-14)
+
+    base = _without_clearance(_without_legacy_cells(FIG4))
+    seal = HolePatternSeal(
+        **base,
+        inlet_clearance=Q_(0.24, "mm"),
+        outlet_clearance=Q_(0.16, "mm"),
+        hole_diameter=Q_(3.18, "mm"),
+        hole_depth=Q_(3.30, "mm"),
+        hole_area_ratio=0.684,
+        nz=20,
+    )
+    assert seal.friction_model == "blasius"
+    assert_allclose(seal.radial_clearance, 0.20e-3, rtol=1e-14)
+    assert_allclose(seal.inlet_clearance, 0.24e-3, rtol=1e-14)
+    assert_allclose(seal.outlet_clearance, 0.16e-3, rtol=1e-14)
+    assert_allclose(seal.stator_blasius, (ns_mean, ms_mean), rtol=1e-14)
+
+    # Save/load round-trip in both TOML and JSON
+    for ext in ("toml", "json"):
+        file = tmp_path / f"tapered_seal.{ext}"
+        seal.save(file)
+        loaded = HolePatternSeal.load(file)
+        assert isinstance(loaded, HolePatternSeal)
+        assert_allclose(loaded.inlet_clearance, seal.inlet_clearance)
+        assert_allclose(loaded.outlet_clearance, seal.outlet_clearance)
+        assert_allclose(loaded.radial_clearance, seal.radial_clearance)
+        assert_allclose(loaded.kxx, seal.kxx)
+        assert_allclose(loaded.cxx, seal.cxx)
+        assert_allclose(loaded.seal_leakage, seal.seal_leakage)
+
+    # Pickling the tapered solver
+    speed = _rad(20200)
+    copied = pickle.loads(pickle.dumps(seal.solver))
+    assert copied.solve(speed)["kxx"] == seal.solver.solve(speed)["kxx"]
+
+    # from_leakage with tapered clearances (Blasius and Moody)
+    target = 0.90 * seal.seal_leakage[0]
+    cal_blasius = HolePatternSeal.from_leakage(
+        target_leakage=Q_(target, "kg/s"),
+        **base,
+        inlet_clearance=Q_(0.24, "mm"),
+        outlet_clearance=Q_(0.16, "mm"),
+        hole_diameter=Q_(3.18, "mm"),
+        hole_depth=Q_(3.30, "mm"),
+        hole_area_ratio=0.684,
+        nz=40,
+    )
+    assert_allclose(cal_blasius.seal_leakage[0], target, rtol=1e-5)
+    assert_allclose(cal_blasius.inlet_clearance, 0.24e-3)
+    assert_allclose(cal_blasius.outlet_clearance, 0.16e-3)
+
+    cal_moody = HolePatternSeal.from_leakage(
+        target_leakage=target,
+        friction_model="moody",
+        **_without_clearance(FIG4),
+        inlet_clearance=0.24e-3,
+        outlet_clearance=0.16e-3,
+        nz=40,
+    )
+    assert cal_moody.friction_model == "moody"
+    assert_allclose(cal_moody.seal_leakage[0], target, rtol=1e-5)
+
+    # Rotor integration & API 617 clearance analysis uses min(inlet, outlet)
+    steel = rs.Material(name="steel", rho=7810, E=211e9, G_s=81.2e9)
+    shaft = [rs.ShaftElement(L=0.15, idl=0, odl=0.05, material=steel) for _ in range(4)]
+    disks = [
+        rs.DiskElement.from_geometry(
+            n=2, material=steel, width=0.05, i_d=0.05, o_d=0.20
+        )
+    ]
+    bearings = [
+        rs.BearingElement(n=0, kxx=1e7, cxx=1e3, radial_clearance=0.15e-3, tag="DE"),
+        rs.BearingElement(n=4, kxx=1e7, cxx=1e3, radial_clearance=0.15e-3, tag="NDE"),
+    ]
+    taper_seal = HolePatternSeal(
+        **dict(
+            _without_clearance(FIG4),
+            n=2,
+            speed=Q_([2000, 3500, 5000, 6500, 8000], "RPM"),
+            nz=20,
+        ),
+        inlet_clearance=0.24e-3,
+        outlet_clearance=0.16e-3,
+        stator_blasius=(0.0785, -0.1101),
+        tag="tapered_hp",
+    )
+    rotor = rs.Rotor(shaft, disks, bearings + [taper_seal])
+    probes = [rs.Probe(1, 0), rs.Probe(3, 0)]
+    cl = rotor.run_clearance_analysis(
+        speed_range=Q_(np.linspace(2000, 8000, 10), "RPM"),
+        minimum_allowable_speed=Q_(3000, "RPM"),
+        maximum_continuous_speed=Q_(7000, "RPM"),
+        probes=probes,
+        node=2,
+        unbalance_magnitude=1e-4,
+        unbalance_phase=0.0,
+    )
+    idx = cl.clearance_tags.index("tapered_hp")
+    assert_allclose(cl.diametral_clearance[idx], 2.0 * 0.16e-3, rtol=1e-14)
+
+    # Validation errors
+    with pytest.raises(TypeError, match="Specify radial_clearance"):
+        HolePatternSeal(**_without_clearance(FIG4), kxx=0.0, cxx=0.0)
+    with pytest.raises(ValueError, match="specified together"):
+        _unsolved(**_without_clearance(FIG4), inlet_clearance=0.24e-3)
+    with pytest.raises(ValueError, match="specified together"):
+        _unsolved(**_without_clearance(FIG4), outlet_clearance=0.16e-3)
+    with pytest.raises(ValueError, match="conflicts with inlet_clearance"):
+        _unsolved(
+            **_without_clearance(FIG4),
+            radial_clearance=0.25e-3,
+            inlet_clearance=0.24e-3,
+            outlet_clearance=0.16e-3,
+        )
+    with pytest.raises(ValueError, match="inlet_clearance must be positive"):
+        _unsolved(
+            **_without_clearance(FIG4),
+            inlet_clearance=0.0,
+            outlet_clearance=0.20e-3,
+        )
+    with pytest.raises(ValueError, match="outlet_clearance must be positive"):
+        _unsolved(
+            **_without_clearance(FIG4),
+            inlet_clearance=0.20e-3,
+            outlet_clearance=-0.10e-3,
+        )

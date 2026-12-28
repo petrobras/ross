@@ -66,6 +66,16 @@ holep = rs.HolePatternSeal(
 )
 ```
 
+- **Axial clearance taper**: omit `radial_clearance` and pass both
+  `inlet_clearance` and `outlet_clearance` (m or `pint.Quantity`) for a linear
+  profile `H_0(z) = inlet_clearance + (outlet_clearance - inlet_clearance) *
+  (z / axial_length)`. Convergent taper (`inlet_clearance > outlet_clearance`)
+  raises low-frequency (Lomakin) direct stiffness; divergent taper reduces it.
+  The mean clearance is stored on `radial_clearance` and used by
+  `estimate_hole_pattern_blasius(...)` and as the reference clearance for
+  `relative_roughness` / `stator_relative_roughness` under Moody. Tapered
+  clearances also work with `HolePatternSeal.from_leakage(...)` and in
+  `HybridSeal`'s `hole_pattern_parameters` dict
 - **Friction models**: `friction_model="blasius"` (per-surface Fanning law
   `f = n * Re**m` with `Re = 2 * rho * V * H / mu`) or `"moody"` (Fanning Moody
   law with `relative_roughness` on the rotor and `stator_relative_roughness` /

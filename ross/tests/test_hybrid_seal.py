@@ -249,3 +249,64 @@ def test_hybrid_with_blasius_hole_pattern_parameters():
         hybrid.laby.seal_leakage[0], hybrid.hole_pattern.seal_leakage[0], rtol=1e-5
     )
     _assert_hole_pattern_stage_physics(hybrid)
+
+
+def test_hybrid_with_tapered_hole_pattern_seal():
+    """HybridSeal propagates inlet/outlet clearance taper to the hole-pattern stage."""
+    base_hp = {k: v for k, v in HOLEPATTERN_PARAMS.items() if k != "radial_clearance"}
+    base_hp.update(
+        stator_blasius=(0.0785, -0.1101), rotor_blasius=(0.0586, -0.217), nz=18
+    )
+
+    hybrids = {}
+    for label, h_in, h_out in (
+        ("divergent", Q_(0.24, "mm"), Q_(0.36, "mm")),
+        ("uniform", Q_(0.30, "mm"), Q_(0.30, "mm")),
+        ("convergent", Q_(0.36, "mm"), Q_(0.24, "mm")),
+    ):
+        hybrids[label] = HybridSeal(
+            **COMMON_PARAMS,
+            hole_pattern_parameters={
+                **base_hp,
+                "inlet_clearance": h_in,
+                "outlet_clearance": h_out,
+            },
+            labyrinth_parameters=LABYRINTH_PARAMS,
+        )
+
+    conv = hybrids["convergent"]
+    assert_allclose(conv.hole_pattern.inlet_clearance, 0.36e-3, rtol=1e-14)
+    assert_allclose(conv.hole_pattern.outlet_clearance, 0.24e-3, rtol=1e-14)
+    assert_allclose(conv.hole_pattern.radial_clearance, 0.30e-3, rtol=1e-14)
+    assert_allclose(
+        conv.laby.seal_leakage[0], conv.hole_pattern.seal_leakage[0], rtol=1e-5
+    )
+    assert_allclose(conv.kxx[0], conv.laby.kxx[0] + conv.hole_pattern.kxx[0], rtol=1e-6)
+    assert_allclose(conv.cxx[0], conv.laby.cxx[0] + conv.hole_pattern.cxx[0], rtol=1e-6)
+    _assert_hole_pattern_stage_physics(conv)
+
+    # Convergent taper raises static direct stiffness of the hole-pattern stage
+    speed = Q_(5000, "RPM").to("rad/s").m
+    k0 = {
+        label: h.hole_pattern.solver.solve(speed, 0.0)["kxx"]
+        for label, h in hybrids.items()
+    }
+    assert k0["divergent"] < k0["uniform"] < k0["convergent"], k0
+
+    # 2-D whirl-frequency grid preserves tapered clearances on rebuild
+    grid = HybridSeal(
+        **COMMON_PARAMS,
+        frequency=[0.5 * speed, speed],
+        hole_pattern_parameters={
+            **base_hp,
+            "inlet_clearance": Q_(0.36, "mm"),
+            "outlet_clearance": Q_(0.24, "mm"),
+        },
+        labyrinth_parameters=LABYRINTH_PARAMS,
+    )
+    assert_allclose(grid.hole_pattern.inlet_clearance, 0.36e-3)
+    assert_allclose(grid.hole_pattern.outlet_clearance, 0.24e-3)
+    assert_allclose(
+        np.array(grid.kxx),
+        np.array(grid.laby.kxx) + np.array(grid.hole_pattern.kxx),
+    )
