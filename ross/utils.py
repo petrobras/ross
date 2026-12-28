@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import toml
 
@@ -14,6 +15,7 @@ from plotly import graph_objects as go
 from copy import deepcopy as copy
 from ross.units import check_units
 from scipy.integrate import cumulative_trapezoid as integrate
+from scipy.linalg import lu_factor, lu_solve
 
 
 class NumpyEncoder(json.JSONEncoder):
@@ -865,20 +867,41 @@ def _update_newmark(y, ydot, y2dot, dy2dot, gamma, beta, dt):
     return y, ydot, y2dot
 
 
-@njit(fastmath=True)
 def _simple_loop_newmark(
-    y0, ydot0, y2dot0, y, ydot, y2dot, RHS, M, C, K, gamma, beta, dt, tol
+    y0,
+    ydot0,
+    y2dot0,
+    y,
+    ydot,
+    y2dot,
+    RHS,
+    M,
+    C,
+    K,
+    gamma,
+    beta,
+    dt,
+    tol,
+    lu_piv=None,
+    cached=False,
 ):
-    y2dot[:] = 0.0
-    ydot[:] = ydot0 + y2dot0 * (1.0 - gamma) * dt
-    y[:] = y0 + ydot0 * dt + y2dot0 * (0.5 - beta) * (dt**2)
+    dt2 = dt * dt
+    gamma_dt = gamma * dt
+    beta_dt2 = beta * dt2
 
-    res = _residual_newmark(RHS, M, C, K, y, ydot, y2dot)
-    J = _jacobian_newmark(M, C, K, gamma, beta, dt)
+    y2dot.fill(0.0)
+    ydot[:] = ydot0 + y2dot0 * ((1.0 - gamma) * dt)
+    y[:] = y0 + ydot0 * dt + y2dot0 * ((0.5 - beta) * dt2)
 
+    res = RHS - (C @ ydot + K @ y)
+    res_norm = math.sqrt(float(np.dot(res, res)))
+
+    J = None
     nr_iter = 0
+    needs_refine = False
 
-    while la.norm(res) >= tol:
+    while res_norm >= tol or needs_refine:
+        needs_refine = False
         nr_iter += 1
         if nr_iter > 50:
             raise RuntimeError(
@@ -886,18 +909,37 @@ def _simple_loop_newmark(
                 Try decreasing the time step or using robust integration."""
             )
 
-        dy2dot = la.solve(J, res)
-        y[:], ydot[:], y2dot[:] = _update_newmark(
-            y, ydot, y2dot, dy2dot, gamma, beta, dt
-        )
+        if lu_piv is not None:
+            dy2dot = lu_solve(lu_piv, res, overwrite_b=True, check_finite=False)
+        else:
+            if J is None:
+                J = M + C * gamma_dt + K * beta_dt2
+            dy2dot = la.solve(J, res)
 
-        res = _residual_newmark(RHS, M, C, K, y, ydot, y2dot)
+        y2dot += dy2dot
+        ydot += dy2dot * gamma_dt
+        y += dy2dot * beta_dt2
 
-    y0[:] = y[:]
-    ydot0[:] = ydot[:]
-    y2dot0[:] = y2dot[:]
+        res = RHS - (M @ y2dot + C @ ydot + K @ y)
+        next_res_norm = math.sqrt(float(np.dot(res, res)))
 
-    return y0, ydot0, y2dot0
+        if (
+            cached
+            and nr_iter == 1
+            and (next_res_norm >= tol or next_res_norm > 1e-8 * res_norm)
+        ):
+            J = M + C * gamma_dt + K * beta_dt2
+            lu_piv = lu_factor(J, overwrite_a=True, check_finite=False)
+            cached = False
+            needs_refine = True
+
+        res_norm = next_res_norm
+
+    y0[:] = y
+    ydot0[:] = ydot
+    y2dot0[:] = y2dot
+
+    return lu_piv, cached
 
 
 def _converge_simple_newmark(
@@ -913,6 +955,12 @@ def _converge_simple_newmark(
 
     yout = np.zeros((n_steps, ny))
     yout[0, :] = y0
+
+    prev_M = None
+    prev_C = None
+    prev_K = None
+    cached_dt = None
+    lu_piv = None
 
     for step in range(1, n_steps):
         aux = round(t[step] / progress_interval, 9)
@@ -930,9 +978,50 @@ def _converge_simple_newmark(
             args=args,
         )
 
-        y0[:], ydot0[:], y2dot0[:] = _simple_loop_newmark(
-            y0, ydot0, y2dot0, y, ydot, y2dot, RHS, M, C, K, gamma, beta, dt, tol
+        same_system = (
+            M is prev_M
+            and C is prev_C
+            and K is prev_K
+            and cached_dt is not None
+            and abs(dt - cached_dt) <= 1e-9 * abs(cached_dt)
         )
+
+        if same_system:
+            if lu_piv is None:
+                J = M + C * (gamma * dt) + K * (beta * (dt**2))
+                lu_piv = lu_factor(J, overwrite_a=True, check_finite=False)
+                cached_dt = dt
+                used_cache = False
+            else:
+                used_cache = True
+        else:
+            prev_M = M
+            prev_C = C
+            prev_K = K
+            cached_dt = dt
+            lu_piv = None
+            used_cache = False
+
+        lu_piv, cache_valid = _simple_loop_newmark(
+            y0,
+            ydot0,
+            y2dot0,
+            y,
+            ydot,
+            y2dot,
+            RHS,
+            M,
+            C,
+            K,
+            gamma,
+            beta,
+            dt,
+            tol,
+            lu_piv=lu_piv,
+            cached=used_cache,
+        )
+        if used_cache and not cache_valid:
+            cached_dt = dt
 
         yout[step, :] = y0
 
