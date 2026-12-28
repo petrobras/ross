@@ -93,6 +93,29 @@ __all__ = [
 # set Plotly palette of colors
 colors = px.colors.qualitative.Dark24
 
+#: Modes at or above this damping ratio have no resonance peak (the
+#: single-degree-of-freedom amplification is at most 1 for
+#: ``zeta >= 1/sqrt(2)``): ``run_critical_speed`` gives them no critical
+#: speed and ``run_level1`` does not take them as the first forward mode.
+#: Such roots come from heavily damped supports, e.g. the tilt damping of a
+#: fluid-film thrust bearing on a node with little rotary inertia.
+OSCILLATORY_DAMPING_LIMIT = 1.0 / np.sqrt(2.0)
+
+#: ``run_critical_speed`` follows a mode by its order among the modes below
+#: this damping ratio while it iterates, and applies
+#: ``OSCILLATORY_DAMPING_LIMIT`` at the converged critical speed only: a mode
+#: whose damping ratio rises a little above ``1/sqrt(2)`` between the starting
+#: speed and its critical speed keeps its place (the order does not jump to
+#: another mode), while strongly overdamped roots (e.g. the tilt roots of a
+#: thrust bearing, zeta ~ 1) never take a place.
+TRACKING_DAMPING_LIMIT = 0.75
+
+
+def _oscillatory_modes(modal, limit=OSCILLATORY_DAMPING_LIMIT):
+    """Indices of the modes of ``modal`` with a damping ratio below ``limit``."""
+    return np.flatnonzero(np.asarray(modal.damping_ratio) < limit)
+
+
 RENDER_COLORSCALE = [
     [0.0, "#252F3A"],
     [0.28, "#49596A"],
@@ -568,45 +591,9 @@ class Rotor(object):
 
         # global indexes for dofs
         for elm in self.elements:
-            dof_mapping = elm.dof_mapping()
-            global_dof_mapping = {}
-            for k, v in dof_mapping.items():
-                dof_letter, dof_number = k.split("_")
-                global_dof_mapping[dof_letter + "_" + str(int(dof_number) + elm.n)] = (
-                    int(v)
-                )
-
-            if elm.n in self.nodes:
-                elm_dof_start = int(self.number_dof * elm.n)
-            elif elm.n in external_nodes:
-                elm_dof_start = external_dof_mapping[elm.n]
-            else:
-                raise ValueError(
-                    f"{elm.__class__.__name__} node {elm.n} is neither a shaft node nor a "
-                    "connected external bearing-support node."
-                )
-
-            for k, v in global_dof_mapping.items():
-                global_dof_mapping[k] = elm_dof_start + v
-
-            if hasattr(elm, "n_link") and elm.n_link is not None:
-                if elm.n_link in self.nodes:
-                    link_dof_start = int(self.number_dof * elm.n_link)
-                    global_dof_mapping[f"x_{elm.n_link}"] = int(link_dof_start)
-                    global_dof_mapping[f"y_{elm.n_link}"] = int(link_dof_start + 1)
-                    global_dof_mapping[f"z_{elm.n_link}"] = int(link_dof_start + 2)
-                elif elm.n_link in external_nodes:
-                    link_dof_start = external_dof_mapping[elm.n_link]
-                    global_dof_mapping[f"x_{elm.n_link}"] = int(link_dof_start)
-                    global_dof_mapping[f"y_{elm.n_link}"] = int(link_dof_start + 1)
-                    global_dof_mapping[f"z_{elm.n_link}"] = int(link_dof_start + 2)
-                else:
-                    raise ValueError(
-                        f"{elm.__class__.__name__} link node {elm.n_link} is neither a shaft "
-                        "node nor a connected external bearing-support node."
-                    )
-
-            elm.dof_global_index = global_dof_mapping
+            elm.dof_global_index = self._element_dof_global_index(
+                elm, external_nodes, external_dof_mapping
+            )
             df.at[tag_rows[elm.tag][0], "dof_global_index"] = elm.dof_global_index
 
         df = df.copy()
@@ -857,14 +844,147 @@ class Rotor(object):
                 "The number of degrees of freedom of all elements must be the same! There are DISK elements with discrepant DoFs."
             )
 
+        # a bearing may use any subset of the node DOFs: x, y, z (3 DOFs) or
+        # x, y, z, alpha, beta (5 DOFs, with rotational coefficients)
+        node_dofs = {
+            name.split("_")[0]
+            for name in self.shaft_elements[0].dof_mapping()
+            if name.endswith("_0")
+        }
         if any(
-            len(brg.dof_mapping()) != number_dof / 2 for brg in self.bearing_elements
+            not {name.split("_")[0] for name in brg.dof_mapping()} <= node_dofs
+            for brg in self.bearing_elements
         ):
             raise Exception(
                 "The number of degrees of freedom of all elements must be the same! There are BEARING elements with discrepant DoFs."
             )
 
         return int(number_dof)
+
+    def _element_dof_global_index(self, elm, external_nodes, external_dof_mapping):
+        """Map the local DOFs of an element to the global DOF indices.
+
+        Shaft nodes (in ``self.nodes``) hold ``number_dof`` DOFs in the order
+        x, y, z, alpha, beta, theta, so a local DOF ``v`` of an element at
+        node ``n`` maps to ``number_dof * n + v``. External (point-mass) nodes
+        hold x, y and z only.
+
+        A bearing with rotational coefficients (5 DOFs) must sit on a shaft
+        node. When its ``n_link`` is a shaft node the link block uses all five
+        DOFs of that node; when ``n_link`` is a point-mass node the tilt block
+        acts on the shaft node only (grounded in tilt) and a ``UserWarning``
+        is emitted.
+
+        Parameters
+        ----------
+        elm : ross.Element
+            Element of this rotor.
+        external_nodes : list of int
+            External bearing-support (point-mass) nodes.
+        external_dof_mapping : dict
+            Mapping from each external node to its first global DOF index.
+
+        Returns
+        -------
+        global_dof_mapping : dict
+            DOF name (e.g. ``"alpha_3"``) to global index.
+
+        Raises
+        ------
+        ValueError
+            If a bearing with rotational DOFs is placed on a point-mass node,
+            or if ``elm.n`` or ``elm.n_link`` is neither a shaft node nor a
+            connected external node.
+        """
+        n_elm_dof = len(elm.dof_mapping())
+        rotational = isinstance(elm, BearingElement) and n_elm_dof > 3
+
+        global_dof_mapping = {}
+        for k, v in elm.dof_mapping().items():
+            dof_letter, dof_number = k.split("_")
+            global_dof_mapping[dof_letter + "_" + str(int(dof_number) + elm.n)] = int(v)
+
+        if elm.n in self.nodes:
+            elm_dof_start = int(self.number_dof * elm.n)
+        elif elm.n in external_nodes:
+            if rotational:
+                raise ValueError(
+                    f"{elm.tag} has rotational coefficients (DOFs x, y, z, alpha, "
+                    f"beta) but its node {elm.n} is a point-mass node, which has "
+                    "only the x, y and z DOFs. Place it on a shaft node."
+                )
+            elm_dof_start = external_dof_mapping[elm.n]
+        else:
+            raise ValueError(
+                f"{elm.__class__.__name__} node {elm.n} is neither a shaft node nor a "
+                "connected external bearing-support node."
+            )
+
+        for k, v in global_dof_mapping.items():
+            global_dof_mapping[k] = elm_dof_start + v
+
+        if getattr(elm, "n_link", None) is not None:
+            link_dofs = ("x", "y", "z", "alpha", "beta")[:n_elm_dof]
+            grounded = False
+            if elm.n_link in self.nodes:
+                link_dof_start = int(self.number_dof * elm.n_link)
+                for v, letter in enumerate(link_dofs):
+                    global_dof_mapping[f"{letter}_{elm.n_link}"] = int(
+                        link_dof_start + v
+                    )
+            elif elm.n_link in external_nodes:
+                link_dof_start = external_dof_mapping[elm.n_link]
+                for v, letter in enumerate(link_dofs[:3]):
+                    global_dof_mapping[f"{letter}_{elm.n_link}"] = int(
+                        link_dof_start + v
+                    )
+                if rotational:
+                    grounded = True
+                    warnings.warn(
+                        f"{elm.tag} has rotational coefficients and is linked to the "
+                        f"point-mass node {elm.n_link}, which has no alpha, beta "
+                        f"DOFs: its tilt block acts on node {elm.n} only (grounded "
+                        "in tilt).",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+            else:
+                raise ValueError(
+                    f"{elm.__class__.__name__} link node {elm.n_link} is neither a shaft "
+                    "node nor a connected external bearing-support node."
+                )
+            if isinstance(elm, BearingElement):
+                elm._set_link_tilt_grounded(grounded)
+        elif isinstance(elm, BearingElement):
+            elm._set_link_tilt_grounded(False)
+
+        return global_dof_mapping
+
+    def _radial_supports(self):
+        """Bearing elements that support the rotor radially.
+
+        Elements whose ``radial_support`` is False (thrust bearings: no x, y
+        coefficient) are left out; the order of ``bearing_elements`` is kept.
+
+        Returns
+        -------
+        list
+            The bearing (and seal) elements with radial support.
+
+        Raises
+        ------
+        ValueError
+            If no bearing element supports the rotor radially.
+        """
+        supports = [
+            brg for brg in self.bearing_elements if getattr(brg, "radial_support", True)
+        ]
+        if not supports:
+            raise ValueError(
+                "Rotor has no bearing with radial support (all bearing elements "
+                "have zero x, y coefficients)."
+            )
+        return supports
 
     def _find_linked_bearing_node(self, node):
         """Find the linked bearing element by node
@@ -1819,6 +1939,18 @@ class Rotor(object):
         With the critical speeds calculated, the function uses the results to
         calculate the log dec and damping ratios for each critical speed.
 
+        Modes with a damping ratio at or above ``OSCILLATORY_DAMPING_LIMIT``
+        (``1/sqrt(2)``: no resonance peak) at their critical speed, such as
+        heavily damped support modes or the overdamped roots of a fluid-film
+        thrust bearing's tilt damping, have no critical speed and are skipped
+        (the next mode takes their place), with or without a thrust bearing.
+        While iterating, modes are tracked by their order among the modes
+        below ``TRACKING_DAMPING_LIMIT`` (0.75), so a mode whose damping ratio
+        rises a little above ``1/sqrt(2)`` between the starting speed and its
+        critical speed is still found (and kept when it is below the limit at
+        its critical speed). A mode whose iteration does not converge is NaN,
+        with a warning.
+
         Parameters
         ----------
         speed_range : tuple, optional, pint.Quantity
@@ -1868,55 +2000,115 @@ class Rotor(object):
         """
         num_modes = (self.ndof - 4) * 2 if speed_range is not None else num_modes
 
-        modal = self.run_modal(0, num_modes)
+        return self._run_critical_speed(
+            lambda speed, n_modes: self.run_modal(speed, n_modes),
+            num_modes,
+            rtol,
+            speed_range,
+        )
 
-        def modal_at(speed):
-            return self.run_modal(speed, num_modes)
+    def _run_critical_speed(self, modal_at, num_modes, rtol, speed_range, ratio=1.0):
+        """Build the critical speed results from a modal evaluator.
 
-        def w_crit(speed_type):
-            w0 = getattr(modal, speed_type)
-            w = np.zeros_like(w0)
-
-            for i in range(len(w)):
-                func = lambda s: s - getattr(modal_at(s), speed_type)[i]
-                w[i] = newton(func=func, x0=w0[i], rtol=rtol)
-
-            return w
-
-        return self._run_critical_speed(modal_at, w_crit, speed_range)
-
-    def _run_critical_speed(self, modal_at, w_crit, speed_range):
-        """Build the critical speed results from the critical speed solver.
+        Modes are tracked by their index among the modes below
+        ``TRACKING_DAMPING_LIMIT``: overdamped roots, e.g. of a thrust
+        bearing's tilt damping, have no critical speed and would shift the
+        index of every mode above them. ``OSCILLATORY_DAMPING_LIMIT``
+        (``1/sqrt(2)``) is applied at the converged critical speed, so a mode
+        whose damping ratio crosses it slightly along the iteration is not
+        swapped for another mode; a mode at or above it at its critical speed
+        is skipped and the next one takes its place.
 
         Parameters
         ----------
         modal_at : callable
-            ``modal_at(speed)`` returns the ``ModalResults`` at a rotor speed
-            (rad/s).
-        w_crit : callable
-            ``w_crit(speed_type)`` returns the undamped (``"wn"``) or damped
-            (``"wd"``) critical speeds (rad/s), one per mode of ``modal_at``.
+            ``modal_at(speed, n_modes)`` returns the ``ModalResults`` at a
+            rotor speed (rad/s) with ``n_modes`` modes requested.
+        num_modes : int
+            Initial number of modes requested from ``modal_at``.
+        rtol : float
+            Relative tolerance for ``scipy.optimize.newton``.
         speed_range : tuple or None
             Tuple (start, end) used to filter the damped critical speeds
             (rad/s). None keeps all of them.
+        ratio : float, optional
+            Excitation frequency to rotor speed ratio (1.0 for a single rotor,
+            ``abs(speed_ratio)`` for a driven shaft in ``MultiRotor``).
 
         Returns
         -------
         results : ross.CriticalSpeedResults
         """
-        wn = w_crit("wn")
-        wd = w_crit("wd")
+        max_modes = max(num_modes, (self.ndof - 4) * 2)
 
-        log_dec = np.zeros_like(wn)
-        damping_ratio = np.zeros_like(wn)
-        whirl_direction = list(np.zeros_like(wn))
-        for i, s in enumerate(wd):
-            modal = modal_at(s)
-            log_dec[i] = modal.log_dec[i]
-            damping_ratio[i] = modal.damping_ratio[i]
-            whirl_direction[i] = modal.whirl_direction()[i]
+        def tracked_modal(s, i):
+            # overdamped roots take places in the num_modes computed; ask for
+            # more, so mode i stays in the set
+            n_modes = num_modes
+            while True:
+                modal = modal_at(s, n_modes)
+                keep = _oscillatory_modes(modal, TRACKING_DAMPING_LIMIT)
+                if i < keep.size or n_modes >= max_modes:
+                    return modal, keep
+                skipped = 2 * (len(modal.wn) - keep.size)
+                n_modes = min(
+                    n_modes + max(skipped, 2 * (i + 1 - keep.size)), max_modes
+                )
 
-        whirl_direction = np.array(whirl_direction)
+        def mode_value(s, attribute, i):
+            modal, keep = tracked_modal(s, i)
+            return getattr(modal, attribute)[keep[i]] if i < keep.size else np.nan
+
+        def critical(attribute, i, x0):
+            try:
+                return newton(
+                    func=lambda s: ratio * s - mode_value(s, attribute, i),
+                    x0=x0 / ratio,
+                    rtol=rtol,
+                )
+            except (RuntimeError, OverflowError, ValueError) as error:
+                warnings.warn(
+                    f"run_critical_speed: oscillatory mode {i} ({attribute}) did "
+                    f"not converge from {x0 / ratio:.6g} rad/s ({error}); it is NaN",
+                    UserWarning,
+                    stacklevel=4,
+                )
+                return np.nan
+
+        # as many oscillatory modes as run_modal returns for num_modes
+        n_target = len(modal_at(0, num_modes).wn)
+        rows = []  # (wn, wd, log_dec, damping_ratio, whirl_direction)
+        start = tracked_modal(0, n_target - 1)
+        i = 0
+        while len(rows) < n_target:
+            if i >= start[1].size:
+                start = tracked_modal(0, i)
+            modal0, keep0 = start
+            if i >= keep0.size:
+                break
+            j0 = keep0[i]
+            wd_i = critical("wd", i, modal0.wd[j0])
+            row = [np.nan, wd_i, np.nan, np.nan, np.nan]
+            if np.isfinite(wd_i):
+                modal, keep = tracked_modal(wd_i, i)
+                if i < keep.size:
+                    j = keep[i]
+                    if modal.damping_ratio[j] >= OSCILLATORY_DAMPING_LIMIT:
+                        i += 1  # no resonance peak at its critical speed
+                        continue
+                    row[2] = modal.log_dec[j]
+                    row[3] = modal.damping_ratio[j]
+                    row[4] = modal.whirl_direction()[j]
+            row[0] = critical("wn", i, modal0.wn[j0])
+            rows.append(row)
+            i += 1
+
+        columns = list(zip(*rows, strict=True)) if rows else [()] * 5
+        wn = np.array(columns[0], dtype=float)
+        wd = np.array(columns[1], dtype=float)
+        log_dec = np.array(columns[2], dtype=float)
+        damping_ratio = np.array(columns[3], dtype=float)
+        whirl_direction = np.array(list(columns[4]))
         if speed_range is not None:
             vmin, vmax = speed_range
             idx = np.where((wd >= vmin) & (wd <= vmax))
@@ -4796,7 +4988,7 @@ class Rotor(object):
         """
         if stiffness_range is None:
             if self.rated_w is not None:
-                bearing = self.bearing_elements[0]
+                bearing = self._radial_supports()[0]
                 k = bearing.kxx_interpolated(self.rated_w)
                 k = int(np.log10(k))
                 stiffness_range = (k - 3, k + 3)
@@ -4816,9 +5008,10 @@ class Rotor(object):
         for sh in shaft_elements:
             sh.alpha = sh.beta = 0
 
-        # exclude the seals
+        # exclude the seals and the elements without radial support (thrust
+        # bearings), which the stiffness sweep must not turn into supports
         bearings_elements = [
-            b for b in self.bearing_elements if not isinstance(b, SealElement)
+            b for b in self._radial_supports() if not isinstance(b, SealElement)
         ]
 
         bearings, pmass = self._remove_housing_bearings(
@@ -4948,7 +5141,10 @@ class Rotor(object):
         """Plot level 1 stability analysis.
 
         This method will plot the stability 1 analysis for a
-        given stiffness range.
+        given stiffness range. The log dec is that of the first forward
+        whirl mode; roots with a damping ratio at or above
+        ``OSCILLATORY_DAMPING_LIMIT`` (no resonance, e.g. the overdamped tilt
+        roots of a fluid-film thrust bearing) are not taken as that mode.
 
         Parameters
         ----------
@@ -4999,7 +5195,7 @@ class Rotor(object):
         """
         if stiffness_range is None:
             if self.rated_w is not None:
-                bearing = self.bearing_elements[0]
+                bearing = self._radial_supports()[0]
                 k = bearing.kxx_interpolated(self.rated_w)
                 k = int(np.log10(k))
                 stiffness_range = (k - 3, k + 3)
@@ -5029,6 +5225,12 @@ class Rotor(object):
 
             modal = rotor.run_modal(speed=speed)
             non_backward = modal.whirl_direction() != "Backward"
+            # the first forward whirl mode: overdamped roots (no resonance,
+            # damping ratio >= OSCILLATORY_DAMPING_LIMIT) are not whirl modes
+            oscillatory = np.zeros(len(non_backward), dtype=bool)
+            oscillatory[_oscillatory_modes(modal)] = True
+            if np.any(non_backward & oscillatory):
+                non_backward = non_backward & oscillatory
             log_dec[i] = modal.log_dec[non_backward][0]
 
         results = Level1Results(stiffness, log_dec)
@@ -6134,16 +6336,21 @@ class Rotor(object):
 
         # Static analysis uses only bearing supports; seals are skipped
         # (see SealElement docstring in bearing_seal_element.py).
+        # elements without radial support (thrust bearings) carry no weight
         bearings, pmass = self._remove_housing_bearings(
-            [b for b in self.bearing_elements if not isinstance(b, SealElement)],
+            [b for b in self._radial_supports() if not isinstance(b, SealElement)],
             self.point_mass_elements,
         )
 
         aux_brg = []
         aux_brg_1 = []
         for brg in bearings:
-            aux_brg.append(BearingElement(n=brg.n, n_link=brg.n_link, kxx=1e20, cxx=0))
-            aux_brg_1.append(BearingElement(n=brg.n, n_link=brg.n_link, kxx=0, cxx=0))
+            aux_brg.append(
+                BearingElement(n=brg.n, n_link=brg.n_link, kxx=1e20, cxx=0, tag=brg.tag)
+            )
+            aux_brg_1.append(
+                BearingElement(n=brg.n, n_link=brg.n_link, kxx=0, cxx=0, tag=brg.tag)
+            )
 
         aux_rotor = self._new_rotor(
             self.shaft_elements, self.disk_elements, aux_brg, pmass
@@ -6197,7 +6404,7 @@ class Rotor(object):
 
         reaction_forces = nodal_forces[1::num_dof] - weight[1::num_dof]
 
-        for bearing in aux_rotor.bearing_elements:
+        for bearing in bearings:
             bearing_force_nodal[f"node_{bearing.n:d}"] = reaction_forces[bearing.n]
             bearing_force_tag[f"{bearing.tag}"] = reaction_forces[bearing.n]
 

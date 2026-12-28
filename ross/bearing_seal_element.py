@@ -5,6 +5,8 @@ bearings and seals.
 """
 
 import numpy as np
+import pint
+import re
 import warnings
 from inspect import signature
 from prettytable import PrettyTable
@@ -16,7 +18,7 @@ from scipy.optimize import brentq
 from ross.bearings.magnetic.amb_controllers import laplace_variable
 from ross.element import Element
 from ross.plotly_theme import color_shades
-from ross.units import Q_, check_units
+from ross.units import Q_, check_units, rotational_coefficient_units, units
 from ross.utils import (
     read_table_file,
     is_scalar,
@@ -39,6 +41,67 @@ __all__ = [
 
 MIN_RECOMMENDED_AXIS_POINTS = 5
 INTERPOLATION_METHODS = ("pchip", "linear")
+SPEED_EXTRAPOLATIONS = ("linear", "hold_above")
+
+# Degrees of freedom of a bearing node, in the rotor node order, and the
+# one-letter symbols used in the coefficient names (a = alpha, rotation about
+# x; b = beta, rotation about y).
+_DOF_NAMES = ("x_0", "y_0", "z_0", "alpha_0", "beta_0")
+_DOF_SYMBOLS = ("x", "y", "z", "a", "b")
+
+# Rotational coefficients: given by keyword, created only when nonzero.
+# fmt: off
+_ROTATIONAL_PAIRS = (
+    "aa", "ab", "ba", "bb",                          # tilt-tilt
+    "za", "zb", "az", "bz",                          # axial-tilt
+    "xa", "xb", "ya", "yb", "ax", "bx", "ay", "by",  # lateral-tilt (reserved)
+)
+# fmt: on
+ROTATIONAL_COEFFICIENTS = tuple(
+    f"{prefix}{pair}" for prefix in "kcm" for pair in _ROTATIONAL_PAIRS
+)
+_ROTATIONAL_KEYS = tuple(f"{name}_interpolated" for name in ROTATIONAL_COEFFICIENTS)
+_ROTATIONAL_KEY_SET = frozenset(_ROTATIONAL_KEYS)
+_TRANSLATIONAL_PAIRS = frozenset(("xx", "xy", "yx", "yy", "zz"))
+_COEFFICIENT_NAME = re.compile(r"^[kcm][xyzab]{2}$")
+_DEFAULT_UNITS_BY_KIND = {"k": "N/m", "c": "N*s/m", "m": "kg"}
+
+
+def coefficient_units(name):
+    """Return the SI unit of a bearing coefficient from its name.
+
+    Parameters
+    ----------
+    name : str
+        Coefficient name, e.g. ``"kxx"``, ``"kaa"`` or ``"cza"``.
+
+    Returns
+    -------
+    unit : str
+        Unit string understood by pint.
+
+    Examples
+    --------
+    >>> coefficient_units("kxx"), coefficient_units("kaa"), coefficient_units("kza")
+    ('N/m', 'N*m/rad', 'N/rad')
+    """
+    if name in rotational_coefficient_units:
+        return rotational_coefficient_units[name]
+    if _COEFFICIENT_NAME.match(name) and name in units:
+        return units[name]
+    return _DEFAULT_UNITS_BY_KIND[name[0]]
+
+
+def _display_units(name, requested):
+    """Unit used to show a coefficient: ``requested`` when compatible, else SI."""
+    si_units = coefficient_units(name)
+    if requested is None or requested == si_units:
+        return si_units
+    try:
+        Q_(1.0, si_units).to(requested)
+    except pint.DimensionalityError:
+        return si_units
+    return requested
 
 
 class _AxisInterpolator:
@@ -409,6 +472,34 @@ class BearingElement(Element):
         element (m). When given, the element is treated as a close-clearance
         location by :meth:`ross.Rotor.run_clearance_analysis`.
         Default is None.
+    speed_extrapolation : str, optional
+        Keyword-only, passed through ``**kwargs``. Extrapolation of the speed
+        axis of the tables: ``"linear"`` (default, the end slopes) or
+        ``"hold_above"``, which holds the coefficients at their values of the
+        last tabulated speed above it (and warns once per element) while
+        keeping the linear extrapolation below the first speed. Fluid-film
+        thrust bearings use ``"hold_above"``: their coefficients fall roughly
+        as ``speed**-0.5``, so a linear end extrapolation crosses zero. It is
+        saved with the element (only when not ``"linear"``).
+    **kwargs : float, array, pint.Quantity, optional
+        Rotational coefficients, by name (``a`` is alpha, the rotation about
+        x; ``b`` is beta, the rotation about y), each a constant or a table
+        on the same axes as the translational coefficients:
+
+        - tilt-tilt ``kaa, kab, kba, kbb`` (N*m/rad), ``caa, ...``
+          (N*m*s/rad), ``maa, ...`` (kg*m**2);
+        - axial-tilt ``kza, kzb`` (N/rad) and ``kaz, kbz`` (N), and the
+          ``c`` (times s) and ``m`` (kg*m/rad, kg*m) terms;
+        - lateral-tilt ``kxa, kxb, kya, kyb`` (N/rad) and ``kax, kbx, kay,
+          kby`` (N), likewise for ``c`` and ``m`` (reserved; no ROSS element
+          produces them yet).
+
+        A rotational coefficient exists only when it is given and not
+        identically zero. When at least one exists the element has the five
+        degrees of freedom ``x, y, z, alpha, beta`` (see
+        :meth:`dof_mapping`); otherwise it keeps ``x, y, z`` and every output
+        (matrices, tables, saved files) is the same as without them. Any other
+        name of the form ``[kcm][xyzab][xyzab]`` raises ``TypeError``.
 
     Examples
     --------
@@ -445,6 +536,14 @@ class BearingElement(Element):
     3500000.0
     >>> bearing2d.K(150.0)[0, 0]
     3000000.0
+
+    Rotational coefficients add the alpha and beta degrees of freedom:
+    >>> tilt = rs.BearingElement(n=0, kxx=1e6, cxx=0, kzz=1e5, kaa=2e4, kbb=2e4)
+    >>> list(tilt.dof_mapping())
+    ['x_0', 'y_0', 'z_0', 'alpha_0', 'beta_0']
+    >>> tilt.K(0)[3:, 3:]
+    array([[20000.,     0.],
+           [    0., 20000.]])
     """
 
     _save_attrs = []
@@ -521,6 +620,18 @@ class BearingElement(Element):
             setattr(self, arg, interpolated.values)
             setattr(self, f"{arg}_interpolated", interpolated)
 
+        speed_extrapolation = kwargs.pop("speed_extrapolation", "linear")
+        if speed_extrapolation not in SPEED_EXTRAPOLATIONS:
+            raise ValueError(
+                f"speed_extrapolation must be one of {SPEED_EXTRAPOLATIONS}, "
+                f"not {speed_extrapolation!r}"
+            )
+        if speed_extrapolation != "linear":
+            # stored only when not the default, so other elements (and their
+            # saved files) are unchanged
+            self.speed_extrapolation = speed_extrapolation
+        self._set_rotational_coefficients(kwargs)
+
         self.n = n
         self.n_link = n_link
         self.tag = tag
@@ -529,6 +640,196 @@ class BearingElement(Element):
         self.dof_global_index = None
         if radial_clearance is not None or not hasattr(self, "radial_clearance"):
             self.radial_clearance = radial_clearance
+
+    def _set_rotational_coefficients(self, kwargs):
+        """Create the rotational coefficients given in ``kwargs``.
+
+        Only coefficients that are given and not identically zero get a
+        ``BearingCoefficient`` (lazy creation), so an element without them has
+        exactly the attributes, matrices and saved data of a 3-DOF element.
+
+        Parameters
+        ----------
+        kwargs : dict
+            Keyword arguments passed to ``__init__`` beyond the named ones.
+
+        Raises
+        ------
+        TypeError
+            For a coefficient-like name (``[kcm][xyzab][xyzab]``) that is not
+            a bearing coefficient.
+        """
+        unknown = sorted(
+            name
+            for name in kwargs
+            if _COEFFICIENT_NAME.match(name) and name not in ROTATIONAL_COEFFICIENTS
+        )
+        if unknown:
+            raise TypeError(
+                f"Unknown bearing coefficient(s) {unknown}. Translational "
+                "coefficients are kxx, kyy, kxy, kyx, kzz (and c, m likewise); "
+                f"rotational coefficients are {list(ROTATIONAL_COEFFICIENTS)}."
+            )
+
+        for name in ROTATIONAL_COEFFICIENTS:
+            value = kwargs.get(name)
+            if value is None:
+                continue
+            interpolated = BearingCoefficient(
+                value,
+                speed=self.speed,
+                frequency=self.frequency,
+                interpolation=self.interpolation,
+            )
+            if not np.any(np.asarray(interpolated.values) != 0):
+                continue
+            setattr(self, name, interpolated.values)
+            setattr(self, f"{name}_interpolated", interpolated)
+
+    def _evaluate_coefficient(self, name, frequency=None, speed=None):
+        """Evaluate a coefficient by name; an absent rotational one is zero."""
+        interpolated = getattr(self, f"{name}_interpolated", None)
+        if interpolated is None:
+            if name not in ROTATIONAL_COEFFICIENTS:
+                raise AttributeError(
+                    f"{type(self).__name__} has no coefficient {name!r}"
+                )
+            return np.zeros(np.broadcast(frequency, speed).shape)
+        if self.__dict__.get("speed_extrapolation") == "hold_above":
+            # the same hold as K(), C() (format_table, plot use this path)
+            speed = self._hold_above_speed(frequency, speed)
+        return interpolated(frequency, speed)
+
+    def _rotational_coefficient_list(self):
+        """Names of the rotational coefficients this element has."""
+        return [
+            name
+            for name, key in zip(ROTATIONAL_COEFFICIENTS, _ROTATIONAL_KEYS, strict=True)
+            if key in self.__dict__
+        ]
+
+    def _dof_symbols(self):
+        """One-letter symbols of the element DOFs (x, y, z[, a, b])."""
+        if not _ROTATIONAL_KEY_SET.isdisjoint(self.__dict__):
+            return _DOF_SYMBOLS
+        return _DOF_SYMBOLS[:3]
+
+    def _coefficient_matrix(self, prefix, frequency, speed):
+        """Assemble the K, C or M matrix of the element DOFs.
+
+        Entry ``(i, j)`` is the coefficient ``prefix + s_i + s_j`` with the
+        DOF symbols ``s`` of :meth:`_dof_symbols`; pairs without a coefficient
+        (e.g. ``xz``) are zero. With ``n_link`` the block form
+        ``[[A, -A], [-A, A]]`` is returned.
+        """
+        symbols = self._dof_symbols()
+        if self.__dict__.get("speed_extrapolation") == "hold_above":
+            speed = self._hold_above_speed(frequency, speed)
+
+        def value(pair):
+            if pair in _TRANSLATIONAL_PAIRS:
+                interpolated = getattr(self, f"{prefix}{pair}_interpolated")
+            else:
+                interpolated = self.__dict__.get(f"{prefix}{pair}_interpolated")
+            if interpolated is None:
+                return 0
+            return interpolated(frequency, speed)
+
+        matrix = np.array(
+            [[value(f"{row}{col}") for col in symbols] for row in symbols]
+        )
+
+        if self.n_link is not None:
+            # fmt: off
+            matrix = np.vstack((np.hstack([matrix, -matrix]),
+                                np.hstack([-matrix, matrix])))
+            # fmt: on
+            if self.__dict__.get("_link_tilt_grounded", False):
+                # the link node has no alpha, beta (a point mass): drop them,
+                # which grounds the tilt block at the element node
+                n_dof = len(symbols)
+                keep = list(range(n_dof + 3))
+                matrix = matrix[np.ix_(keep, keep)]
+
+        return matrix
+
+    def _hold_above_speed(self, frequency, speed):
+        """Speed clamped to the last tabulated speed (``"hold_above"``).
+
+        A speed above the table warns once per element. Without a speed axis
+        of two or more points the input is returned unchanged.
+        """
+        axis = self.__dict__.get("speed")
+        given = speed if speed is not None else frequency
+        if axis is None or np.size(axis) < 2 or given is None:
+            return speed
+        top = float(np.max(axis))
+        values = np.asarray(given, dtype=float)
+        if not np.any(values > top * (1.0 + 1e-9)):
+            return speed
+        if not self.__dict__.get("_warned_above_speeds", False):
+            self._warned_above_speeds = True
+            warnings.warn(
+                f"{type(self).__name__} {self.tag!r}: coefficients evaluated at "
+                f"{float(np.max(values)):.6g} rad/s, above the last tabulated "
+                f"speed {top:.6g} rad/s; they are held at the last tabulated "
+                "values (speed_extrapolation='hold_above'; tabulate the "
+                "element over the analysis speed range)",
+                UserWarning,
+                stacklevel=5,
+            )
+        return np.minimum(values, top)
+
+    def _set_link_tilt_grounded(self, grounded):
+        """Ground the tilt block of an ``n_link`` element (set by the rotor).
+
+        :class:`~ross.Rotor` calls it when it maps the DOFs: an element with
+        rotational coefficients linked to a point-mass node (x, y, z only)
+        keeps the alpha, beta rows and columns of its own node and drops
+        those of the link node, so ``K``, ``C`` and ``M`` are 8 x 8. The flag
+        is stored only when True, so other elements are unchanged.
+
+        Parameters
+        ----------
+        grounded : bool
+            True to ground the tilt block of the link.
+        """
+        if grounded:
+            self._link_tilt_grounded = True
+        else:
+            self.__dict__.pop("_link_tilt_grounded", None)
+
+    @property
+    def radial_support(self):
+        """Whether the element supports the rotor radially (x, y).
+
+        False when ``kxx`` and ``kyy`` are zero over the whole table and no
+        other lateral coefficient (any stiffness, damping or mass term with an
+        x or y index, e.g. ``kxy``, ``cxx``, ``kxa``) is set, as for a thrust
+        bearing. ``run_static`` and ``run_ucs`` skip elements without radial
+        support, and the analyses that read "the first bearing" use the first
+        radial support.
+
+        Returns
+        -------
+        bool
+
+        Examples
+        --------
+        >>> bearing_example().radial_support
+        True
+        >>> BearingElement(n=0, kxx=0, cxx=0, kzz=1e9).radial_support
+        False
+        """
+        for key, interpolated in self.__dict__.items():
+            name = key[: -len("_interpolated")]
+            if not key.endswith("_interpolated") or not _COEFFICIENT_NAME.match(name):
+                continue
+            if "x" not in name[1:] and "y" not in name[1:]:
+                continue
+            if np.any(np.asarray(interpolated.values, dtype=float) != 0):
+                return True
+        return False
 
     @staticmethod
     def _axis_array(axis):
@@ -582,13 +883,15 @@ class BearingElement(Element):
             Default is rad/s.
         stiffness_units : str, optional
             Stiffness units.
-            Default is N/m.
+            Default is N/m. Rotational coefficients whose unit is not
+            compatible with it (e.g. ``kaa`` in N*m/rad) are plotted in their
+            own SI unit; coefficients with different units cannot share a plot.
         damping_units : str, optional
             Damping units.
-            Default is N*s/m.
+            Default is N*s/m. Same rule as ``stiffness_units``.
         mass_units : str, optional
             Mass units.
-            Default is kg.
+            Default is kg. Same rule as ``stiffness_units``.
         **kwargs : optional
             Additional key word arguments can be passed to change the plot layout only
             (e.g. width=1000, height=800, ...).
@@ -619,15 +922,15 @@ class BearingElement(Element):
 
         coeff_to_plot = coefficients_set.pop()
 
-        if coeff_to_plot == "k":
-            default_units = "N/m"
-            y_units = stiffness_units
-        elif coeff_to_plot == "c":
-            default_units = "N*s/m"
-            y_units = damping_units
-        else:
-            default_units = "kg"
-            y_units = mass_units
+        units_set = {coefficient_units(coeff) for coeff in coefficients}
+        if len(units_set) > 1:
+            raise ValueError(
+                "Can only plot coefficients with the same units in the same plot "
+                f"(got {sorted(units_set)})."
+            )
+        default_units = units_set.pop()
+        requested_units = {"k": stiffness_units, "c": damping_units, "m": mass_units}
+        y_units = _display_units(coefficients[0], requested_units[coeff_to_plot])
 
         if self.speed is None and self.frequency is None:
             raise ValueError("Plot requires an element with a speed or frequency axis")
@@ -649,7 +952,7 @@ class BearingElement(Element):
 
         for coeff in coefficients:
             for speed, name_suffix in curves:
-                y_value = getattr(self, f"{coeff}_interpolated")(_x_range, speed)
+                y_value = self._evaluate_coefficient(coeff, _x_range, speed)
                 y_value = Q_(y_value, default_units).to(y_units).m
 
                 fig.add_trace(
@@ -705,13 +1008,15 @@ class BearingElement(Element):
             Default is rad/s.
         stiffness_units : str, optional
             Stiffness units.
-            Default is N/m.
+            Default is N/m. Rotational coefficients whose unit is not
+            compatible with it (e.g. ``kaa`` in N*m/rad) are plotted in their
+            own SI unit; coefficients with different units cannot share a plot.
         damping_units : str, optional
             Damping units.
-            Default is N*s/m.
+            Default is N*s/m. Same rule as ``stiffness_units``.
         mass_units : str, optional
             Mass units.
-            Default is kg.
+            Default is kg. Same rule as ``stiffness_units``.
 
         Returns
         -------
@@ -741,8 +1046,7 @@ class BearingElement(Element):
         elif coefficients is None:
             coefficients = self._get_coefficient_list(ignore_mass=True)
 
-        default_units = {"k": "N/m", "c": "N*s/m", "m": "kg"}
-        y_units = {"k": stiffness_units, "c": damping_units, "m": mass_units}
+        requested_units = {"k": stiffness_units, "c": damping_units, "m": mass_units}
 
         def default_axis(values, axis):
             if values is not None:
@@ -785,13 +1089,14 @@ class BearingElement(Element):
         table = PrettyTable()
 
         for coeff in coefficients:
-            headers.append(f"{coeff} [{y_units[coeff[0]]}]")
+            y_units = _display_units(coeff, requested_units[coeff[0]])
+            headers.append(f"{coeff} [{y_units}]")
             columns = (
                 Q_(
-                    getattr(self, f"{coeff}_interpolated")(frequency_col, speed_col),
-                    default_units[coeff[0]],
+                    self._evaluate_coefficient(coeff, frequency_col, speed_col),
+                    coefficient_units(coeff),
                 )
-                .to(y_units[coeff[0]])
+                .to(y_units)
                 .m
             )
             data.append(columns)
@@ -827,7 +1132,11 @@ class BearingElement(Element):
             f" mxx={self.mxx}, mxy={self.mxy},\n"
             f" myx={self.myx}, myy={self.myy},\n"
             f" mzz={self.mzz},\n"
-            f" speed={self.speed}, frequency={self.frequency}, tag={self.tag!r})"
+            + "".join(
+                f" {name}={getattr(self, name)},\n"
+                for name in self._rotational_coefficient_list()
+            )
+            + f" speed={self.speed}, frequency={self.frequency}, tag={self.tag!r})"
         )
 
     def __eq__(self, other):
@@ -857,14 +1166,24 @@ class BearingElement(Element):
                 self.__dict__.keys()
             )
 
-            coefficients = set(self._get_coefficient_list())
+            # the union, so that a rotational coefficient present in only one
+            # of the elements makes them differ
+            coefficients = set(self._get_coefficient_list()).union(
+                other._get_coefficient_list()
+            )
 
             compared_attributes = list(coefficients.union(init_args))
             compared_attributes.sort()
 
+            # the extrapolation option changes K(), C() above the table
+            if self.__dict__.get("speed_extrapolation", "linear") != (
+                other.__dict__.get("speed_extrapolation", "linear")
+            ):
+                return False
+
             for attr in compared_attributes:
-                self_attr = np.array(getattr(self, attr))
-                other_attr = np.array(getattr(other, attr))
+                self_attr = np.array(getattr(self, attr, None))
+                other_attr = np.array(getattr(other, attr, None))
 
                 if self_attr.shape == other_attr.shape:
                     attributes_comparison = (self_attr == other_attr).all()
@@ -894,7 +1213,11 @@ class BearingElement(Element):
 
         coefficients = set(self._get_coefficient_list())
 
-        extra_attrs = {attr for attr in self._save_attrs if attr in self.__dict__}
+        extra_attrs = {
+            attr
+            for attr in [*self._save_attrs, "speed_extrapolation"]
+            if attr in self.__dict__
+        }
 
         args = list(coefficients.union(init_args).union(extra_attrs))
         args.sort()
@@ -949,6 +1272,7 @@ class BearingElement(Element):
                 "scale_factor",
                 "color",
                 "radial_clearance",
+                "speed_extrapolation",
             }
         )
         element_data = {}
@@ -1057,12 +1381,15 @@ class BearingElement(Element):
         x_0 - horizontal translation
         y_0 - vertical translation
         z_0 - axial translation
+        alpha_0 - rotation about x (only with rotational coefficients)
+        beta_0 - rotation about y (only with rotational coefficients)
 
         >>> bearing = bearing_example()
         >>> bearing.dof_mapping()
         {'x_0': 0, 'y_0': 1, 'z_0': 2}
         """
-        return dict(x_0=0, y_0=1, z_0=2)
+        n_dof = len(self._dof_symbols())
+        return {name: index for index, name in enumerate(_DOF_NAMES[:n_dof])}
 
     @check_units
     def M(self, frequency, speed=None):
@@ -1082,7 +1409,10 @@ class BearingElement(Element):
         Returns
         -------
         M : np.ndarray
-            Mass matrix (kg).
+            Mass matrix on the element DOFs (:meth:`dof_mapping`): 3x3 on
+            (x, y, z) in kg, or 5x5 on (x, y, z, alpha, beta) when the element
+            has rotational coefficients (kg, kg*m, kg*m**2 blocks); doubled to
+            the ``[[M, -M], [-M, M]]`` block form with ``n_link``.
 
         Examples
         --------
@@ -1092,21 +1422,7 @@ class BearingElement(Element):
                [0., 0., 0.],
                [0., 0., 0.]])
         """
-        mxx = self.mxx_interpolated(frequency, speed)
-        myy = self.myy_interpolated(frequency, speed)
-        mxy = self.mxy_interpolated(frequency, speed)
-        myx = self.myx_interpolated(frequency, speed)
-        mzz = self.mzz_interpolated(frequency, speed)
-
-        M = np.array([[mxx, mxy, 0], [myx, myy, 0], [0, 0, mzz]])
-
-        if self.n_link is not None:
-            # fmt: off
-            M = np.vstack((np.hstack([M, -M]),
-                           np.hstack([-M, M])))
-            # fmt: on
-
-        return M
+        return self._coefficient_matrix("m", frequency, speed)
 
     @check_units
     def K(self, frequency, speed=None):
@@ -1127,7 +1443,9 @@ class BearingElement(Element):
         -------
         K : np.ndarray
             A 3x3 matrix of floats containing the kxx, kxy, kyx, kyy and kzz
-            values (N/m).
+            values (N/m), or 5x5 on (x, y, z, alpha, beta) when the element
+            has rotational coefficients (entry ``(i, j)`` is ``k<i><j>``);
+            doubled to the ``[[K, -K], [-K, K]]`` block form with ``n_link``.
 
         Examples
         --------
@@ -1137,21 +1455,7 @@ class BearingElement(Element):
                [      0.,  800000.,       0.],
                [      0.,       0.,  100000.]])
         """
-        kxx = self.kxx_interpolated(frequency, speed)
-        kyy = self.kyy_interpolated(frequency, speed)
-        kxy = self.kxy_interpolated(frequency, speed)
-        kyx = self.kyx_interpolated(frequency, speed)
-        kzz = self.kzz_interpolated(frequency, speed)
-
-        K = np.array([[kxx, kxy, 0], [kyx, kyy, 0], [0, 0, kzz]])
-
-        if self.n_link is not None:
-            # fmt: off
-            K = np.vstack((np.hstack([K, -K]),
-                           np.hstack([-K, K])))
-            # fmt: on
-
-        return K
+        return self._coefficient_matrix("k", frequency, speed)
 
     @check_units
     def C(self, frequency, speed=None):
@@ -1172,7 +1476,9 @@ class BearingElement(Element):
         -------
         C : np.ndarray
             A 3x3 matrix of floats containing the cxx, cxy, cyx, cyy, and czz
-            values (N*s/m).
+            values (N*s/m), or 5x5 on (x, y, z, alpha, beta) when the element
+            has rotational coefficients; doubled to the
+            ``[[C, -C], [-C, C]]`` block form with ``n_link``.
 
         Examples
         --------
@@ -1182,21 +1488,7 @@ class BearingElement(Element):
                [  0., 150.,   0.],
                [  0.,   0.,  50.]])
         """
-        cxx = self.cxx_interpolated(frequency, speed)
-        cyy = self.cyy_interpolated(frequency, speed)
-        cxy = self.cxy_interpolated(frequency, speed)
-        cyx = self.cyx_interpolated(frequency, speed)
-        czz = self.czz_interpolated(frequency, speed)
-
-        C = np.array([[cxx, cxy, 0], [cyx, cyy, 0], [0, 0, czz]])
-
-        if self.n_link is not None:
-            # fmt: off
-            C = np.vstack((np.hstack([C, -C]),
-                           np.hstack([-C, C])))
-            # fmt: on
-
-        return C
+        return self._coefficient_matrix("c", frequency, speed)
 
     def G(self):
         """Gyroscopic matrix for an instance of a bearing element.
@@ -1278,6 +1570,24 @@ class BearingElement(Element):
             f"Cxx: {self.cxx_interpolated(freq_0):.3e} ... {self.cxx_interpolated(freq_1):.3e} N·s/m<br>"
             f"Cyy: {self.cyy_interpolated(freq_0):.3e} ... {self.cyy_interpolated(freq_1):.3e} N·s/m<br>"
         )
+
+        rotational = self._rotational_coefficient_list()
+        if rotational:
+            # group: axial terms, then the rotational (tilt) terms in SI units
+            hovertemplate += "Axial:<br>"
+            for name in ("kzz", "czz"):
+                coefficient = getattr(self, f"{name}_interpolated")
+                hovertemplate += (
+                    f"{name.capitalize()}: {coefficient(freq_0):.3e} ... "
+                    f"{coefficient(freq_1):.3e} {coefficient_units(name).replace('*', '·')}<br>"
+                )
+            hovertemplate += "Rotational:<br>"
+            for name in rotational:
+                coefficient = getattr(self, f"{name}_interpolated")
+                hovertemplate += (
+                    f"{name.capitalize()}: {coefficient(freq_0):.3e} ... "
+                    f"{coefficient(freq_1):.3e} {coefficient_units(name).replace('*', '·')}<br>"
+                )
 
         # customdata is still needed for plotly, but can be minimal
         customdata = [self.n]

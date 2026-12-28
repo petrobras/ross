@@ -5,7 +5,7 @@ This module creates an instance of random bearing for stochastic analysis.
 
 import numpy as np
 
-from ross.bearing_seal_element import BearingElement
+from ross.bearing_seal_element import BearingElement, ROTATIONAL_COEFFICIENTS
 from ross.stochastic.st_results_elements import plot_histogram
 from ross.units import check_units
 
@@ -63,7 +63,18 @@ class ST_BearingElement:
     is_random : list
         List of the object attributes to become stochastic.
         Possibilities:
-            ["kxx", "kxy", "kyx", "kyy", "cxx", "cxy", "cyx", "cyy"]
+            ["kxx", "kxy", "kyx", "kyy", "cxx", "cxy", "cyx", "cyy",
+            "kzz", "czz", "mzz"], and any rotational coefficient given in
+            ``**kwargs``.
+    kzz, czz, mzz : float, 1-D array, 2-D array, optional
+        Axial stiffness, damping and mass coefficients (a thrust bearing).
+        Default is 0.
+    **kwargs : float, 1-D array, 2-D array, optional
+        Rotational coefficients of :class:`ross.BearingElement` by name
+        (``kaa``, ``kza``, ``caa``, ...; see its docstring for the list and
+        units). They are passed to every random ``BearingElement`` and can be
+        made random through ``is_random`` like the translational ones. Other
+        names raise ``TypeError``.
 
     Attributes
     ----------
@@ -127,7 +138,20 @@ class ST_BearingElement:
         n_link=None,
         scale_factor=1,
         is_random=None,
+        kzz=0,
+        czz=0,
+        mzz=0,
+        **kwargs,
     ):
+        unknown = sorted(set(kwargs) - set(ROTATIONAL_COEFFICIENTS))
+        if unknown:
+            raise TypeError(
+                f"ST_BearingElement got unexpected keyword argument(s) {unknown}; "
+                "extra keywords must be rotational coefficients "
+                f"{list(ROTATIONAL_COEFFICIENTS)} (the axial kzz, czz and mzz "
+                "are named parameters)."
+            )
+
         if "speed" in is_random:
             raise ValueError("speed can not be a random variable")
 
@@ -163,10 +187,14 @@ class ST_BearingElement:
             myy=myy,
             mxy=mxy,
             myx=myx,
+            kzz=kzz,
+            czz=czz,
+            mzz=mzz,
             speed=speed,
             tag=tag,
             n_link=n_link,
             scale_factor=scale_factor,
+            **kwargs,
         )
         self.is_random = is_random
         self.attribute_dict = attribute_dict
@@ -351,6 +379,13 @@ class ST_BearingElement:
             mxy="Mxy",
             myx="Myx",
             myy="Myy",
+        )
+        label.update(
+            {
+                name: name.capitalize()
+                for name in self.attribute_dict
+                if name not in label
+            }
         )
         if var_list is None:
             var_list = self.is_random

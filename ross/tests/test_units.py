@@ -311,3 +311,50 @@ def test_string_options_reach_the_rotor_methods():
     campbell = rotor.run_campbell(np.linspace(0, 100, 3), frequency_type="wn")
     modal = rotor.run_modal(speed=100)
     assert_allclose(campbell.wd[-1], np.sort(modal.wn)[:6])
+
+
+def test_rotational_coefficient_units_full_name_only():
+    """Rotational coefficient names convert by full name only.
+
+    Some names are words or abbreviations ("max", "may", "cab"); an argument
+    such as ``t_max`` must not be converted to the unit of ``max`` (kg*m).
+    """
+
+    @check_units
+    def func(kaa=None, kza=None, max=None, t_max=None, cab_length=None):
+        return kaa, kza, max, t_max, cab_length
+
+    kaa, kza, max_, t_max, cab_length = func(
+        kaa=Q_(1, "kN*m/rad"),
+        kza=Q_(2, "N/mrad"),
+        max=Q_(3, "g*m"),
+        t_max=Q_(4, "ms"),
+        cab_length=Q_(5, "mm"),
+    )
+    assert_allclose(kaa, 1000.0)
+    assert_allclose(kza, 2000.0)
+    assert_allclose(max_, 3e-3)
+    # not converted by the "max" entry: the quantity passes through as before
+    assert t_max == Q_(4, "ms")
+    # converted by its "length" component, not by "cab" (N*m*s/rad)
+    assert_allclose(cab_length, 5e-3)
+
+    # positional arguments go through the same path
+    assert_allclose(func(Q_(1, "kN*m/rad"))[0], 1000.0)
+    # plain numbers pass through
+    assert func(kaa=7.0)[0] == 7.0
+
+
+def test_check_units_preserves_extra_positional_args():
+    @check_units
+    def func(a, b=1):
+        return a, b
+
+    with pytest.raises(TypeError):
+        func(1, 2, 3)
+
+    @check_units
+    def variadic(a, *rest):
+        return a, rest
+
+    assert variadic(1, 2, 3) == (1, (2, 3))
