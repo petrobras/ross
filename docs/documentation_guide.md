@@ -356,6 +356,48 @@ and searchable popover (`.sym-drawer`, closed with `Esc`) containing:
   variable names, and
 - Category filter pills (`All`, `Geometry`, `Flow & Shear`, …).
 
+### Click-to-inspect source code citations (right-side Code Inspector)
+
+Whenever an equation block, `.figure-header` / `.deriv-drawer` `.pill-badge`,
+or inline prose sentence cites ROSS source code (`file.py:start-end`), make the
+citation clickable so readers can inspect the exact lines beside the math
+without leaving the page:
+
+- **Clickable triggers:** Render equation/header/drawer citations as
+  `<button type="button" class="pill-badge code-ref-btn" data-code-id="...">`
+  and inline prose citations as
+  `<button type="button" class="inline-code-ref" data-code-id="..." data-code-line="...">`.
+  In `SYMBOL_DB`, optional `codeId` and `codeLine` fields turn the code badge
+  inside the `? Symbols` drawer into a direct jump button to that line.
+- **Right-side inspector drawer (`.code-inspector`):** Clicking any trigger opens
+  a docked right-side panel (`~500 px` wide, built strictly on `ross-tokens.css`
+  variables so light and dark themes stay in parity) with:
+  - a **Split-Dock | Overlay** mode switch (`Split-Dock` pushes `.bd-article`
+    left on wide desktop viewports so equations and Python sit side by side;
+    `Overlay` slides over the right edge and is the automatic fallback on narrow
+    screens);
+  - quick-switch snippet pills, **Jump to Eq**, **Copy**, and `Esc` to close;
+  - real file line numbers, syntax highlighting mapped to the ROSS token palette
+    (`.tok-kw`, `.tok-fn`, `.tok-str`, `.tok-num`, `.tok-cm` in
+    `study-ross.css`), and focus-line highlights.
+- **Compact, deduplicated `CODE_DB` schema:** Store each cited slice once in a
+  `CODE_DB` dictionary inside `docs/_static/<topic>.js` (or build-generated JSON)
+  using one newline-joined `code` string per hunk (~45-50 bytes per line,
+  negligible repository footprint) rather than full files:
+  - `file`, `badge`, `shortBadge`, `symbol`, `eqLabel`, `summary`;
+  - `hunks`: array of `{ label, start, focus, folds, code }` where `folds`
+    (`[{ start, end, label }]`) collapses long leading docstrings or secondary
+    branches so broad citations (such as `gas_model.py:160-260`) open directly
+    on the equation lines with one-click expansion and real file line numbers;
+  - `lineLinks` (`"sym-..."` / `"term-..." -> [lineNumbers]`) and `lineNotes`
+    (`"lineNum": ["term-or-sym-key", "short formula note"]`) enabling
+    bidirectional hover highlighting between math terms on the page and the
+    implementing Python lines in the inspector.
+- **Coexistence with existing page chrome:** Shift `.sym-fab` and `.sym-drawer`
+  left whenever the inspector is open so floating controls never overlap, and
+  keep `.code-inspector` above Sphinx Book Theme's right-hand `CONTENTS` rail
+  while preserving `Esc` dismissal.
+
 ---
 
 ## 7. Code examples: live Pyodide runner and notebooks
@@ -422,10 +464,11 @@ Follow the writing rules in `AGENTS.md`:
 
 Before opening or updating a documentation PR, run all five checks:
 
-1. **JavaScript syntax & tooltip key coverage:** Run `node --check docs/_static/<topic>.js`
-   and verify that every `\class{...}` in `<topic>.md` matches
-   `(sym|term)-[a-z0-9-]+` and resolves to a defined key in `SYMBOL_DB` /
-   `TERM_DB`.
+1. **JavaScript syntax & tooltip/code-citation coverage:** Run
+   `node --check docs/_static/<topic>.js` and verify that every `\class{...}` in
+   `<topic>.md` matches `(sym|term)-[a-z0-9-]+` and resolves to a defined key in
+   `SYMBOL_DB` / `TERM_DB`, and every `data-code-id` resolves in `CODE_DB` with
+   line numbers matching current `ross/` source.
 2. **Python snippet & parity check:** Execute the `.py-runner` script against
    local ROSS, and compare any browser JS physics port against Python `ross` on
    reference cases.
@@ -439,7 +482,9 @@ Before opening or updating a documentation PR, run all five checks:
    - zero `pageerror` exceptions and zero `.MathJax_Error` / `.merror` nodes;
    - every `\class{sym-...}` and `\class{term-...}` displays its `.math-tooltip`
      on hover, every `<details class="deriv-drawer">` opens and typesets
-     cleanly, and `? Symbols` filters properly;
+     cleanly, `? Symbols` filters properly, and every `data-code-id` citation
+     opens the right-side `.code-inspector` with live equation-to-line
+     highlighting, clean `Esc` dismissal, and no overlap with `.sym-fab`;
    - 3D Three.js models orbit, switch presets, and dispose cleanly;
    - both `light` and `dark` themes (`html[data-theme="dark"]`) render every
      card, SVG label, and plot with legible contrast and zero overlapping text.
