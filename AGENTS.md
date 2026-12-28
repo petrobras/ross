@@ -121,7 +121,8 @@ Elements → Rotor assembly → Rotor.run_*() → Results objects with .plot_*()
 | `ross/element.py` | `Element` ABC |
 | `ross/shaft_element.py`, `disk_element.py`, `bearing_seal_element.py`, `coupling_element.py`, `point_mass.py` | Core elements |
 | `ross/bearings/`, `ross/seals/` | Bearing and seal models |
-| `ross/bearings/fluid_film/`, `ross/bearings/film/` | Journal-bearing solver behind `FluidFilmBearing` (sweeps, convergence diagnostics, pad matrices) and its geometry-independent parts (`Lubricant`, mass-conserving cavitation, condensation, `ConvergenceRecord`, `ConvergenceWarning`) |
+| `ross/bearings/fluid_film/`, `ross/bearings/film/` | Journal-bearing solver behind `FluidFilmBearing` (sweeps, convergence diagnostics, pad matrices) and its geometry-independent parts (`Lubricant`, mass-conserving cavitation, FE Reynolds, cross-film columns and film energy, condensation, `Tolerances`, `ConvergenceRecord`, `ConvergenceWarning`) |
+| `ross/bearings/thrust/` | Fluid-film thrust-bearing TEHD solver (`FluidFilmThrustBearing`, `ThrustPad`, `FixedPadThrust`, `ThrustBearingResults`, `ThrustSolver`, `FilmProfile`, flexible pivots, pad conduction and Mindlin plate bending) |
 | `ross/motors/` | `MotorElement`, equivalent-circuit estimation (`parameter_estimation.py`: `estimate_from_nameplate`, `estimate_from_catalog`, `EstimationResult`), electrical sources and inverters (`SourceAC`, `InverterVF`, `InverterFOC`), `MotorResponseResults`, `PhaseResults` |
 | `ross/surrogates/` | `CoefficientSurrogate` and the bearing surrogates (`PlainJournalSurrogate`, `TiltingPadSurrogate`, `ThrustPadSurrogate`), `Kriging` (`kriging.py`, numpy and scipy only, derived from SMT under BSD 3-Clause); dependencies `scikit-learn`, `json_tricks` and `tqdm` (in `requirements.txt`), tested in `ross/tests/test_surrogates.py` and `ross/tests/test_kriging.py` |
 | `ross/rotor_assembly.py`, `ross/multi_rotor/` | `Rotor`, `MultiRotor`: assembly and analyses |

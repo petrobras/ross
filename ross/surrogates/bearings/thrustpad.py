@@ -1,5 +1,6 @@
 """Surrogate model for tilting-pad thrust bearings solved with ``ross.ThrustPad``."""
 
+from ross.bearings.thrust.bearing import FluidFilmThrustBearing
 from ross.bearings.thrust_pad import ThrustPad
 from ross.units import check_units
 from ross.surrogates.surrogate_core import CoefficientSurrogate
@@ -47,34 +48,14 @@ class ThrustPadSurrogate(CoefficientSurrogate):
 
     Other Parameters
     ----------------
-    pad_inner_radius, pad_outer_radius, pad_pivot_radius : float, pint.Quantity
-        Inner, outer and pivot radius of the pads. Default unit is m.
-    pad_arc : float, pint.Quantity
-        Arc of each pad. Default unit is rad.
-    pivot_angle : float, pint.Quantity
-        Angular position of the pivot inside the pad. Default unit is rad.
-    oil_supply_temperature : float, pint.Quantity
-        Lubricant supply temperature. Default unit is K.
-    lubricant : str or dict
-        Key of :data:`ross.bearings.lubricants.lubricants_dict` or a dict with the same
-        fields.
-    n_pads : int
-        Number of pads.
-    n_theta, n_radial : int, optional
-        Number of volumes in the circumferential and radial directions. Default is 10.
-    equilibrium_position_mode : str, optional
-        "calculate" (default) or "imposed".
-    radial_inclination_angle, circumferential_inclination_angle : float, pint.Quantity
-        Initial inclination of the pad. Default unit is rad.
-    initial_film_thickness : float, pint.Quantity
-        Initial film thickness at the pivot. Default unit is m.
-    tolerance_force_moment, residual_force_moment : float, optional
-        Convergence tolerances of the equilibrium search. See
-        :class:`ross.bearings.thrust_pad.ThrustPad`.
-    model_type : str, optional
-        Model of the film. Default is "thermo_hydro_dynamic".
-    axial_load : float, pint.Quantity
-        Axial load. Default unit is N.
+    pad_inner_radius, pad_outer_radius, pad_pivot_radius, pad_arc, pivot_angle,
+    oil_supply_temperature, lubricant, n_pads, n_theta, n_radial, axial_load,
+    thermal_type, deform_type, pad_thickness, ...
+        The remaining parameters are those of
+        :class:`ross.bearings.thrust_pad.ThrustPad` and of
+        :class:`ross.bearings.thrust.bearing.FluidFilmThrustBearing`, with the
+        same names, meaning and SI units. ``n_jobs`` and ``tolerances`` are not
+        available.
 
     Any of the bearing parameters may be given as (min, max) when it is listed in
     ``input_variable``.
@@ -100,11 +81,10 @@ class ThrustPadSurrogate(CoefficientSurrogate):
     ...     pivot_angle=Q_(15, "deg"),
     ...     lubricant="ISOVG68",
     ...     n_pads=12,
+    ...     n_theta=20,
+    ...     n_radial=16,
     ...     axial_load=(10e6, 16e6),
     ...     oil_supply_temperature=(308.15, 323.15),
-    ...     radial_inclination_angle=Q_(-2.75e-4, "rad"),
-    ...     circumferential_inclination_angle=Q_(-1.7e-5, "rad"),
-    ...     initial_film_thickness=Q_(0.2, "mm"),
     ... )  # doctest: +SKIP
     >>> bearing = surrogate.predict(
     ...     frequency=Q_(90, "RPM"),
@@ -117,7 +97,15 @@ class ThrustPadSurrogate(CoefficientSurrogate):
 
     _bearing_class = ThrustPad
 
-    _solver_classes = (ThrustPad,)
+    _solver_classes = (ThrustPad, FluidFilmThrustBearing)
+    _excluded_arguments = (
+        "self",
+        "speed",
+        "pivot_radius",
+        "pad_type",
+        "n_jobs",
+        "tolerances",
+    )
 
     @check_units
     def __init__(

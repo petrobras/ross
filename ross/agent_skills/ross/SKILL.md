@@ -8,8 +8,8 @@ description: >-
   response, frequency response (FRF), static analysis, time response,
   undamped critical speed (UCS) map, API 617 Level 1 stability, fault
   analyses (rubbing, crack, misalignment), shaft mesh convergence, geared
-  multi-rotor trains, fluid-film journal bearings (convergence checks,
-  lubricants, mass-conserving cavitation), gas seals with speed- and
+  multi-rotor trains, fluid-film journal and thrust bearings (TEHD,
+  convergence checks, lubricants, mass-conserving cavitation), gas seals with speed- and
   whirl-frequency-dependent coefficients, and three-phase induction motors
   driving the rotor (equivalent circuit from nameplate or catalog data;
   direct-on-line, V/f and field-oriented control drives), and surrogate (metamodel) models of fluid-film bearing
@@ -43,7 +43,7 @@ Concise recipes for rotordynamics analyses with ROSS. Each file is self-containe
 | Harmonic balance (no recipe yet) | — | `run_harmonic_balance_response`: see `help(rs.Rotor.run_harmonic_balance_response)` |
 | AMB sensitivity (no recipe yet) | — | `run_amb_sensitivity`: see `help(rs.Rotor.run_amb_sensitivity)` |
 | AMB sensor-actuator non-collocation (no recipe yet) | — | `run_amb_non_collocation`: see `help(rs.Rotor.run_amb_non_collocation)` |
-| Advanced bearings | [bearings_advanced.md](bearings_advanced.md) | `BearingElement` speed / frequency / 2-D tables, fluid-film bearings, convergence and `operating_results`, `Lubricant.from_datasheet`, `cavitation_model`, `results.coefficients`, `results.pad_matrices` |
+| Advanced bearings | [bearings_advanced.md](bearings_advanced.md) | `BearingElement` speed / frequency / 2-D tables, fluid-film journal and thrust bearings (`FluidFilmThrustBearing`, `ThrustPad`, `FixedPadThrust`), `run_operating_point`, convergence and `operating_results`, `Lubricant.from_datasheet`, `cavitation_model`, `results.coefficients`, `results.pad_matrices` |
 | Seals | [seals.md](seals.md) | `LabyrinthSeal`, `HolePatternSeal`, `HybridSeal`, real-gas closures (`gas_model`), whirl-dependent tables, `matched_whirl` |
 | Common gotchas | [gotchas.md](gotchas.md) | — |
 

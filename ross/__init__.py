@@ -27,7 +27,6 @@ from ross.bearings.bearing_results import *
 from ross.bearings.fluid_film_bearing import *
 from ross.bearings.fixed_geometry import *
 from ross.bearings.plain_journal import *
-from ross.bearings.thrust_pad import *
 from ross.bearings.tilting_pad import *
 from ross.bearings.squeeze_film_damper import *
 from ross.model_reduction import *
@@ -37,6 +36,45 @@ from ross.seals.hybrid_seal import *
 from ross.motors.motor_element import *
 from ross.motors.parameter_estimation import *
 from ross.motors.results import *
+
+# Names exported lazily: their package is imported at the first access
+# (``ross.FluidFilmThrustBearing``, ``from ross import ...``, ``getattr``), so
+# ``import ross`` does not pay for the thrust-bearing modules and their numba
+# kernels. The thrust tuple equals ``ross.bearings.thrust.__all__`` (tested);
+# ``ThrustPadResults`` is the lazy alias of ``ross.bearings.bearing_results``.
+_LAZY_EXPORTS = {
+    "ross.bearings.bearing_results": ("ThrustPadResults",),
+    "ross.bearings.thrust": (
+        "FluidFilmThrustBearing",
+        "FixedPadThrust",
+        "ThrustPad",
+        "ThrustSolver",
+        "thrust_bearing_example",
+        "fixed_thrust_bearing_example",
+        "thrust_pad_example",
+    ),
+}
+_LAZY_NAMES = {
+    name: module for module, names in _LAZY_EXPORTS.items() for name in names
+}
+
+
+def __getattr__(name):
+    module = _LAZY_NAMES.get(name)
+    if module is None:
+        raise AttributeError(f"module 'ross' has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_NAMES))
+
+
+__all__ = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES))
 
 _pio.templates.default = "ross"
 if "ipykernel" in sys.modules:

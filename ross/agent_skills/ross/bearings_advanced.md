@@ -387,4 +387,81 @@ fig = plain_mc.plot_film_fraction_2d()
 
 - Film force at a prescribed journal position (no equilibrium search, no coefficients), e.g. for a force map or a finite-difference check: `from ross.bearings.fluid_film.sweep import BearingSetup, film_force_at`; `setup = BearingSetup.from_inputs(**bearing._engine_inputs(speed))` meshes once, then `film_force_at(setup, speed, xj, yj, tilts="solve")` (positions in m; the keyword dict itself is accepted too, at the cost of a mesh per call) returns `fx`, `fy`, per-pad forces and pivot moments; `tilts="frozen"` holds the tilts of the equilibrium, an array holds given tilts
 
+## Fluid-Film Thrust Bearings
+
+Thrust bearings solve the finite-element Reynolds equation on each pad with
+Swift-Stieber cavitation and condense pad tilts (and flexible pivot axial
+motion) onto the collar `(z, alpha, beta)` coordinates. All classes inherit
+from `BearingElement` and emit `kzz`, `czz` plus the collar tilt and
+axial-tilt blocks (`kaa`, `kab`, `kba`, `kbb`, `kza`, `kzb`, `kaz`, `kbz`, and
+damping likewise; 5 DOFs in `Rotor` and `MultiRotor`) when
+`tilt_coefficients=True` (default). Lateral (`x`, `y`) coefficients are zero
+and `radial_support` is `False`, so `run_static()`, `run_ucs()`, and
+`run_level1()` use the radial bearings for gravity support and stiffness ranges
+while keeping the thrust bearing's axial and tilt matrices.
+
+Classes:
+
+- `FluidFilmThrustBearing`: full interface (tilting or fixed pads, point or
+  line pivots, rigid / linear / Hertz pivots, adiabatic / resolved-film / full
+  thermal models, mechanical and thermal pad bending, machined `FilmProfile`,
+  aligned or misaligned collar, `n_jobs` parallel speed sweeps).
+- `ThrustPad`: tilting-pad configuration keeping the positional argument order
+  of the legacy `ThrustPad` (`n_theta`, `n_radial` count mesh elements, one
+  fewer than `FluidFilmThrustBearing` node counts).
+- `FixedPadThrust`: fixed-geometry pads (`profile="taper_land"`, `"step"`,
+  `"flat"`, `FilmProfile`, callable, or nodal array).
+
+```python
+import ross as rs
+from ross.units import Q_
+
+thrust = rs.FluidFilmThrustBearing(
+    n=0,
+    speed=Q_([1500, 3000, 4500], "RPM"),
+    axial_load=52265.0,
+    pad_inner_radius=Q_(57.15, "mm"),
+    pad_outer_radius=Q_(114.3, "mm"),
+    pad_arc=Q_(50, "deg"),
+    n_pads=6,
+    lubricant="ISOVG32",
+    oil_supply_temperature=Q_(40, "degC"),
+    pivot_angle=Q_(30, "deg"),
+    thermal_type="adiabatic",  # None, "adiabatic", "adiabatic_resolved", "full"
+    deform_type=None,  # None, "mechanical", "mechanical_thermal" (needs pad_thickness)
+    turbulence=True,
+)
+```
+
+Key options and post-processing:
+
+- `thermal_type`: `None` (isoviscous), `"adiabatic"` (default, film-averaged
+  with hot-oil carry-over `hot_oil_lambda=0.8`), `"adiabatic_resolved"`
+  (cross-film energy with adiabatic walls), or `"full"` (marched cross-film
+  energy, 3-D pad conduction, convection, collar temperature; needs
+  `pad_thickness`).
+- `deform_type`: `None` (rigid pads), `"mechanical"`, or `"mechanical_thermal"`
+  (Mindlin plate bending and thermal thickness growth; needs `pad_thickness`
+  and `thermal_type="full"` for `"mechanical_thermal"`). Set
+  `tehd_coefficients=True` to include pad bending in the perturbed dynamic
+  coefficients.
+- `viscosity_model`: `None` (default: uses a `Lubricant` or `to_dict()` law,
+  otherwise `"walther"`), `"walther"`, or `"exponential"`.
+- `frequency=`: optional whirl-frequency axis for 2-D `(speed, frequency)`
+  tables; `thrust.coefficients(speed, frequency=...)` condenses exact 3x3
+  collar `(K, C)` matrices on `(z, alpha, beta)` (`frozen_tilt=True` freezes
+  pad tilts). Above the last solved speed, element tables hold the last value
+  (`speed_extrapolation="hold_above"`).
+- `thrust.run_operating_point(speed, axial_load=..., film_thickness=...)`
+  evaluates an extra operating point warm-started from the nearest converged
+  speed without modifying the element tables.
+- Results (`thrust.results`, a `ThrustBearingResults`): `operating_table`,
+  `pad_table`, `converged`, `show_operating()`, `show_convergence()`,
+  `plot_operating()`, `plot_pressure_2d()`, `plot_pressure_3d()`,
+  `plot_film_thickness_2d()`, `plot_temperature_2d()`, `plot_temperature_3d()`,
+  `plot_pad_temperature_3d()`, `plot_deformation_2d()`,
+  `plot_coefficients()`, and `save()` / `load()` (pass `fields=True` to keep
+  the 2-D/3-D fields). `thrust.save(file)` stores the solved coefficient table
+  as a `BearingElement` (reloads without re-solving).
+
 See `docs/user_guide/tutorial_bearings_part_2.ipynb` for the full tour.

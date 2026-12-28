@@ -1,9 +1,10 @@
 """Docstring/signature consistency for the fluid-film solver and bearings.
 
-Every function in ``ross/bearings/fluid_film`` and ``ross/bearings/film``
-(and the bearing classes built on them) whose docstring has a NumPy-style
-``Parameters`` section must document exactly the parameters of its signature --
-both directions of drift (stale documented names, missing entries) fail here. Functions
+Every function in ``ross/bearings/fluid_film``, ``ross/bearings/film`` and
+``ross/bearings/thrust`` (and the bearing classes built on them) whose
+docstring has a NumPy-style ``Parameters`` section must document exactly the
+parameters of its signature -- both directions of drift (stale documented
+names, missing entries) fail here. Functions
 without a ``Parameters`` section are skipped: this enforces consistency,
 not coverage.
 """
@@ -13,6 +14,7 @@ from pathlib import Path
 
 FLUID_FILM_DIR = Path(__file__).parent.parent / "bearings" / "fluid_film"
 FILM_DIR = Path(__file__).parent.parent / "bearings" / "film"
+THRUST_DIR = Path(__file__).parent.parent / "bearings" / "thrust"
 EXTRA_FILES = [
     Path(__file__).parent.parent / "bearings" / "fluid_film_bearing.py",
     Path(__file__).parent.parent / "bearings" / "fixed_geometry.py",
@@ -147,7 +149,11 @@ def _check_file(path):
 
 def test_fluid_film_docstring_parameters_match_signatures():
     mismatches = []
-    paths = sorted(FLUID_FILM_DIR.rglob("*.py")) + sorted(FILM_DIR.rglob("*.py"))
+    paths = (
+        sorted(FLUID_FILM_DIR.rglob("*.py"))
+        + sorted(FILM_DIR.rglob("*.py"))
+        + sorted(THRUST_DIR.rglob("*.py"))
+    )
     for path in paths + EXTRA_FILES:
         for lineno, qual, stale, missing in _check_file(path):
             mismatches.append((path, lineno, qual, stale, missing))
