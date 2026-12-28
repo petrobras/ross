@@ -1042,12 +1042,11 @@
 
   // Expose solver for optional Node verification when loaded outside browser
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = {
+    Object.assign(module.exports, {
       estimateHolePatternBlasius,
       solveHolePatternBase,
       solveHolePatternCoefficients,
-    };
-    return;
+    });
   }
 
   // =========================================================================
@@ -3095,61 +3094,61 @@
         "u₀ H",
         "nz-xz",
         "Axial mass-flux density gradient: u₀ H ∂ρ₁/∂z.",
-        "holepattern_seal.py:1516",
+        "holepattern_seal.py:1619",
       ],
       "0,2": [
         "ρ₀ H",
         "nz-xz",
-        "Axial mass-flux velocity gradient: ρ₀ H ∂u₁/∂z. Note that cell storage H_d κₛ ∂ₜp₁ enters the RHS (line 1512, 1519).",
-        "holepattern_seal.py:1517",
+        "Axial mass-flux velocity gradient: ρ₀ H ∂u₁/∂z. Note that cell storage H_d κₛ ∂ₜp₁ enters the RHS (lines 1615, 1622).",
+        "holepattern_seal.py:1620",
       ],
       "1,0": [
         "G H h_ρ",
         "nz-tor",
         "Real-gas enthalpy density term: H ρ₀ u₀ h_ρ ∂ρ₁/∂z (vanishes for an ideal gas where h_ρ = 0).",
-        "holepattern_seal.py:1531",
+        "holepattern_seal.py:1634",
       ],
       "1,1": [
         "G H h_T",
         "nz-tor",
         "Thermal enthalpy convection: H ρ₀ u₀ h_T ∂T₁/∂z (equals H ρ₀ u₀ c_p for an ideal gas).",
-        "holepattern_seal.py:1532",
+        "holepattern_seal.py:1635",
       ],
       "1,2": [
         "G H u₀",
         "nz-tor",
         "Axial kinetic-energy convection: H ρ₀ u₀² ∂u₁/∂z.",
-        "holepattern_seal.py:1533",
+        "holepattern_seal.py:1636",
       ],
       "1,3": [
         "G H w₀",
         "nz-tor",
         "Swirl kinetic-energy convection: H ρ₀ u₀ w₀ ∂w₁/∂z (full linearized total enthalpy E₁).",
-        "holepattern_seal.py:1534",
+        "holepattern_seal.py:1637",
       ],
       "2,0": [
         "H p_ρ",
         "nz-yz",
         "Pressure gradient from density perturbation: H (∂p/∂ρ)_T ∂ρ₁/∂z.",
-        "holepattern_seal.py:1546",
+        "holepattern_seal.py:1649",
       ],
       "2,1": [
         "H p_T",
         "nz-yz",
         "Pressure gradient from temperature perturbation: H (∂p/∂T)_ρ ∂T₁/∂z.",
-        "holepattern_seal.py:1547",
+        "holepattern_seal.py:1650",
       ],
       "2,2": [
         "G H",
         "nz-yz",
         "Axial momentum inertia: H ρ₀ u₀ ∂u₁/∂z.",
-        "holepattern_seal.py:1548",
+        "holepattern_seal.py:1651",
       ],
       "3,3": [
         "G H",
         "nz-gyro",
         "Circumferential momentum inertia: H ρ₀ u₀ ∂w₁/∂z. Tangential pressure gradient (H/R) ∂_θ p₁ and shear τ_θ,₁ sit on the RHS.",
-        "holepattern_seal.py:1571",
+        "holepattern_seal.py:1674",
       ],
     };
 
@@ -3190,11 +3189,13 @@
           grid.querySelectorAll(".mat-cell.selected").forEach((el) => el.classList.remove("selected"));
           btn.classList.add("selected");
           if (info) {
+            const lnMatch = info[3].match(/:(\d+)/);
+            const firstLn = lnMatch ? parseInt(lnMatch[1], 10) : 1616;
             inspector.innerHTML = `
               <h4>cof[${r}, ${c}] · ${rowNames[r]} × ${colNames[c]}</h4>
               <p><strong>Term:</strong> <code>${info[0]}</code></p>
               <p>${info[2]}</p>
-              <p><strong>Source:</strong> <code>${info[3]}</code></p>`;
+              <p><strong>Source:</strong> <button type="button" class="inline-code-ref" data-code-id="perturbation-march" data-code-line="${firstLn}">${info[3]}</button></p>`;
           } else {
             inspector.innerHTML = `
               <h4>cof[${r}, ${c}] = 0</h4>
@@ -3631,7 +3632,7 @@
       unit: "m",
       desc: "Axial coordinate along the rotor spin axis from seal land entrance (z = 0) to exit (z = L). Prime (·)' denotes d/dz.",
       ideal: "dz = L / nz",
-      code: "solver.dz (holepattern_seal.py:552)",
+      code: "solver.dz (holepattern_seal.py:607)",
     },
     "sym-theta": {
       sym: "θ, dθ",
@@ -3639,7 +3640,7 @@
       unit: "rad",
       desc: "Circumferential angle around the shaft in the direction of rotor rotation; arc length of a slice is R·dθ.",
       ideal: "0 … 2π",
-      code: "i_th, sgn_th (holepattern_seal.py:555)",
+      code: "i_th, sgn_th (holepattern_seal.py:617)",
     },
     "sym-r": {
       sym: "R",
@@ -3811,6 +3812,22 @@
       ideal: "Constant along z in steady flow",
       code: "mass_flux (base_rhs, line 815)",
     },
+    "sym-qm": {
+      sym: "q_m = ρ u H₀(z)",
+      cat: "Flow & Shear",
+      unit: "kg/(m·s)",
+      desc: "Steady axial mass flow per unit circumference; conserved along the seal even when radial clearance H₀(z) tapers linearly (total leakage ṁ = 2πR·q_m).",
+      ideal: "Uniform clearance: q_m = H · G",
+      code: "unit_mass_flow (holepattern_seal.py:904)",
+    },
+    "sym-hprime": {
+      sym: "H₀' = dH₀/dz",
+      cat: "Geometry",
+      unit: "—",
+      desc: "Linear axial clearance taper slope (H_out − H_in) / L; negative for a convergent seal (which raises static Lomakin direct stiffness K(0)).",
+      ideal: "Uniform clearance: H₀' = 0",
+      code: "solver.taper_slope (holepattern_seal.py:608, 913)",
+    },
     "sym-henth": {
       sym: "h_enth",
       cat: "Flow & Shear",
@@ -3873,7 +3890,7 @@
       unit: "m/s",
       desc: "Bulk fluid velocity vector relative to a wall and its magnitude U = |U| (U_s relative to stator, U_r relative to spinning rotor).",
       ideal: "U_s = √(u² + w²), U_r = √(u² + (w − Rω)²)",
-      code: "us, ur (shear, lines 715–716)",
+      code: "us, ur (shear, lines 796–798)",
     },
     "sym-us": {
       sym: "U_s = √(u² + w²)",
@@ -3921,7 +3938,7 @@
       unit: "—",
       desc: "Two reference Reynolds numbers at which log(f_s) is evaluated across the five ASME datasets during IDW² friction lookup.",
       ideal: "Avoids (n_s, m_s) correlation overshoot",
-      code: "RE1, RE2 (holepattern_seal.py:258)",
+      code: "BLASIUS_REFERENCE_REYNOLDS (holepattern_seal.py:340)",
     },
     "sym-f": {
       sym: "f",
@@ -3929,7 +3946,7 @@
       unit: "—",
       desc: "Fanning wall friction factor τ / (½ρ U²), equal to one quarter of the Darcy–Weisbach pipe friction factor.",
       ideal: "Blasius n·Re^m or Moody formula",
-      code: "fs, fr (shear, lines 726–755)",
+      code: "fs, fr (shear, lines 806–843)",
     },
     "sym-fs": {
       sym: "f_s",
@@ -3937,7 +3954,7 @@
       unit: "—",
       desc: "Stator-wall Fanning friction factor; hole-pattern or honeycomb cavities raise f_s to ~3–4× a smooth stator.",
       ideal: "Blasius: n_s · Re_s^(m_s)",
-      code: "fs (shear, lines 731, 750)",
+      code: "fs (shear, lines 806, 820)",
     },
     "sym-fr": {
       sym: "f_r",
@@ -3945,7 +3962,7 @@
       unit: "—",
       desc: "Smooth rotor-wall Fanning friction factor.",
       ideal: "Yamada default: 0.0586 · Re_r^(−0.217)",
-      code: "fr (shear, lines 735, 747)",
+      code: "fr (shear, lines 811, 835)",
     },
     "sym-alphas": {
       sym: "α_s",
@@ -4253,7 +4270,7 @@
       unit: "J/kg",
       desc: "Zeroth-order base-flow specific total enthalpy h₀ + ½(u₀² + w₀²); E₀' is its axial gradient dE₀/dz.",
       ideal: "c_p T₀ + ½(u₀² + w₀²)",
-      code: "total0, htp (_march, lines 1482, 1608)",
+      code: "total0, htp (_march, lines 1584, 1708)",
     },
     "sym-e1": {
       sym: "E₁",
@@ -4285,7 +4302,7 @@
       unit: "Pa",
       desc: "Linearized perturbation of combined axial wall shear stress wrt (h₁, ρ₁, μ₁, u₁, w₁).",
       ideal: "5-variable chain rule",
-      code: "friction_axial (lines 1550–1556)",
+      code: "friction_axial (lines 1653–1659)",
     },
     "sym-taut1": {
       sym: "τ_θ,1",
@@ -4293,7 +4310,7 @@
       unit: "Pa",
       desc: "Linearized perturbation of combined circumferential wall shear stress wrt (h₁, ρ₁, μ₁, u₁, w₁).",
       ideal: "5-variable chain rule",
-      code: "friction_tangential (lines 1572–1578)",
+      code: "friction_tangential (lines 1675–1681)",
     },
     "sym-taurt1": {
       sym: "τ_rθ,1",
@@ -4301,7 +4318,7 @@
       unit: "Pa",
       desc: "Linearized perturbation of rotor circumferential shear; enters both windage energy and tangential force on the rotor.",
       ideal: "5-variable chain rule",
-      code: "rotor_shear() (lines 1484–1492)",
+      code: "rotor_shear() (lines 1586–1594)",
     },
     "sym-cof": {
       sym: "C_of (cof)",
@@ -4309,7 +4326,7 @@
       unit: "4×4 matrix",
       desc: "4×4 station matrix multiplying dX/dz = d(ρ₁, T₁, u₁, w₁)/dz; depends only on base flow, independent of Ω.",
       ideal: "Inverted once per station step",
-      code: "cof (_march, lines 1513–1590)",
+      code: "cof (_march, lines 1616–1692)",
     },
     "sym-tau1": {
       sym: "τ₁",
@@ -4317,7 +4334,7 @@
       unit: "Pa",
       desc: "First-order perturbation of any wall shear component (τ_x, τ_θ, or τ_rθ) expanded in (h₁, ρ₁, μ₁, u₁, w₁).",
       ideal: "Central-difference Jacobian per station",
-      code: "_shear_derivatives (lines 1413–1436)",
+      code: "_shear_derivatives (lines 1514–1537)",
     },
     "sym-rhs": {
       sym: "r(z, Ω)",
@@ -4325,7 +4342,7 @@
       unit: "SI 4-vector",
       desc: "Right-hand side vector of C_of · dX/dz = r(z, Ω) holding unsteady Ω terms, cell storage H_d·κ_s·∂ₜp₁, swirl advection, and wall friction.",
       ideal: "Vectorized over all whirl frequencies",
-      code: "rhs0..rhs3 (_march, lines 1518–1589)",
+      code: "rhs[:, 0..3, :] (_march, lines 1621–1691)",
     },
     "sym-m0": {
       sym: "m₀",
@@ -4705,7 +4722,7 @@
       sym: "5-variable wall-shear sensitivity expansion",
       unit: "Pa",
       desc: "Station-local central-difference Jacobian of shear τ(H, ρ, μ, u, w) multiplied by local perturbations.",
-      code: "_shear_derivatives (lines 1413–1436)",
+      code: "_shear_derivatives (lines 1514–1537)",
     },
     "term-coef-kxx": {
       sym: "Isotropic direct stiffness definition",
@@ -4823,7 +4840,7 @@
       sym: "Compressible pressure–inertia coupling",
       unit: "Pa/m",
       desc: "Obtained by substituting G·u' = −u²(ρ_p p' + ρ_T T') into p' + G·u'; couples p' and T' as gas expands and accelerates.",
-      code: "a11*dp + a12*dT (lines 832–833)",
+      code: "a11*dp + a12*dT (lines 914–915)",
     },
     "term-s3-ax-rhs": {
       sym: "Axial friction pressure gradient",
@@ -4835,7 +4852,7 @@
       sym: "Enthalpy + axial kinetic-energy gradient",
       unit: "J/(kg·m)",
       desc: "Obtained from h_enth' + u·u' using h_enth' = h_p p' + c_p T'; combined 2×2 determinant vanishes at Mach 1 (u = a).",
-      code: "a21*dp + a22*dT (lines 834–835)",
+      code: "a21*dp + a22*dT (lines 916–917)",
     },
     "term-s3-en-rhs": {
       sym: "Rotor windage heating minus swirl KE change",
@@ -4855,19 +4872,19 @@
       sym: "Linearized circumferential mass flux",
       unit: "kg/(m²·s)",
       desc: "First-order perturbation of (1/R)∂_θ(ρ h w); couples swirl w₀ to circumferential pressure waves.",
-      code: "lines 1520–1525",
+      code: "lines 1623–1628",
     },
     "term-s4-mass-ax": {
       sym: "Linearized axial mass flux",
       unit: "kg/(m²·s)",
       desc: "First-order perturbation of ∂_z(ρ h u); its ρ₁' and u₁' derivatives populate row 0 of station matrix cof.",
-      code: "cof[0,0]=u*h0, cof[0,2]=rho*h0 (lines 1516–1528)",
+      code: "cof[0,0]=u*h0, cof[0,2]=rho*h0 (lines 1619–1631)",
     },
     "term-s4-en-conv": {
       sym: "Linearized total-enthalpy advection",
       unit: "W/m²",
       desc: "Swirl advection ρ₀H·D_t E₁ plus axial transport ρ₀u₀H·∂_z E₁ (which populates row 1 of cof).",
-      code: "cof[1,:] & lines 1531–1540",
+      code: "cof[1,:] & lines 1634–1643",
     },
     "term-s4-en-base": {
       sym: "Mass-flux perturbation × base enthalpy gradient",
@@ -4891,25 +4908,25 @@
       sym: "Linearized axial inertia",
       unit: "Pa",
       desc: "Unsteady/swirl acceleration ρ₀H·D_t u₁ + axial acceleration ρ₀u₀H·u₁' (in cof[2,2]) + base-gradient terms u₀'·(ρhu)₁.",
-      code: "cof[2,2] & lines 1559–1564",
+      code: "cof[2,2] & lines 1651 & 1662–1667",
     },
     "term-s4-ax-pres": {
       sym: "Linearized axial pressure push",
       unit: "Pa",
       desc: "H·p₁' (putting H·p_ρ and H·p_T into cof[2,0..1]) plus clearance modulation of base pressure gradient p₀'·h₁.",
-      code: "cof[2,0..1] & lines 1565–1567",
+      code: "cof[2,0..1] & lines 1649–1650, 1668–1670",
     },
     "term-s4-ax-shear": {
       sym: "Linearized axial wall friction",
       unit: "Pa",
       desc: "Sensitivity of axial wall drag τ_x to (h₁, ρ₁, μ₁, u₁, w₁).",
-      code: "friction_axial (lines 1550–1556)",
+      code: "friction_axial (lines 1653–1659)",
     },
     "term-s4-circ-conv": {
       sym: "Linearized swirl inertia",
       unit: "Pa",
       desc: "Unsteady/swirl acceleration ρ₀H·D_t w₁ + axial transport ρ₀u₀H·w₁' (in cof[3,3]) + base-swirl gradient terms w₀'·(ρhu)₁.",
-      code: "cof[3,3] & lines 1581–1586",
+      code: "cof[3,3] & lines 1674 & 1684–1688",
     },
     "term-s4-circ-pres": {
       sym: "Circumferential pressure gradient",
@@ -4921,7 +4938,7 @@
       sym: "Linearized circumferential wall friction",
       unit: "Pa",
       desc: "Sensitivity of circumferential wall shear τ_θ to (h₁, ρ₁, μ₁, u₁, w₁).",
-      code: "friction_tangential (lines 1572–1578)",
+      code: "friction_tangential (lines 1675–1681)",
     },
   };
 
@@ -4945,7 +4962,7 @@
         s3Eq: "∂ₜ = ∂_θ = 0, h = H  ⇒  d(ρ₀ u₀)/dz = 0  ⇒  ρ₀ u₀ = G",
         s3Note: "In steady centered flow, ∂ₜp = 0 so blind cells store zero net mass flux; axial mass flux G is constant along the entire seal.",
         s4Eq: "∂ₜ[ρ₀(h₁ + H_d κₛ p₁) + Hρ₁] + (1/R)∂_θ(ρhw)₁ + ∂_z(ρhu)₁ = 0",
-        s4Note: "Row 0 of cof·dX/dz = rhs (lines 1516–1529). Phase-lagged cell breathing H_d·κₛ·∂ₜp₁ makes stiffness K(Ω) rise strongly with whirl frequency!",
+        s4Note: "Row 0 of cof·dX/dz = rhs (lines 1619–1632). Phase-lagged cell breathing H_d·κₛ·∂ₜp₁ makes stiffness K(Ω) rise strongly with whirl frequency!",
       },
       axial: {
         color: "var(--plot-cyan)",
@@ -4953,9 +4970,9 @@
         cvEq: "ρh(∂ₜu + (w/R)∂_θu + u·∂_z u) + h·∂_z p + τ_x = 0",
         cvNote: "Fluid axial acceleration across dz equals the net axial pressure push −h·∂_z p minus combined stator + rotor axial wall shear drag τ_x.",
         s3Eq: "G·u' + p' = −τ_x / H  ⇒  (1 − u²ρ_p)p' − u²ρ_T T' = −τ_x / H",
-        s3Note: "Substituting u = G/ρ(p, T) via chain rule eliminates u' in favor of (p', T') in base_rhs() (lines 832–836).",
+        s3Note: "Substituting u = G/ρ(p, T) via chain rule eliminates u' in favor of (p', T') in base_rhs() (lines 914–920).",
         s4Eq: "ρ₀H(D_t u₁ + u₀u₁') + u₀'(ρhu)₁ + H p₁' + p₀'h₁ + τ_x,1 = 0",
-        s4Note: "Row 2 of cof·dX/dz = rhs (lines 1546–1569), coupling axial velocity perturbation u₁' with pressure gradient p₁' = p_ρ ρ₁' + p_T T₁'.",
+        s4Note: "Row 2 of cof·dX/dz = rhs (lines 1649–1672), coupling axial velocity perturbation u₁' with pressure gradient p₁' = p_ρ ρ₁' + p_T T₁'.",
       },
       circumf: {
         color: "var(--plot-red)",
@@ -4965,7 +4982,7 @@
         s3Eq: "H·G·w' + τ_θ = 0  ⇒  w' = −τ_θ / (H·G)",
         s3Note: "Axisymmetric base flow has ∂_θp₀ = 0; high textured-stator roughness f_s brakes swirl w(z) along the land (line 830), lowering k_xy.",
         s4Eq: "ρ₀H(D_t w₁ + u₀w₁') + w₀'(ρhu)₁ + (H/R)∂_θp₁ + τ_θ,1 = 0",
-        s4Note: "Row 3 of cof·dX/dz = rhs (lines 1571–1589). Asymmetric pressure (H/R)∂_θp₁ drives circumferential flow around the whirling shaft.",
+        s4Note: "Row 3 of cof·dX/dz = rhs (lines 1674–1691). Asymmetric pressure (H/R)∂_θp₁ drives circumferential flow around the whirling shaft.",
       },
       energy: {
         color: "var(--plot-orange)",
@@ -4973,9 +4990,9 @@
         cvEq: "ρh(∂ₜE + (w/R)∂_θE + u·∂_z E) − h·∂ₜp + Rω·τ_rθ = 0",
         cvNote: "With insulated walls (q_wall = 0), total enthalpy E = h_enth + ½(u² + w²) changes only via unsteady pressure work +h·∂ₜp and rotor shaft windage work −Rω·τ_rθ.",
         s3Eq: "G·E' = −Rω·τ_rθ / H  ⇒  (h_p − u²ρ_p/ρ)p' + (c_p − u²ρ_T/ρ)T' = −Rω·τ_rθ/(HG) − w·w'",
-        s3Note: "Expanding E' = h_p p' + c_p T' + u u' + w w' yields the second row of the 2×2 (p', T') system in base_rhs() (lines 834–837).",
+        s3Note: "Expanding E' = h_p p' + c_p T' + u u' + w w' yields the second row of the 2×2 (p', T') system in base_rhs() (lines 916–922).",
         s4Eq: "ρ₀H·D_t E₁ + ρ₀u₀H·∂_z E₁ + E₀'(ρhu)₁ − H·∂ₜp₁ + Rω·τ_rθ,1 = 0",
-        s4Note: "Row 1 of cof·dX/dz = rhs (lines 1531–1544), capturing full linearized energy & temperature feedback instead of frozen total enthalpy.",
+        s4Note: "Row 1 of cof·dX/dz = rhs (lines 1634–1647), capturing full linearized energy & temperature feedback instead of frozen total enthalpy.",
       },
     };
 
@@ -5187,225 +5204,25 @@
   }
 
   // =========================================================================
-  // Interactive Hover Tooltips for MathJax Symbols, Equation Terms & Stations
+  // Verbatim Source Slices for Right-Side Code Inspector (CODE_DB)
   // =========================================================================
-  function initMathHoverTooltips() {
-    const tip = document.createElement("div");
-    tip.className = "math-tooltip";
-    tip.id = "hp-math-tooltip";
-    tip.setAttribute("role", "tooltip");
-    document.body.appendChild(tip);
+  const CODE_DB = {
+    "blasius-lookup": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:298-361, 2305-2345", "shortBadge": "Blasius lookup", "symbol": "estimate_hole_pattern_blasius & friction selection", "eqLabel": "Sec. 1 · Literature Lookup & Auto-Model", "eqAnchor": "#eq-wall-shear", "summary": "Clamps dimensionless hole geometry (γ, h_d/d, H/d) to five ASME datasets, interpolates log(f_s) with inverse-distance-squared weights at Re = 10^4 and 10^5, and auto-selects friction_model='blasius'.", "hunks": [{"label": "estimate_hole_pattern_blasius — clamping & log(f_s) IDW²", "start": 298, "focus": [299, 302, 337, 340, 341, 357, 358, 359, 360], "folds": [{"start": 304, "end": 327, "label": "out-of-range geometry UserWarning"}], "code": "    query = np.array(\n        [hole_area_ratio, math.log(depth_ratio), math.log(clearance_ratio)],\n        dtype=float,\n    )\n    clamped = np.clip(query, mins, maxs)\n\n    out_of_range = []\n    if hole_area_ratio < mins[0] or hole_area_ratio > maxs[0]:\n        out_of_range.append(\n            f\"hole_area_ratio={hole_area_ratio:.4g} outside \"\n            f\"[{mins[0]:.4g}, {maxs[0]:.4g}]\"\n        )\n    if query[1] < mins[1] or query[1] > maxs[1]:\n        out_of_range.append(\n            f\"hole_depth/hole_diameter={depth_ratio:.4g} outside \"\n            f\"[{math.exp(mins[1]):.4g}, {math.exp(maxs[1]):.4g}]\"\n        )\n    if query[2] < mins[2] or query[2] > maxs[2]:\n        out_of_range.append(\n            f\"radial_clearance/hole_diameter={clearance_ratio:.4g} outside \"\n            f\"[{math.exp(mins[2]):.4g}, {math.exp(maxs[2]):.4g}]\"\n        )\n    if out_of_range:\n        warn(\n            \"Hole-pattern geometry lies outside the tabulated Blasius literature \"\n            f\"range ({'; '.join(out_of_range)}); clamping out-of-range ratios to \"\n            \"the tabulated boundary. Supply stator_blasius=(ns, ms) explicitly \"\n            \"or calibrate with HolePatternSeal.from_leakage() for this geometry.\",\n            UserWarning,\n        )\n\n    normalized_table = (table_coords - mins) / spans\n    normalized_query = (clamped - mins) / spans\n    distances = np.linalg.norm(normalized_table - normalized_query, axis=1)\n    nearest = int(np.argmin(distances))\n    if distances[nearest] <= 1.0e-12:\n        entry = BLASIUS_LITERATURE_DATA[nearest]\n        return (float(entry[\"ns\"]), float(entry[\"ms\"]))\n\n    weights = 1.0 / (distances**2)\n    weights /= np.sum(weights)\n\n    log_re1 = math.log(BLASIUS_REFERENCE_REYNOLDS[0])\n    log_re2 = math.log(BLASIUS_REFERENCE_REYNOLDS[1])\n    log_f1_table = np.array(\n        [\n            math.log(entry[\"ns\"]) + entry[\"ms\"] * log_re1\n            for entry in BLASIUS_LITERATURE_DATA\n        ],\n        dtype=float,\n    )\n    log_f2_table = np.array(\n        [\n            math.log(entry[\"ns\"]) + entry[\"ms\"] * log_re2\n            for entry in BLASIUS_LITERATURE_DATA\n        ],\n        dtype=float,\n    )\n\n    log_f1 = float(weights @ log_f1_table)\n    log_f2 = float(weights @ log_f2_table)\n    ms = (log_f2 - log_f1) / (log_re2 - log_re1)\n    ns = math.exp(log_f1 - ms * log_re1)\n    return (float(ns), float(ms))"}, {"label": "HolePatternSeal.__init__ — friction_model=None resolution", "start": 2305, "focus": [2311, 2312, 2337, 2340], "folds": [{"start": 2320, "end": 2335, "label": "moody/blasius mutual-exclusion guards"}], "code": "            stator_blasius is not None\n            or rotor_blasius is not None\n            or hole_diameter is not None\n            or hole_depth is not None\n            or hole_area_ratio is not None\n        )\n        if friction_model is None:\n            resolved_friction_model = \"blasius\" if has_blasius_inputs else \"moody\"\n        elif friction_model in (\"blasius\", \"moody\"):\n            resolved_friction_model = friction_model\n        else:\n            raise ValueError(\n                f\"Invalid friction_model {friction_model!r}; expected 'blasius' \"\n                \"or 'moody'.\"\n            )\n\n        if resolved_friction_model == \"moody\":\n            if stator_blasius is not None or rotor_blasius is not None:\n                raise ValueError(\n                    \"stator_blasius and rotor_blasius cannot be used with \"\n                    \"friction_model='moody'.\"\n                )\n            resolved_stator_blasius = None\n            resolved_rotor_blasius = None\n        else:\n            if stator_relative_roughness != 0.0:\n                raise ValueError(\n                    \"stator_relative_roughness is only used with \"\n                    \"friction_model='moody'.\"\n                )\n            if rotor_blasius is not None:\n                resolved_rotor_blasius = _validate_blasius_pair(\n                    rotor_blasius, \"rotor_blasius\"\n                )\n            else:\n                resolved_rotor_blasius = DEFAULT_ROTOR_BLASIUS\n\n            if stator_blasius is not None:\n                resolved_stator_blasius = _validate_blasius_pair(\n                    stator_blasius, \"stator_blasius\"\n                )"}], "lineLinks": {"sym-gamma": [299, 305], "sym-hdepth": [312], "sym-d": [312, 317], "sym-h": [317], "sym-re12": [340, 341], "sym-fs": [357, 358], "sym-ns": [360], "sym-ms": [359, 360]}, "lineNotes": {"299": ["sym-gamma", "normalized coords (γ, log(h_d/d), log(H/d))"], "302": ["sym-gamma", "clamps out-of-range ratios to dataset bounds"], "337": ["sym-fs", "inverse-distance-squared (IDW²) weights"], "340": ["sym-re12", "log(f_s) evaluated at Re₁ = 10⁴ and Re₂ = 10⁵"], "359": ["sym-ms", "recover m_s and n_s from interpolated log(f_s)"], "2312": ["sym-ns", "auto-selects 'blasius' when hole geometry is given"]}},
+    "wall-shear": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:796-845", "shortBadge": "shear (Blasius/Moody)", "symbol": "HolePatternSolver.shear()", "eqLabel": "Sec. 1 · Fanning Wall Shear", "eqAnchor": "#eq-wall-shear", "summary": "Computes axial τ_x, total circumferential τ_θ, and rotor windage shear τ_rθ under either Blasius power laws (f = n Re^m) or Fanning Moody roughness at local clearance H_0(z).", "hunks": [{"label": "HolePatternSolver.shear — Blasius & Moody Fanning stress", "start": 796, "focus": [796, 798, 802, 806, 811, 819, 825, 838, 845], "folds": [], "code": "        us = math.sqrt(u * u + w * w)\n        w_rel = w - surface_speed\n        ur = math.sqrt(u * u + w_rel * w_rel)\n        if self.friction_model == \"blasius\":\n            ns, ms = self.stator_blasius\n            nr, mr = self.rotor_blasius\n            re_scale = 2.0 * rho * clearance / mu\n            if us == 0.0:\n                stator = 0.0\n            else:\n                fs = ns * ((re_scale * us) ** ms) * self.stator_friction_scale\n                stator = 0.5 * rho * us * fs\n            if ur == 0.0:\n                rotor = 0.0\n            else:\n                fr = nr * ((re_scale * ur) ** mr)\n                rotor = 0.5 * rho * ur * fr\n        else:\n            alpha = MOODY_FRICTION_COEFFICIENT\n            viscous = MOODY_VISCOSITY_SCALE * mu / (rho * clearance)\n            clearance_ratio = self.radial_clearance / clearance\n            if us == 0.0:\n                stator = 0.0\n            else:\n                fs = alpha * (\n                    1.0\n                    + (\n                        MOODY_ROUGHNESS_SCALE\n                        * self.stator_relative_roughness\n                        * clearance_ratio\n                        + viscous / us\n                    )\n                    ** (1.0 / 3.0)\n                )\n                stator = 0.5 * rho * us * fs * self.stator_friction_scale\n            if ur == 0.0:\n                rotor = 0.0\n            else:\n                fr = alpha * (\n                    1.0\n                    + (\n                        MOODY_ROUGHNESS_SCALE\n                        * self.relative_roughness\n                        * clearance_ratio\n                        + viscous / ur\n                    )\n                    ** (1.0 / 3.0)\n                )\n                rotor = 0.5 * rho * ur * fr\n        return u * (stator + rotor), w * stator + w_rel * rotor, w_rel * rotor"}], "lineLinks": {"sym-us": [796, 806, 807, 831], "sym-ur": [798, 811, 812, 843], "sym-u": [796, 798, 845], "sym-w": [796, 797, 845], "sym-rho": [802, 807, 812, 815, 831, 843], "sym-mu": [802, 815], "sym-h": [802, 815, 816], "sym-ns": [800, 806], "sym-ms": [800, 806], "sym-nr": [801, 811], "sym-mr": [801, 811], "sym-alphas": [806, 831], "sym-fs": [806, 820], "sym-fr": [811, 835], "sym-es": [825], "sym-er": [838], "sym-taux": [845], "sym-taut": [845], "sym-taurt": [845], "term-shear-tx-stat": [806, 807, 845], "term-shear-tx-rot": [811, 812, 845], "term-shear-tt-stat": [806, 807, 845], "term-shear-tt-rot": [811, 812, 845], "term-shear-trt": [811, 812, 845], "term-moody-rough-s": [824, 825, 826], "term-moody-visc-s": [815, 827], "term-moody-rough-r": [837, 838, 839], "term-moody-visc-r": [815, 840]}, "lineNotes": {"802": ["sym-res", "Re_s = (2 ρ H / μ) U_s"], "806": ["sym-fs", "f_s = n_s Re_s^{m_s} · α_s (stator Blasius)"], "811": ["sym-fr", "f_r = n_r Re_r^{m_r} (Yamada smooth rotor)"], "816": ["sym-h", "scales mean roughness e/H̄ to local H_0(z)"], "825": ["term-moody-rough-s", "Moody stator roughness 10⁴ e_s / H"], "845": ["sym-taux", "returns (τ_x, τ_θ, τ_rθ)"]}},
+    "gas-point": {"file": "ross/seals/gas_model.py", "badge": "gas_model.py:229-280, 451-495", "shortBadge": "GasPoint / Ideal", "symbol": "GasPoint & SutherlandGas.point()", "eqLabel": "Sec. 2 · Thermodynamic Slopes & Ideal Gas", "eqAnchor": "#eq-base-rhs", "summary": "Derives isentropic compressibility κ_s and (ρ, T) perturbation slopes (p_ρ, p_T, h_ρ, h_T, μ_ρ, μ_T) from (p, T) derivatives, and evaluates closed-form SutherlandGas states.", "hunks": [{"label": "GasPoint — sound_speed, kappa_s & (ρ, T) slopes", "start": 229, "focus": [237, 245, 250, 255, 260, 265, 270, 275, 280], "folds": [{"start": 231, "end": 236, "label": "rho_p_s stability docstring"}], "code": "    @property\n    def rho_p_s(self):\n        \"\"\"``(d rho / d p)_s = rho_p - T rho_T^2 / (rho^2 cp) = 1 / a^2`` (s^2/m^2).\n\n        Raises ``ValueError`` naming the state when it is not thermodynamically\n        stable (``cp``, ``rho_p`` or this derivative not positive), which a\n        table can give near the critical point.\n        \"\"\"\n        value = self.rho_p - self.T * self.rho_T**2 / (self.rho**2 * self.cp)\n        if not (value > 0.0 and self.cp > 0.0 and self.rho_p > 0.0):\n            raise _unstable_state_error(self.p, self.T)\n        return value\n\n    @property\n    def sound_speed(self):\n        \"\"\"Speed of sound (m/s), from ``a^-2 = rho_p - T rho_T^2 / (rho^2 cp)``.\"\"\"\n        return 1.0 / math.sqrt(self.rho_p_s)\n\n    @property\n    def kappa_s(self):\n        \"\"\"Isentropic compressibility ``1 / (rho a^2)`` (1/Pa).\"\"\"\n        return self.rho_p_s / self.rho\n\n    @property\n    def p_rho(self):\n        \"\"\"``(d p / d rho)_T`` (``R T`` for a perfect gas).\"\"\"\n        return 1.0 / self.rho_p\n\n    @property\n    def p_t(self):\n        \"\"\"``(d p / d T)_rho`` (``rho R`` for a perfect gas).\"\"\"\n        return -self.rho_T / self.rho_p\n\n    @property\n    def h_rho(self):\n        \"\"\"``(d h / d rho)_T`` (0 for a perfect gas).\"\"\"\n        return self.h_p / self.rho_p\n\n    @property\n    def h_t(self):\n        \"\"\"``(d h / d T)_rho`` (``cp`` for a perfect gas).\"\"\"\n        return self.cp - self.h_p * self.rho_T / self.rho_p\n\n    @property\n    def mu_rho(self):\n        \"\"\"``(d mu / d rho)_T`` (0 for the Sutherland law).\"\"\"\n        return self.mu_p / self.rho_p\n\n    @property\n    def mu_t(self):\n        \"\"\"``(d mu / d T)_rho``.\"\"\"\n        return self.mu_T - self.mu_p * self.rho_T / self.rho_p"}, {"label": "SutherlandGas.point — perfect gas & Sutherland pole guard", "start": 451, "focus": [472, 479, 483, 484, 489, 491], "folds": [{"start": 452, "end": 468, "label": "SutherlandGas.point docstring"}], "code": "    def point(self, p, T):\n        \"\"\"Return the closed-form state functions at ``(p, T)``.\n\n        Parameters\n        ----------\n        p : float\n            Pressure (Pa).\n        T : float\n            Temperature (K).\n\n        Returns\n        -------\n        GasPoint\n            Values and partial derivatives at ``(p, T)``.\n\n        Raises\n        ------\n        GasRangeError\n            ``S + T <= 0``: the law has no positive viscosity there.\n        \"\"\"\n        R = self.gas_constant\n        b = self.sutherland_b\n        S = self.sutherland_s\n        if not S + T > 0.0:\n            raise GasRangeError(\n                f\"the Sutherland law of the perfect gas (S = {S:.6g} K) has no \"\n                f\"positive viscosity at T = {T:.6g} K\",\n                p,\n                T,\n                \"below\",\n            )\n        rho = p / (R * T)\n        return GasPoint(\n            p,\n            T,\n            rho,\n            1.0 / (R * T),\n            -rho / T,\n            self.cp * T,\n            self.cp,\n            0.0,\n            b * T**1.5 / (S + T),\n            0.0,\n            (b / 2.0) * math.sqrt(T) * (3.0 * S + T) / (S + T) ** 2,\n        )"}], "lineLinks": {"sym-rhops": [237], "sym-rhop": [237, 255, 260, 265, 270, 275, 280, 484], "sym-rhot": [237, 260, 270, 280, 485], "sym-cp": [237, 270, 487], "sym-hp": [265, 270, 488], "sym-a": [245], "sym-kappas": [250], "sym-prho": [255], "sym-pt": [260], "sym-hrho": [265], "sym-ht": [270], "sym-murho": [275], "sym-mut": [280], "sym-mup": [275, 280, 490], "sym-mutp": [280, 491], "sym-suthb": [489, 491], "sym-suths": [472, 489, 491], "sym-mu": [489], "sym-rgas": [469, 480, 484]}, "lineNotes": {"237": ["sym-rhops", "(∂ρ/∂p)_s = ρ_p − T ρ_T² / (ρ² c_p) = 1/a²"], "250": ["sym-kappas", "κ_s = 1/(ρ a²) drives blind-cell storage"], "255": ["sym-prho", "basis switch: p_ρ = 1/ρ_p, p_T = −ρ_T/ρ_p"], "270": ["sym-ht", "h_T = c_p − h_p ρ_T/ρ_p (Sec. 4 energy)"], "472": ["sym-suths", "pole guard when dense-gas fit gives S < 0"], "491": ["sym-mutp", "exact dμ/dT of Sutherland's law"]}},
+    "tabulated-gas": {"file": "ross/seals/gas_model.py", "badge": "gas_model.py:1064-1129 · holepattern_seal.py:847-857", "shortBadge": "TabulatedGas", "symbol": "TabulatedGas.from_composition & _solve_base", "eqLabel": "Sec. 2.2 · Sheared Spline Table & Widening", "eqAnchor": "#hp-gas-svg", "summary": "Raises the pressure floor by 12 bisections whenever the 5 K colder inlet isentrope meets the two-phase dome, shears the 41×41 grid along T_lo(p), and retries up to 5 widenings in _solve_base.", "hunks": [{"label": "gas_model.py — floor raising & sheared isentrope grid", "start": 1064, "focus": [1071, 1073, 1081, 1088, 1091, 1114, 1126, 1127], "folds": [{"start": 1096, "end": 1112, "label": "isentrope continuation fallback"}], "code": "        def passes(p, p_from, T_from):\n            try:\n                T = _isentrope_at(state, s_in, p_from, T_from, p)\n            except (ValueError, RuntimeError):\n                return False, None\n            return single_phase(p, T - m[\"t_below\"]), T\n\n        p_low = m[\"p_low\"] * p_out\n        floor_raised = False\n        if not passes(p_low, p_in, T_in)[0]:\n            if not passes(p_in, p_in, T_in)[0]:\n                raise ValueError(\n                    \"no pressure between the outlet and the inlet pressure keeps the \"\n                    f\"inlet isentrope, {m['t_below']:g} K colder, a single-phase gas; \"\n                    \"the hole-pattern model needs a gas over the whole seal\"\n                )\n            low, high, T_high = p_low, p_in, T_in\n            for _ in range(_FLOOR_BISECTIONS):\n                middle = 0.5 * (low + high)\n                ok, T = passes(middle, high, T_high)\n                if ok:\n                    high, T_high = middle, T\n                else:\n                    low = middle\n            p_low = high\n            floor_raised = True\n\n        pressure = np.linspace(p_low, m[\"p_high\"] * p_in, int(n_pressure))\n        isentrope = np.empty(pressure.size)\n        p_from, isentrope_from, T = p_in, T_in, T_in\n        for i in range(pressure.size - 1, -1, -1):\n            p = float(pressure[i])\n            if i == 0 and floor_raised:\n                # the isentrope at the floor is known from the floor search\n                T = T_high\n            else:\n                try:\n                    T = _temperature_on(state, p, \"s\", s_in, T)\n                except (ValueError, RuntimeError):\n                    # continuation in substeps, as in the floor search; a single\n                    # Newton iteration can diverge near the critical point\n                    try:\n                        T = _isentrope_at(state, s_in, p_from, isentrope_from, p)\n                    except (ValueError, RuntimeError) as err:\n                        raise ValueError(\n                            f\"the equation of state failed at p = {p:.6g} Pa on the \"\n                            f\"inlet isentrope ({err}); the property table of the \"\n                            \"hole-pattern seal must lie in the single-phase gas region\"\n                        ) from err\n            isentrope[i] = T\n            p_from, isentrope_from = p, T\n        lower = isentrope - m[\"t_below\"]\n\n        try:\n            T_isenthalpic = _isenthalp_at(\n                state, float(p_low), h_in, lower[0] + m[\"t_below\"]\n            )\n        except (ValueError, RuntimeError) as err:\n            raise ValueError(\n                f\"the equation of state failed at p = {p_low:.6g} Pa on the inlet \"\n                f\"isenthalp ({err}); the property table of the hole-pattern seal \"\n                \"must lie in the single-phase gas region\"\n            ) from err\n        t_high = max(T_in, T_isenthalpic) + m[\"t_above\"]\n        offset = np.linspace(0.0, t_high - lower[0], int(n_temperature))\n"}, {"label": "holepattern_seal.py — _solve_base widening loop", "start": 847, "focus": [850, 853, 854, 857], "folds": [], "code": "    def _solve_base(self, speed):\n        \"\"\"Base state with property-table retries; returns ``(flow, base)``.\"\"\"\n        gas = self.gas\n        for attempt in range(_TABLE_ATTEMPTS):\n            try:\n                flow = _HolePatternFlow(self, gas)\n                return flow, flow.base_state(speed)\n            except GasRangeError as error:\n                if attempt == _TABLE_ATTEMPTS - 1:\n                    raise\n                gas = gas.widened(error)", "file": "ross/seals/holepattern_seal.py"}], "lineLinks": {"sym-pout": [1071], "sym-pin": [1074, 1091], "sym-tlo": [1114, 1127], "sym-dtband": [1126, 1127]}, "lineNotes": {"1071": ["sym-pout", "default lower table pressure 0.9 · p_out"], "1081": ["sym-tlo", "12 bisections raise floor away from 2-phase dome"], "1114": ["sym-tlo", "sheared cold edge: inlet isentrope − 5 K"], "1127": ["sym-dtband", "41 uniform ΔT offsets above T_lo(p)"], "857": ["sym-dtband", "widens table up to 5 times on GasRangeError"]}},
+    "base-rhs": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:756-763, 896-923", "shortBadge": "base_rhs (RK4)", "symbol": "_HolePatternFlow.base_rhs & clearance_at", "eqLabel": "Sec. 3.1 · Steady (p', T', w') ODEs", "eqAnchor": "#eq-base-rhs", "summary": "Evaluates the steady 1-D bulk-flow derivatives (dp/dz, dT/dz, dw/dz) including linear axial clearance taper H_0'(z), adiabatic rotor windage heating, and the sonic determinant det = c_p (1 - M_z^2).", "hunks": [{"label": "_HolePatternFlow.base_rhs — 2×2 (p', T') system & det", "start": 896, "focus": [904, 905, 910, 911, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922], "folds": [{"start": 897, "end": 901, "label": "base_rhs docstring"}], "code": "    def base_rhs(self, unit_mass_flow, surface_speed, p, T, w, clearance):\n        \"\"\"Axial derivatives ``(dp/dz, dT/dz, dw/dz)`` and ``(u / a)^2``.\n\n        Continuity ``rho u H_0(z) = q_m``, axial momentum, circumferential\n        momentum and energy with adiabatic walls and the work of the rotor.\n        \"\"\"\n        point = self.gas.point(p, T)\n        rho = point.rho\n        mass_flux = unit_mass_flow / clearance\n        u = mass_flux / rho\n        tau_x, tau_t, tau_rt = self.solver.shear(\n            clearance, rho, point.mu, u, w, surface_speed\n        )\n        u2 = u * u\n        mach2 = u2 * point.rho_p_s\n        dw = -tau_t / unit_mass_flow\n        heat = -surface_speed * tau_rt / unit_mass_flow\n        area_term = self.solver.taper_slope / clearance\n        a11 = 1.0 - u2 * point.rho_p\n        a12 = -u2 * point.rho_T\n        a21 = point.h_p - u2 * point.rho_p / rho\n        a22 = point.cp - u2 * point.rho_T / rho\n        b1 = -tau_x / clearance + rho * u2 * area_term\n        b2 = heat - w * dw + u2 * area_term\n        det = a11 * a22 - a12 * a21\n        dp = (b1 * a22 - a12 * b2) / det\n        dT = (a11 * b2 - a21 * b1) / det\n        return dp, dT, dw, mach2"}, {"label": "HolePatternSolver.clearance_at — linear taper H_0(z)", "start": 756, "focus": [762, 763], "folds": [], "code": "    def clearance_at(self, z):\n        \"\"\"Evaluate the linear axial clearance profile ``H_0(z)`` (m).\"\"\"\n        if self.inlet_clearance == self.outlet_clearance:\n            if np.ndim(z) == 0:\n                return self.inlet_clearance\n            return np.full_like(np.asarray(z, dtype=float), self.inlet_clearance)\n        xi = z / self.axial_length\n        return self.inlet_clearance * (1.0 - xi) + self.outlet_clearance * xi"}], "lineLinks": {"sym-qm": [904, 911, 912], "sym-g": [904, 905], "sym-h": [763, 904, 913, 918], "sym-hprime": [913, 918, 919], "sym-u": [905, 909], "sym-mz": [910], "sym-w": [911, 919], "sym-taut": [911], "sym-taurt": [912], "sym-taux": [918], "sym-rhop": [914, 916], "sym-rhot": [915, 917], "sym-hp": [916], "sym-cp": [917], "sym-det": [920, 921, 922], "term-s3-swirl-lhs": [911], "term-s3-swirl-rhs": [911], "term-s3-ax-lhs": [914, 915], "term-s3-ax-rhs": [918], "term-s3-en-lhs": [916, 917], "term-s3-en-rhs": [912, 919], "term-d3-sonic": [920]}, "lineNotes": {"904": ["sym-qm", "G(z) = q_m / H_0(z) with axial taper"], "911": ["term-s3-swirl-rhs", "w' = −τ_θ / q_m"], "913": ["sym-hprime", "area-change taper term H_0' / H_0"], "914": ["term-s3-ax-lhs", "a₁₁ = 1 − u² ρ_p, a₁₂ = −u² ρ_T"], "916": ["term-s3-en-lhs", "a₂₁ = h_p − u² ρ_p/ρ, a₂₂ = c_p − u² ρ_T/ρ"], "920": ["term-d3-sonic", "det = c_p (1 − u²/a²) → 0 at Mach 1"]}},
+    "entrance-exit": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:1099-1185", "shortBadge": "entrance / exit", "symbol": "_HolePatternFlow.entrance & exit_pressure", "eqLabel": "Sec. 3.2 · Entrance & Exit Loss Stations", "eqAnchor": "#hp-base-svg", "summary": "Connects reservoir (p_in, T_in) -> throat p2 -> land start p3 across entrance loss ξ_i, and land end p4 -> exit plane p5 across axial-KE stagnation and exit loss ξ_e.", "hunks": [{"label": "entrance() — p_in → p2 → p3 (loss ξ_i & preswirl)", "start": 1099, "focus": [1114, 1119, 1120, 1121, 1126, 1132], "folds": [{"start": 1100, "end": 1111, "label": "entrance() docstring"}], "code": "    def entrance(self, p2, surface_speed):\n        \"\"\"State of station 0 for the trial entrance pressure ``p2``.\n\n        Isentropic acceleration from the inlet stagnation state to ``p2``,\n        a total-pressure loss of ``entrance_loss_coefficient`` dynamic heads,\n        and the static state that carries the same mass flux at the reduced\n        total pressure. The swirl is ``preswirl * R omega * u3 / u2``.\n\n        Returns\n        -------\n        entrance : tuple or None\n            ``(G, (p3, T3, w3), u3)``, or None when there is no subsonic state.\n        \"\"\"\n        solver, gas = self.solver, self.gas\n        p_in, t_in = solver.inlet_pressure, solver.inlet_temperature\n        T2 = gas.temperature_ps(p2, self.s_in, t_in)\n        point2 = gas.point(p2, T2)\n        head = self.h_in - point2.h\n        if head <= 0.0 or 2.0 * head >= point2.sound_speed**2:\n            return None\n        u2 = math.sqrt(2.0 * head)\n        mass_flux = point2.rho * u2\n        p30 = p_in - solver.entrance_loss_coefficient * 0.5 * point2.rho * u2 * u2\n        if p30 <= 0.0:\n            return None\n        T30 = gas.temperature_ph(p30, self.h_in, t_in)\n        s3 = gas.entropy(p30, T30)\n        found = self._isentropic_flux_pressure(\n            mass_flux, self.h_in, s3, p2 - (p_in - p30), T2, p30\n        )\n        if found is None:\n            return None\n        p3, T3, u3 = found\n        w3 = solver.preswirl * surface_speed * u3 / u2\n        return mass_flux, (p3, T3, w3), u3"}, {"label": "exit_pressure() & _exit_stagnation() — p4 → p5 (loss ξ_e)", "start": 1135, "focus": [1148, 1152, 1170, 1176, 1180], "folds": [{"start": 1136, "end": 1147, "label": "exit_pressure() docstring"}, {"start": 1158, "end": 1167, "label": "_exit_stagnation() docstring"}], "code": "    def exit_pressure(self, p4, T4, u4):\n        \"\"\"Pressure behind the exit for the state of the last station.\n\n        The axial velocity is brought to rest isentropically, the total\n        pressure loses ``exit_loss_coefficient`` dynamic heads, and the\n        static pressure that carries the mass flux ``rho4 u4`` at that total\n        pressure and the local total enthalpy ``h4 + u4^2 / 2`` is returned.\n\n        Returns\n        -------\n        p5 : float or None\n            None when there is no subsonic state.\n        \"\"\"\n        exit_state = self._exit_stagnation(p4, T4, u4)\n        if exit_state is None:\n            return None\n        rho4, h40, p40, p50, s5 = exit_state\n        found = self._isentropic_flux_pressure(\n            rho4 * u4, h40, s5, p4 - (p40 - p50), T4, p50\n        )\n        return None if found is None else found[0]\n\n    def _exit_stagnation(self, p4, T4, u4):\n        \"\"\"Stagnation and loss construction of the exit relation.\n\n        Returns\n        -------\n        exit_state : tuple or None\n            ``(rho4, h40, p40, p50, s5)``: density of the last station, local\n            total enthalpy, stagnation pressure before and after the exit\n            loss, and entropy behind the loss. None when the loss leaves no\n            positive pressure.\n        \"\"\"\n        gas = self.gas\n        point = gas.point(p4, T4)\n        h40 = point.h + 0.5 * u4 * u4\n        s4 = gas.entropy(p4, T4)\n        p40, T40 = p4 + 0.5 * point.rho * u4 * u4, T4\n        for _ in range(60):\n            T40 = gas.temperature_ps(p40, s4, T40)\n            stagnation = gas.point(p40, T40)\n            step = stagnation.rho * (h40 - stagnation.h)\n            p40 += step\n            if abs(step) < 1.0e-13 * p40:\n                break\n        p50 = p40 - self.solver.exit_loss_coefficient * 0.5 * point.rho * u4 * u4\n        if p50 <= 0.0:\n            return None\n        T50 = gas.temperature_ph(p50, h40, T40)\n        s5 = gas.entropy(p50, T50)\n        return point.rho, h40, p40, p50, s5"}], "lineLinks": {"sym-pin": [1113, 1121], "sym-p2": [1114, 1127], "sym-p3": [1131], "sym-p4": [1148, 1169], "sym-p5": [1155], "sym-xii": [1121], "sym-xie": [1180], "sym-preswirl": [1132], "sym-h0stag": [1116, 1124, 1127], "sym-h40": [1153, 1170, 1176, 1183], "sym-g": [1120]}, "lineNotes": {"1121": ["sym-xii", "p_30 = p_in − ξ_i · ½ ρ₂ u₂²"], "1132": ["sym-preswirl", "keeps flow angle: w₃ = preswirl · R ω · u₃/u₂"], "1170": ["sym-h40", "stagnates axial KE only: h_40 = h₄ + ½ u₄²"], "1180": ["sym-xie", "p_50 = p_40 − ξ_e · ½ ρ₄ u₄²"]}},
+    "base-search": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:1382-1440", "shortBadge": "choke / brentq", "symbol": "_HolePatternFlow.base_state() search", "eqLabel": "Sec. 3.2 · Outlet Search & Deterministic Choking", "eqAnchor": "#hp-base-svg", "summary": "Bisects the choked entrance pressure p2 to 4e-16 p_in when trials choke before p5 reaches p_out, or converges the unchoked root p5(p2) = p_out via brentq.", "hunks": [{"label": "base_state() — choking bisection & unchoked brentq", "start": 1382, "focus": [1385, 1387, 1390, 1416, 1420, 1425, 1432], "folds": [{"start": 1403, "end": 1414, "label": "brentq residual wrapper & range guards"}], "code": "        choked = False\n        solution = None\n        while low is None:\n            middle = 0.5 * (high[\"p2\"] + low_p2)\n            if (\n                high[\"p2\"] - low_p2 <= _BISECTION_RESOLUTION * p_in\n                or not low_p2 < middle < high[\"p2\"]\n            ):\n                choked, solution = True, high\n                break\n            candidate = trial(middle)\n            if candidate[\"status\"] != \"ok\":\n                low_p2 = middle\n                limiting = candidate.get(\"where\", candidate[\"status\"])\n            elif candidate[\"residual\"] > 0.0:\n                high = candidate\n            else:\n                low = candidate\n        if solution is None:\n            seen = {low[\"p2\"]: low, high[\"p2\"]: high}\n\n            def residual(p2):\n                seen[p2] = trial(p2)\n                if seen[p2][\"status\"] == \"range\":\n                    raise self._table_limit(\n                        \"a trial inside the bracket of the outlet pressure leaves the \"\n                        \"range of the gas properties\"\n                    )\n                if seen[p2][\"status\"] != \"ok\":\n                    raise RuntimeError(\n                        \"a trial inside the bracket of the outlet pressure failed\"\n                    )\n                return seen[p2][\"residual\"]\n\n            root = brentq(\n                residual,\n                low[\"p2\"],\n                high[\"p2\"],\n                xtol=1.0e-15 * p_in,\n                rtol=8.9e-16,\n                maxiter=200,\n            )\n            solution = seen[root]\n            if abs(solution[\"residual\"]) > max(solver.tolerance * drop, 1.0e-9 * drop):\n                raise RuntimeError(\"the outlet-pressure iteration did not converge\")\n        if choked and limiting == \"range\":\n            raise self._table_limit(\n                \"the hole-pattern base flow is limited by the range of the gas properties \"\n                \"before it reaches the outlet pressure or the choke limit\"\n            )\n        return self._assemble(\n            solution[\"unit_mass_flow\"],\n            solution[\"profile\"],\n            choked,\n            solution[\"p2\"],\n            solution[\"p5\"],\n            count,\n            limiting if choked else None,\n        )"}], "lineLinks": {"sym-p2": [1385, 1387, 1418, 1419, 1436], "sym-p5": [1437], "sym-pin": [1387, 1420]}, "lineNotes": {"1387": ["sym-p2", "choke boundary pinned to 4e-16 · p_in"], "1416": ["sym-p2", "unchoked p₅(p₂) = p_out solved via brentq"], "1432": ["sym-p5", "packs HolePatternBaseState with choke_location"]}},
+    "perturbation-march": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:1514-1537, 1609-1719", "shortBadge": "cof & Heun _march", "symbol": "_shear_derivatives & _march (4×4 cof + Heun)", "eqLabel": "Sec. 4 · Linearized 4×4 System & Heun March", "eqAnchor": "#eq-perturbation-pdes", "summary": "Computes station-local central-difference shear derivatives, builds the base-flow-only 4×4 station matrix cof, places cell storage H_d κ_s ∂_t p_1 and harmonic swaps in rhs, and integrates via Heun's method.", "hunks": [{"label": "_shear_derivatives — central differences in (h, ρ, μ, u, w)", "start": 1514, "focus": [1524, 1529, 1533, 1534, 1535, 1536], "folds": [{"start": 1515, "end": 1520, "label": "_shear_derivatives docstring"}], "code": "    def _shear_derivatives(self, clearance, rho, u, w, mu, surface_speed):\n        \"\"\"Central differences of the wall shear at one station.\n\n        Returns a dict of 3-vectors (axial, circumferential, rotor\n        circumferential) keyed by ``\"h\"`` (clearance), ``\"rho\"``, ``\"mu\"``,\n        ``\"u\"`` and ``\"w\"``.\n        \"\"\"\n        shear = self.solver.shear\n        args = [clearance, rho, mu, u, w]\n        out = {}\n        for index, name in enumerate((\"h\", \"rho\", \"mu\", \"u\", \"w\")):\n            if name == \"w\":\n                scale = max(abs(w), abs(u), abs(surface_speed))\n            else:\n                scale = abs(args[index])\n            step = 1.0e-6 * scale\n            plus, minus = list(args), list(args)\n            plus[index] += step\n            minus[index] -= step\n            out[name] = (\n                np.array(shear(*plus, surface_speed))\n                - np.array(shear(*minus, surface_speed))\n            ) / (2.0 * step)\n        return out"}, {"label": "_march() — 4×4 cof, rhs, cell storage & Heun loop", "start": 1609, "focus": [1614, 1615, 1619, 1620, 1622, 1634, 1635, 1636, 1637, 1649, 1650, 1651, 1674, 1692, 1713, 1714, 1715], "folds": [{"start": 1698, "end": 1711, "label": "per-interval finite-difference base gradients"}], "code": "        def derivative(i, current, gradients):\n            up, wp, rhop, pp, dp_rho, dp_t, dflux, dh_rho, dh_t, htp = gradients\n            h0 = h0_b[i]\n            rho, u, w = rho_b[i], u_b[i], w_b[i]\n            r1, t1, u1, w1 = current\n            p1 = p_rho[i] * r1 + p_t[i] * t1\n            ht_time = hc + cell[i] * p1\n            cof = np.zeros((4, 4))\n            rhs = np.empty((omega.size, 4, 4))\n\n            cof[0, 0] = u * h0\n            cof[0, 2] = rho * h0\n            rhs[:, 0, :] = -(\n                sgn_t * w_om * (rho * ht_time[:, i_t] + h0 * r1[:, i_t])\n                + sgn_th\n                * (\n                    (w * h0 / rad) * r1[:, i_th]\n                    + (rho * h0 / rad) * w1[:, i_th]\n                    + (rho * w / rad) * hc[:, i_th]\n                )\n                + (up * h0 + u * dh_dz) * r1\n                + (rhop * h0 + rho * dh_dz) * u1\n                + dflux * hc\n            )\n\n            cof[1, 0] = h0 * rho * u * h_rho[i]\n            cof[1, 1] = h0 * rho * u * h_t[i]\n            cof[1, 2] = h0 * rho * u * u\n            cof[1, 3] = h0 * rho * u * w\n            total1 = h_rho[i] * r1 + h_t[i] * t1 + u * u1 + w * w1\n            rhs[:, 1, :] = -(\n                h0 * rho * u * (dh_rho * r1 + dh_t * t1 + up * u1 + wp * w1)\n                + rho\n                * h0\n                * (sgn_t * w_om * total1[:, i_t] + sgn_th * (w / rad) * total1[:, i_th])\n                + htp * (h0 * u * r1 + rho * h0 * u1 + rho * u * hc)\n                - h0 * sgn_t * w_om * p1[:, i_t]\n                + surface_speed * rotor_shear(i, current)\n            )\n\n            cof[2, 0] = h0 * p_rho[i]\n            cof[2, 1] = h0 * p_t[i]\n            cof[2, 2] = h0 * rho * u\n            mu1 = mu_rho[i] * r1 + mu_t[i] * t1\n            friction_axial = (\n                d_mu[i, 0] * mu1\n                + d_rho[i, 0] * r1\n                + d_u[i, 0] * u1\n                + d_w[i, 0] * w1\n                + d_h[i, 0] * hc\n            )\n            rhs[:, 2, :] = (\n                -(\n                    sgn_t * w_om * rho * h0 * u1[:, i_t]\n                    + sgn_th * (rho * w * h0 / rad) * u1[:, i_th]\n                    + h0 * u * up * r1\n                    + h0 * rho * up * u1\n                    + rho * u * up * hc\n                )\n                - h0 * dp_rho * r1\n                - h0 * dp_t * t1\n                - pp * hc\n                - friction_axial\n            )\n\n            cof[3, 3] = h0 * rho * u\n            friction_tangential = (\n                d_mu[i, 1] * mu1\n                + d_rho[i, 1] * r1\n                + d_u[i, 1] * u1\n                + d_w[i, 1] * w1\n                + d_h[i, 1] * hc\n            )\n            rhs[:, 3, :] = (\n                -(\n                    sgn_t * w_om * rho * h0 * w1[:, i_t]\n                    + sgn_th * (rho * w * h0 / rad) * w1[:, i_th]\n                    + h0 * u * wp * r1\n                    + h0 * rho * wp * u1\n                    + rho * u * wp * hc\n                )\n                - (h0 / rad) * sgn_th * p1[:, i_th]\n                - friction_tangential\n            )\n            return np.moveaxis(np.linalg.solve(cof, rhs), 1, 0)\n\n        state = start.copy()\n        force = np.zeros((omega.size, 4))\n        force += 0.5 * integrand(0, state)\n        last = np.zeros((omega.size, 4))\n        for iz in range(1, nz + 1):\n            o, n = iz - 1, iz\n            gradients = (\n                (u_b[n] - u_b[o]) / dz,\n                (w_b[n] - w_b[o]) / dz,\n                (rho_b[n] - rho_b[o]) / dz,\n                (p_b[n] - p_b[o]) / dz,\n                (p_rho[n] - p_rho[o]) / dz,\n                (p_t[n] - p_t[o]) / dz,\n                (rho_b[n] * u_b[n] - rho_b[o] * u_b[o]) / dz,\n                (h_rho[n] - h_rho[o]) / dz,\n                (h_t[n] - h_t[o]) / dz,\n                (total0[n] - total0[o]) / dz,\n            )\n            slope_old = derivative(o, state, gradients)\n            slope_new = derivative(n, state + dz * slope_old, gradients)\n            state = state + dz * (slope_old + slope_new) / 2.0\n            last = integrand(n, state)\n            force += last\n        force = (force - 0.5 * last) * dz\n        return force, state"}], "lineLinks": {"sym-cof": [1616, 1619, 1620, 1634, 1635, 1636, 1637, 1649, 1650, 1651, 1674, 1692], "sym-rhs": [1617, 1621, 1639, 1660, 1682, 1692], "sym-p1": [1614, 1615, 1645, 1689], "sym-hd": [1615], "sym-kappas": [1615], "sym-h1": [1615, 1627, 1631, 1644, 1667, 1670, 1687], "sym-hprime": [1629, 1630], "sym-e1": [1638, 1643], "sym-mu1": [1652, 1654, 1676], "sym-taux1": [1653, 1671], "sym-taut1": [1675, 1690], "sym-taurt1": [1646], "sym-tau1": [1533, 1653, 1675], "term-d4-tauchain": [1533, 1534, 1535, 1536, 1653, 1654, 1655, 1656, 1657, 1658], "term-s4-mass-stor": [1615, 1622], "term-s4-mass-circ": [1623, 1624, 1625, 1626, 1627], "term-s4-mass-ax": [1619, 1620, 1629, 1630, 1631], "term-s4-en-conv": [1634, 1635, 1636, 1637, 1643], "term-s4-en-base": [1644], "term-s4-en-pwork": [1645], "term-s4-en-wind": [1646], "term-s4-ax-conv": [1651, 1662, 1663, 1664, 1665, 1666], "term-s4-ax-pres": [1649, 1650, 1668, 1669, 1670], "term-s4-ax-shear": [1653, 1671], "term-s4-circ-conv": [1674, 1684, 1685, 1686, 1687], "term-s4-circ-pres": [1689], "term-s4-circ-shear": [1675, 1690]}, "lineNotes": {"1529": ["term-d4-tauchain", "station-local central-diff step 1e-6 · scale"], "1615": ["term-s4-mass-stor", "blind-cell acoustic storage h₁ + H_d κ_s p₁"], "1619": ["term-s4-mass-ax", "Row 0 (Continuity): cof[0,0]=u H₀, cof[0,2]=ρ H₀"], "1634": ["term-s4-en-conv", "Row 1 (Energy): H₀ ρ u · (h_ρ, h_T, u, w)"], "1649": ["term-s4-ax-pres", "Row 2 (Axial Mom.): H₀ p_ρ, H₀ p_T, H₀ ρ u"], "1674": ["term-s4-circ-conv", "Row 3 (Circumf. Mom.): cof[3,3] = H₀ ρ u"], "1692": ["sym-cof", "one 4×4 solve across all frequencies & 5 marches"], "1715": ["sym-cof", "Heun predictor-corrector step"]}},
+    "superposition-coefs": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:1778-1878", "shortBadge": "forces & K/C(Ω)", "symbol": "_boundary_relations / forces / coefficients", "eqLabel": "Sec. 4 · Superposition & K(Ω), C(Ω)", "eqAnchor": "#eq-hp-coefficients", "summary": "Runs 1 forced + 4 free marches in one vectorized batch, solves the 4×4 exit superposition M_free^T a = -m0, and stores exact K(Ω), C(Ω) with mxx = 0.", "hunks": [{"label": "_boundary_relations exit row & forces() superposition", "start": 1778, "focus": [1779, 1781, 1784, 1821, 1823, 1826, 1831, 1838, 1842], "folds": [{"start": 1789, "end": 1799, "label": "forces() docstring"}, {"start": 1804, "end": 1818, "label": "station shear-derivative table build"}], "code": "        if base.choked and base.choke_location != \"exit\":\n            exit_row = row(lambda p, T, u: u / gas.point(p, T).sound_speed)\n        else:\n            exit_row = None if base.choked else row(self.exit_pressure)\n            if exit_row is None:\n                exit_row = row(\n                    lambda p, T, u: self.exit_flux_ratio(p, T, u, guess=base.p5)\n                )\n        return entrance, exit_row\n\n    def forces(self, base, speed, omega):\n        \"\"\"Reaction-force components for a unit displacement at each whirl frequency.\n\n        One forced and four free solutions per frequency, combined so that\n        the linearised exit relation holds.\n\n        Returns\n        -------\n        force : ndarray, shape (n_f, 4)\n            ``(fx_sin, fx_cos, fy_sin, fy_cos)`` (N/m); NaN for a frequency\n            whose superposition system is singular.\n        \"\"\"\n        solver = self.solver\n        omega = np.atleast_1d(np.asarray(omega, dtype=float))\n        surface_speed = solver._shaft_radius * speed\n        tables = self._station_tables(base)\n        stations = [\n            self._shear_derivatives(\n                base.clearance[i],\n                base.rho[i],\n                base.u[i],\n                base.w[i],\n                tables[\"mu\"][i],\n                surface_speed,\n            )\n            for i in range(solver.nz + 1)\n        ]\n        derivs = {\n            name: np.array([station[name] for station in stations])\n            for name in (\"h\", \"rho\", \"mu\", \"u\", \"w\")\n        }\n        entrance, exit_row = self._boundary_relations(base, surface_speed)\n        n_f = omega.size\n        batch_omega = np.repeat(omega, 5)\n        clearance = np.zeros((5 * n_f, 4))\n        clearance[0::5] = solver.clearance_perturbation\n        start = np.zeros((4, 5 * n_f, 4))\n        for component in range(4):\n            start[:, 1 + component :: 5, component] = entrance[:, None]\n        force, final = self._march(\n            base, tables, derivs, surface_speed, batch_omega, clearance, start\n        )\n        measure = (\n            exit_row[0] * final[0] + exit_row[1] * final[1] + exit_row[2] * final[2]\n        )\n        out = np.empty((n_f, 4))\n        for k in range(n_f):\n            rows = slice(5 * k, 5 * k + 5)\n            m, f = measure[rows], force[rows]\n            try:\n                amplitude = np.linalg.solve(m[1:].T, -m[0])\n            except np.linalg.LinAlgError:\n                out[k] = np.nan\n                continue\n            out[k] = f[0] + amplitude @ f[1:]\n        return out"}, {"label": "coefficients() — K(Ω), C(Ω), zero-freq floor & mxx = 0", "start": 1845, "focus": [1859, 1860, 1862, 1863, 1864, 1874], "folds": [{"start": 1846, "end": 1857, "label": "coefficients() docstring"}], "code": "    def coefficients(self, base, speed, frequencies):\n        \"\"\"Stiffness and damping at the whirl ``frequencies`` (rad/s).\n\n        ``kxx = -fx_cos``, ``kxy = fy_cos``, ``cxx = fx_sin / Omega`` and\n        ``cxy = -fy_sin / Omega`` at each frequency; the mass terms are zero.\n        A frequency below ``_ZERO_FREQUENCY_STEP * max(|speed|, 1)`` is\n        replaced by that step, which gives the zero-frequency limit.\n\n        Returns\n        -------\n        coefficients : dict\n            Arrays keyed by ``COEFFICIENT_NAMES``.\n        \"\"\"\n        omega = np.atleast_1d(np.asarray(frequencies, dtype=float))\n        step = _ZERO_FREQUENCY_STEP * max(abs(speed), 1.0)\n        omega = np.where(np.abs(omega) < step, step, omega)\n        force = self.forces(base, speed, omega)\n        k_dir, k_cross = -force[:, 1], force[:, 3]\n        c_dir, c_cross = force[:, 0] / omega, -force[:, 2] / omega\n        zero = np.zeros(omega.size)\n        return {\n            \"kxx\": k_dir,\n            \"kyy\": k_dir.copy(),\n            \"kxy\": k_cross,\n            \"kyx\": -k_cross,\n            \"cxx\": c_dir,\n            \"cyy\": c_dir.copy(),\n            \"cxy\": c_cross,\n            \"cyx\": -c_cross,\n            \"mxx\": zero,\n            \"myy\": zero.copy(),\n            \"mxy\": zero.copy(),\n            \"myx\": zero.copy(),\n        }"}], "lineLinks": {"sym-m0": [1831, 1838], "sym-mfree": [1838], "sym-avec": [1838, 1842], "sym-f0": [1842], "sym-ffree": [1842], "sym-fvec": [1842], "sym-gstar": [1784], "sym-kxx": [1862, 1866], "sym-kxy": [1862, 1868], "sym-cxx": [1863, 1870], "sym-cxy": [1863, 1872], "sym-fxcos": [1862], "sym-fycos": [1862], "sym-fxsin": [1863], "sym-fysin": [1863], "sym-bigomega": [1858, 1860, 1863], "term-coef-kxx": [1862, 1866, 1867], "term-coef-kxy": [1862, 1868, 1869], "term-coef-cxx": [1863, 1870, 1871], "term-coef-cxy": [1863, 1872, 1873]}, "lineNotes": {"1779": ["sym-mz", "land-choked exit row: δ(u₄ / a₄) = 0"], "1784": ["sym-gstar", "exit-choked row: δ(ρ₄ u₄ / G*) = 0"], "1821": ["sym-ffree", "batches 1 forced + 4 free marches per frequency"], "1838": ["sym-avec", "solves 4×4 exit superposition M_freeᵀ a = −m₀"], "1842": ["sym-fvec", "combined force f = f₀ + a · f₁..₄"], "1860": ["sym-bigomega", "smooth zero-frequency floor 1e-9 max(|ω|, 1)"], "1862": ["term-coef-kxx", "k_xx = −f_x,cos, k_xy = f_y,cos"], "1863": ["term-coef-cxx", "c_xx = f_x,sin / Ω, c_xy = −f_y,sin / Ω"], "1874": ["sym-mvirt", "added-mass terms stored as 0.0 (no negative M)"]}},
+    "from-leakage": {"file": "ross/seals/holepattern_seal.py", "badge": "holepattern_seal.py:2684-2733", "shortBadge": "from_leakage", "symbol": "HolePatternSeal.from_leakage()", "eqLabel": "Sec. 1 & 5 · Measured-Leakage Calibration", "eqAnchor": "#eq-wall-shear", "summary": "Expands a log-scale bracket on stator friction and runs brentq on steady base_state solves (reusing one gas table) to match target_leakage before constructing the calibrated seal.", "hunks": [{"label": "from_leakage() — log-scale bracketing & brentq calibration", "start": 2684, "focus": [2686, 2693, 2724, 2725, 2729, 2732, 2733], "folds": [{"start": 2702, "end": 2713, "label": "downward bracket expansion branch"}], "code": "        log_min, log_max = math.log(s_min), math.log(s_max)\n        log_start = min(max(0.0, log_min), log_max)\n        r_start = residual(log_start)\n        if abs(r_start) <= 1.0e-9 * target_leakage:\n            scale = math.exp(log_start)\n        else:\n            low, high = None, None\n            if r_start > 0.0:\n                low = log_start\n                step = math.log(2.0)\n                trial = low\n                while trial < log_max:\n                    trial = min(trial + step, log_max)\n                    r_trial = residual(trial)\n                    if r_trial <= 0.0:\n                        high = trial\n                        break\n                    low = trial\n            else:\n                high = log_start\n                step = math.log(2.0)\n                trial = high\n                while trial > log_min:\n                    trial = max(trial - step, log_min)\n                    r_trial = residual(trial)\n                    if r_trial >= 0.0:\n                        low = trial\n                        break\n                    high = trial\n\n            if low is None or high is None:\n                leak_min_f = leakage_at(s_min)\n                leak_max_f = leakage_at(s_max)\n                raise ValueError(\n                    f\"target_leakage={target_leakage:.6g} kg/s could not be \"\n                    f\"bracketed within scale_bounds={scale_bounds!r} \"\n                    f\"(achieved leakage range [{leak_max_f:.6g}, {leak_min_f:.6g}] \"\n                    \"kg/s). Adjust scale_bounds, clearance, or loss coefficients.\"\n                )\n\n            root = brentq(residual, low, high, xtol=1.0e-6, rtol=1.0e-6, maxiter=100)\n            scale = math.exp(root)\n\n        build_kwargs = dict(kwargs)\n        if friction_model == \"blasius\":\n            build_kwargs[\"stator_blasius\"] = (ns0 * scale, ms0)\n            build_kwargs[\"rotor_blasius\"] = template.rotor_blasius\n        else:\n            build_kwargs[\"stator_friction_scale\"] = base_scale * scale\n        return cls(friction_model=friction_model, **build_kwargs)"}], "lineLinks": {"sym-mdot": [2686], "sym-ns": [2729], "sym-ms": [2729], "sym-alphas": [2732]}, "lineNotes": {"2724": ["sym-mdot", "brentq on log-scale stator friction factor"], "2729": ["sym-ns", "scales stator n_s at fixed exponent m_s"], "2732": ["sym-alphas", "scales stator_friction_scale for Moody model"]}}
+  };
 
-    let activeEl = null;
-
-    function extractKey(el, prefix) {
-      if (!el || !el.classList) return null;
-      for (const cls of el.classList) {
-        if (cls.startsWith(prefix)) return cls;
-      }
-      return null;
-    }
-
-    function positionTooltip(targetEl) {
-      const rect = targetEl.getBoundingClientRect();
-      const tipRect = tip.getBoundingClientRect();
-      const pad = 12;
-      let left = rect.left + 0.5 * rect.width - 0.5 * tipRect.width;
-      left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
-      let top = rect.top - tipRect.height - 10;
-      if (top < pad) top = rect.bottom + 10;
-      tip.style.left = `${left.toFixed(1)}px`;
-      tip.style.top = `${top.toFixed(1)}px`;
-    }
-
-    function showFor(targetEl, symKey, termKey) {
-      const entry = symKey ? SYMBOL_DB[symKey] : TERM_DB[termKey];
-      if (!entry) return;
-      const parentEntry = symKey && termKey ? TERM_DB[termKey] : null;
-
-      let html = `
-        <div class="math-tip-head">
-          <span class="math-tip-sym">${entry.sym}</span>
-          <span class="math-tip-unit">${entry.unit}</span>
-        </div>
-        <div class="math-tip-desc">${entry.desc}</div>
-        <div class="math-tip-meta">
-          ${entry.ideal ? `<span>${entry.ideal}</span>` : ""}
-          ${entry.code ? `<span class="math-tip-code">${entry.code}</span>` : ""}
-        </div>`;
-      if (parentEntry) {
-        html += `<div class="math-tip-parent">In term: <strong>${parentEntry.sym}</strong> — ${parentEntry.desc}</div>`;
-      }
-      tip.innerHTML = html;
-      tip.classList.add("visible");
-      positionTooltip(targetEl);
-    }
-
-    function clearHover() {
-      if (activeEl) {
-        activeEl.classList.remove("is-hovered");
-        activeEl = null;
-      }
-      tip.classList.remove("visible");
-    }
-
-    document.addEventListener("mouseover", (e) => {
-      const stationEl = e.target.closest && e.target.closest("[data-sym-tip]");
-      if (stationEl) {
-        if (activeEl && activeEl !== stationEl) activeEl.classList.remove("is-hovered");
-        activeEl = stationEl;
-        showFor(stationEl, stationEl.dataset.symTip, null);
-        return;
-      }
-      const symEl = e.target.closest && e.target.closest('[class*="sym-"]');
-      const termEl = e.target.closest && e.target.closest('[class*="term-"]');
-      const symKey = extractKey(symEl, "sym-");
-      const termKey = extractKey(termEl, "term-");
-      const chosen = symKey ? symEl : termKey ? termEl : null;
-      if (!chosen) {
-        if (activeEl) clearHover();
-        return;
-      }
-      if (activeEl && activeEl !== chosen) activeEl.classList.remove("is-hovered");
-      activeEl = chosen;
-      activeEl.classList.add("is-hovered");
-      showFor(chosen, symKey, termKey);
-    });
-
-    document.addEventListener("scroll", () => {
-      if (activeEl) clearHover();
-    }, { passive: true });
-
-    // Ensure MathJax equations inside <details class="deriv-drawer"> measure cleanly on first open
-    document.querySelectorAll("details.deriv-drawer").forEach((det) => {
-      det.addEventListener("toggle", () => {
-        if (det.open && !det.dataset.mjChecked) {
-          det.dataset.mjChecked = "1";
-          if (window.MathJax && window.MathJax.Hub) {
-            window.MathJax.Hub.Queue(["Rerender", window.MathJax.Hub, det]);
-          }
-        }
-      });
-    });
-  }
-
-  // =========================================================================
-  // Floating ? Symbols & Subscripts Quick-Reference Drawer
-  // =========================================================================
-  function initSymbolDrawer() {
-    if (!document.getElementById("hp-cv-svg")) return;
-
-    const fab = document.createElement("button");
-    fab.type = "button";
-    fab.className = "sym-fab";
-    fab.id = "hp-sym-fab";
-    fab.setAttribute("aria-expanded", "false");
-    fab.innerHTML = `<span>? Symbols &amp; Subscripts</span>`;
-
-    const drawer = document.createElement("aside");
-    drawer.className = "sym-drawer";
-    drawer.id = "hp-sym-drawer";
-    drawer.setAttribute("aria-label", "HolePatternSeal symbol and variable reference");
-    drawer.innerHTML = `
-      <div class="sym-drawer-head">
-        <span class="sym-drawer-title">Notation, Subscripts &amp; Python Variables</span>
-        <button type="button" class="copy-btn" id="hp-sym-close" aria-label="Close symbol drawer">✕ Close</button>
-      </div>
-      <div class="sym-drawer-controls">
-        <div class="sym-note-banner">
-          <strong>Why subscripts switch between Sec. 3 &amp; Sec. 4:</strong> Sec. 3 marches <code>(p, T, w)</code>, so <code>ρ_p, ρ_T, h_p, c_p</code> differentiate wrt <code>(p, T)</code>. Sec. 4 marches <code>(ρ₁, T₁, u₁, w₁)</code>, so <code>p_ρ, p_T, h_ρ, h_T, μ_ρ, μ_T</code> differentiate wrt <code>(ρ, T)</code>.
-        </div>
-        <input type="search" class="sym-search" id="hp-sym-search" placeholder="Filter symbol, meaning, or Python variable (e.g. rho_p, kappa, p3, Dt)…" />
-        <div class="preset-row" style="margin-bottom:0;" id="hp-sym-cats">
-          <button type="button" class="preset-btn" data-scat="All" style="border-color:var(--accent);color:var(--text-strong);">All</button>
-          <button type="button" class="preset-btn" data-scat="Geometry">Geometry</button>
-          <button type="button" class="preset-btn" data-scat="Flow & Shear">Flow &amp; Shear</button>
-          <button type="button" class="preset-btn" data-scat="Gas Slopes">Gas Slopes</button>
-          <button type="button" class="preset-btn" data-scat="Perturbation">Perturbation</button>
-          <button type="button" class="preset-btn" data-scat="Stations">Stations</button>
-          <button type="button" class="preset-btn" data-scat="Coefficients">Coefficients</button>
-        </div>
-      </div>
-      <div class="sym-list" id="hp-sym-list"></div>`;
-
-    document.body.appendChild(fab);
-    document.body.appendChild(drawer);
-
-    const listEl = drawer.querySelector("#hp-sym-list");
-    const searchEl = drawer.querySelector("#hp-sym-search");
-    const closeBtn = drawer.querySelector("#hp-sym-close");
-    const catBtns = drawer.querySelectorAll("[data-scat]");
-
-    let activeCat = "All";
-
-    function renderList() {
-      const q = (searchEl.value || "").trim().toLowerCase();
-      const entries = Object.values(SYMBOL_DB).filter((e) => {
-        if (activeCat !== "All" && e.cat !== activeCat) return false;
-        if (!q) return true;
-        return (
-          e.sym.toLowerCase().includes(q) ||
-          e.desc.toLowerCase().includes(q) ||
-          (e.code && e.code.toLowerCase().includes(q)) ||
-          (e.ideal && e.ideal.toLowerCase().includes(q))
-        );
-      });
-
-      if (entries.length === 0) {
-        listEl.innerHTML = `<div style="padding:12px 0;color:var(--text-muted);font-size:var(--fs-xs);">No matching symbol found.</div>`;
-        return;
-      }
-
-      listEl.innerHTML = entries
-        .map(
-          (e) => `
-          <div class="sym-row">
-            <div class="sym-key">${e.sym.split("=")[0].trim()}<span class="sym-unit-small">${e.unit}</span></div>
-            <div>
-              <div style="color:var(--text-body);line-height:1.4;">${e.desc}</div>
-              <div style="margin-top:3px;font-family:var(--font-mono);font-size:var(--fs-micro);color:var(--text-muted);">
-                ${e.ideal ? `<span>${e.ideal}</span> · ` : ""}<span class="math-tip-code">${e.code}</span>
-              </div>
-            </div>
-          </div>`
-        )
-        .join("");
-    }
-
-    function toggleDrawer(forceOpen) {
-      const next = typeof forceOpen === "boolean" ? forceOpen : !drawer.classList.contains("open");
-      drawer.classList.toggle("open", next);
-      fab.classList.toggle("active", next);
-      fab.setAttribute("aria-expanded", next ? "true" : "false");
-      if (next) {
-        renderList();
-        setTimeout(() => searchEl.focus(), 30);
-      }
-    }
-
-    fab.addEventListener("click", () => toggleDrawer());
-    closeBtn.addEventListener("click", () => toggleDrawer(false));
-    searchEl.addEventListener("input", renderList);
-
-    catBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        activeCat = btn.dataset.scat;
-        catBtns.forEach((b) => {
-          const on = b === btn;
-          b.style.borderColor = on ? "var(--accent)" : "";
-          b.style.color = on ? "var(--text-strong)" : "";
-        });
-        renderList();
-      });
-    });
-
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && drawer.classList.contains("open")) {
-        toggleDrawer(false);
-      }
-    });
-
-    renderList();
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports.CODE_DB = CODE_DB;
+    module.exports.SYMBOL_DB = SYMBOL_DB;
+    module.exports.TERM_DB = TERM_DB;
   }
 
   function initAll() {
@@ -5416,13 +5233,37 @@
     initBaseFlowExplorer();
     initPerturbationMatrix();
     initFrequencyExplorer();
-    initMathHoverTooltips();
-    initSymbolDrawer();
+    if (window.RossCodeInspector && document.getElementById("hp-cv-svg")) {
+      window.RossCodeInspector.initWalkthroughUI({
+        prefix: "hp",
+        codeDb: CODE_DB,
+        symbolDb: SYMBOL_DB,
+        termDb: TERM_DB,
+        symbolDrawer: {
+          ariaLabel: "HolePatternSeal symbol and variable reference",
+          noteBannerHtml:
+            "<strong>Why subscripts switch between Sec. 3 &amp; Sec. 4:</strong> Sec. 3 marches <code>(p, T, w)</code>, so <code>ρ_p, ρ_T, h_p, c_p</code> differentiate wrt <code>(p, T)</code>. Sec. 4 marches <code>(ρ₁, T₁, u₁, w₁)</code>, so <code>p_ρ, p_T, h_ρ, h_T, μ_ρ, μ_T</code> differentiate wrt <code>(ρ, T)</code>.",
+          searchPlaceholder:
+            "Filter symbol, meaning, or Python variable (e.g. rho_p, kappa, p3, Dt)…",
+          categories: [
+            "All",
+            "Geometry",
+            "Flow & Shear",
+            "Gas Slopes",
+            "Perturbation",
+            "Stations",
+            "Coefficients",
+          ],
+        },
+      });
+    }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initAll);
-  } else {
-    initAll();
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initAll);
+    } else {
+      initAll();
+    }
   }
 })();

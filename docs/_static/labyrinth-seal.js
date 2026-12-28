@@ -703,14 +703,13 @@
 
   // Expose exact solver for Node numerical parity verification
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = {
+    Object.assign(module.exports, {
       vermesDischargeCoeff,
       vermesCarryover,
       wettedAreaRatios,
       solveLabyrinthBaseFlow,
       solveLabyrinthWhirl,
-    };
-    return;
+    });
   }
 
   // =========================================================================
@@ -2761,12 +2760,15 @@
             btn.classList.add("selected");
             const eqType = r < 4 ? "Continuity equation" : "Tangential momentum equation";
             if (info) {
+const lnMatch = info[3].match(/:(\d+)/);
+              const firstLn = lnMatch ? parseInt(lnMatch[1], 10) : 663;
+              const cid = firstLn < 630 ? "gradient-tables" : "perturbation-system";
               inspector.innerHTML = `
                 <h4>${corner.textContent}[${r}, ${c}] · (${rowNames[r]}, ${colNames[c]})</h4>
                 <p><strong>Equation:</strong> ${eqType}</p>
                 <p><strong>Entry:</strong> <code>${info[0]}</code> = <code>${fmt(info[4])}</code> (at Cav ${cf.station || 8}, 8000 RPM)</p>
                 <p>${info[2]}</p>
-                <p><strong>Source:</strong> <code>${info[3]}</code></p>`;
+                <p><strong>Source:</strong> <button type="button" class="inline-code-ref" data-code-id="${cid}" data-code-line="${firstLn}">${info[3]}</button></p>`;
             } else {
               inspector.innerHTML = `
                 <h4>${corner.textContent}[${r}, ${c}] = 0</h4>
@@ -3975,228 +3977,24 @@
   };
 
   // =========================================================================
-  // Interactive Hover Tooltips for MathJax Symbols, Terms & Station Nodes
+  // Verbatim Source Slices for Right-Side Code Inspector (CODE_DB)
   // =========================================================================
-  function initMathHoverTooltips() {
-    const tip = document.createElement("div");
-    tip.className = "math-tooltip";
-    tip.id = "lab-math-tooltip";
-    tip.setAttribute("role", "tooltip");
-    document.body.appendChild(tip);
+  const CODE_DB = {
+    "solver-entry": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:119-189", "shortBadge": "solve / grid", "symbol": "LabyrinthSolver.solve / solve_row / solve_grid", "eqLabel": "Sec. 1 & 4 · Speed vs. Whirl Split", "eqAnchor": "#eq-perturbation", "summary": "Maps n_teeth to n_stations = N_t + 1 and n_cavities = N_t - 1 (ndof = 8 N_cav), and separates rotor-speed base flow (_solve_base_flow) from whirl-frequency perturbation (_solve_whirl).", "hunks": [{"label": "Indexing & solve / solve_row / solve_grid", "start": 119, "focus": [119, 120, 121, 137, 138, 146, 147, 156, 157], "folds": [{"start": 128, "end": 136, "label": "solve() docstring"}, {"start": 141, "end": 145, "label": "solve_row() docstring"}, {"start": 150, "end": 155, "label": "solve_grid() docstring"}], "code": "        self.n_stations = n_teeth + 1\n        self.n_cavities = n_teeth - 1\n        self.ndof = PERTURBATION_DOFS * self.n_cavities\n\n        self.perturbation_eccentricity = 0.6\n        self.pert_amplitude_direct = self.perturbation_eccentricity * radial_clearance\n        self.pert_amplitude_cross = self.perturbation_eccentricity * radial_clearance\n\n    def solve(self, speed, frequency=None):\n        \"\"\"Solve the seal at one rotor speed and whirl frequency (rad/s).\n\n        The base flow is solved for the rotor ``speed`` and the perturbation\n        system for the whirl ``frequency``, which defaults to the rotor speed\n        (synchronous whirl).\n\n        Returns a dict with the dynamic coefficients, the leakage, the cavity\n        pressure distribution and the conditioning of the perturbation system.\n        \"\"\"\n        self._solve_base_flow(speed)\n        return self._solve_whirl(speed if frequency is None else frequency)\n\n    def solve_row(self, speed, frequencies):\n        \"\"\"Solve one rotor speed at several whirl frequencies (rad/s).\n\n        The base flow is solved once and the perturbation system is solved\n        for each whirl frequency. Returns one result dict per frequency.\n        \"\"\"\n        self._solve_base_flow(speed)\n        return [self._solve_whirl(frequency) for frequency in frequencies]\n\n    def solve_grid(self, speeds, frequencies, parallel_threshold=4):\n        \"\"\"Solve a (speed, whirl frequency) grid.\n\n        Returns a nested list ``rows[i][j]`` with the result dict of\n        ``speeds[i]`` and ``frequencies[j]``. Speeds are solved in parallel\n        when there are more than ``parallel_threshold`` of them.\n        \"\"\"\n        return solve_frequencies(\n            partial(self.solve_row, frequencies=frequencies),\n            speeds,\n            parallel_threshold=parallel_threshold,\n        )"}, {"label": "_solve_base_flow (Ω) & _solve_whirl (ω)", "start": 162, "focus": [165, 167, 168, 169, 173, 174], "folds": [], "code": "    def _solve_base_flow(self, speed):\n        \"\"\"Solve the leakage, cavity pressures and swirl for one rotor speed.\"\"\"\n        self.speed = speed\n        self.inlet_swirl_velocity = self.preswirl * speed * self.shaft_radius\n        self._reset_state()\n        self._vermes_leakage()\n        self._solve_pressure_distribution()\n        self._solve_swirl_velocities()\n\n    def _solve_whirl(self, frequency):\n        \"\"\"Solve the perturbation system at one whirl frequency (rad/s).\"\"\"\n        self.whirl_frequency = frequency\n        self._solve_perturbation_system()\n\n        return {\n            \"kxx\": self.kxx,\n            \"kyy\": self.kxx,\n            \"kxy\": self.kxy,\n            \"kyx\": self.kyx,\n            \"cxx\": self.cxx,\n            \"cyy\": self.cxx,\n            \"cxy\": self.cxy,\n            \"cyx\": self.cyx,\n            \"pressure\": self.p,\n            \"seal_leakage\": self._circumferential_leakage(self.mdot),\n            \"pert_rcond\": self.pert_rcond,\n            \"pert_condition_number\": self.pert_condition_number,\n        }"}], "lineLinks": {"sym-nstat": [119], "sym-ncav": [120, 121], "sym-nt": [119, 120], "sym-bigomega": [164, 165], "sym-preswirl": [165], "sym-v0": [165], "sym-r": [165], "sym-omega": [173], "sym-kxx": [177], "sym-kxy": [179], "sym-cxx": [181], "sym-cxy": [183], "sym-mdottot": [186], "sym-cond": [188]}, "lineNotes": {"119": ["sym-nstat", "N_stat = N_t + 1 axial stations"], "120": ["sym-ncav", "N_cav = N_t − 1 interior cavities"], "121": ["sym-ncav", "ndof = 8 · N_cav perturbation DOFs"], "146": ["sym-bigomega", "1 base-flow solve reused across all ω"], "165": ["sym-v0", "V₀ = preswirl · Ω · R"], "173": ["sym-omega", "whirl frequency ω enters only here"]}},
+    "vermes-closures": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:213-290", "shortBadge": "Vermes C_d / γ_co", "symbol": "_solve_choked_flow_function & _vermes_leakage", "eqLabel": "Sec. 1 & 3.1 · Vermes Closures & Seed", "eqAnchor": "#eq-vermes-closures", "summary": "Computes Vermes quartic discharge coefficient C_d(t/C_r), straight-through carry-over factor γ_co (with >= 1 ValueError guard), choked flow-function maximum r_choke,V, and initial leakage mdot_vermes.", "hunks": [{"label": "_solve_choked_flow_function — dη/dr = 0 root", "start": 213, "focus": [224, 228, 229, 231, 232, 236, 237, 240, 241], "folds": [{"start": 214, "end": 220, "label": "_solve_choked_flow_function docstring"}], "code": "    def _solve_choked_flow_function(self):\n        \"\"\"Find the choked pressure ratio and the seal flow function.\n\n        The choked pressure ratio maximizes the Vermes flow function\n        ``eta(r) = sqrt((1 - r**2) / (n_teeth - ln(r)))``; it is located by\n        finding the root of ``d(eta)/d(r)``. If the overall pressure ratio is\n        below the choked ratio the seal is choked and the flow function is\n        evaluated at the choked ratio instead.\n        \"\"\"\n        n = self.n_teeth - 1\n\n        def flow_function_derivative(r):\n            num = -2 * (n + 1) + 2 * r * np.log(r) + 1 / r - r\n            den = ((1 - r**2) ** 0.5) * ((n - np.log(r)) ** 1.5)\n            return num / den\n\n        self.choked_pressure_ratio = brentq(\n            flow_function_derivative, 1e-3, 0.99, xtol=1e-12\n        )\n        self.flow_function_choke = (\n            (1 - self.choked_pressure_ratio**2)\n            / (self.n_teeth - np.log(self.choked_pressure_ratio))\n        ) ** 0.5\n\n        if self.overall_pressure_ratio < self.choked_pressure_ratio:\n            self.flow_function_last_tooth = self.flow_function_choke\n        else:\n            self.flow_function_last_tooth = (\n                (1 - self.overall_pressure_ratio**2)\n                / (self.n_teeth - np.log(self.overall_pressure_ratio))\n            ) ** 0.5"}, {"label": "_vermes_leakage — C_d, γ_co, guard & ṁ_Vermes", "start": 245, "focus": [251, 252, 258, 261, 263, 270, 272, 281], "folds": [{"start": 246, "end": 249, "label": "_vermes_leakage docstring"}], "code": "    def _vermes_leakage(self):\n        \"\"\"Estimate the initial leakage with the Vermes model.\n\n        Provides the starting mass flux for the pressure distribution solver.\n        \"\"\"\n        width_to_clearance_ratio = self.tooth_width / self.radial_clearance\n        self.discharge_coefficient = (\n            0.67675\n            - (0.08519 * width_to_clearance_ratio)\n            + (0.0878 * (width_to_clearance_ratio**2))\n            - (0.01819 * (width_to_clearance_ratio**3))\n            + (0.00111 * (width_to_clearance_ratio**4))\n        )\n        self.carryover_factor = 8.52 / (\n            ((self.pitch - self.tooth_width) / self.radial_clearance) + 7.23\n        )\n        if self.seal_type == \"inter\":\n            self.carryover_factor = 0\n        if self.carryover_factor >= 1:\n            raise ValueError(\n                f\"The Vermes carry-over factor is {self.carryover_factor:.4f}; \"\n                \"values >= 1 are not physical. Check the seal geometry \"\n                \"(pitch, tooth_width, radial_clearance).\"\n            )\n\n        carryover_velocity_ratio = 1 / (1 - self.carryover_factor) ** 0.5\n        self._solve_choked_flow_function()\n        self.vermes_flow_factor = (\n            1.014\n            * self.discharge_coefficient\n            * carryover_velocity_ratio\n            * self.flow_function_last_tooth\n        )\n\n        if self.seal_type == \"inter\":\n            self.vermes_flow_factor = self.vermes_flow_factor / 1.014\n        self.mdot_vermes = (\n            self.vermes_flow_factor\n            * self.inlet_pressure\n            * self.radial_clearance\n            / (self.R * self.inlet_temperature) ** 0.5\n        )\n        if self.print_results:\n            leakage_vermes = self._circumferential_leakage(self.mdot_vermes)\n            print(f\"{'   Leakage':<40} {leakage_vermes:>15.8f} kg/s \\n \\n\")\n        self.mdot = self.mdot_vermes"}], "lineLinks": {"sym-nt": [221, 233, 241], "sym-rall": [236, 240, 241], "sym-rchokev": [228, 232, 236], "sym-eta": [231, 237, 239], "sym-tw": [250, 259], "sym-cr": [250, 259, 284], "sym-li": [259], "sym-cd": [251, 274], "sym-carry": [258, 262, 263, 270], "sym-mdotv": [281, 290], "sym-pin": [283, 285], "sym-rgas": [285], "term-d3-vermes-deriv": [224, 228, 229], "term-cd-poly": [251, 252, 253, 254, 255, 256], "term-carry-piece": [258, 259, 261, 262], "term-vermes-mdot": [272, 273, 274, 275, 276, 281, 282, 283, 284, 285]}, "lineNotes": {"225": ["term-d3-vermes-deriv", "numerator of dη/dr = 0"], "228": ["sym-rchokev", "r_choke,V via brentq(1e-3, 0.99)"], "251": ["term-cd-poly", "Vermes 4th-order polynomial for C_d(t/C_r)"], "258": ["term-carry-piece", "γ_co = 8.52 / ((L_i − t)/C_r + 7.23)"], "262": ["term-carry-piece", "interlocking seal blocks carry-over: γ_co = 0"], "263": ["sym-carry", "guard: γ_co ≥ 1 is unphysical"], "281": ["term-vermes-mdot", "initial mass-flux seed ṁ_Vermes"]}},
+    "ideal-gas": {"file": "ross/seals/gas_model.py", "badge": "gas_model.py:1480-1561", "shortBadge": "IdealGas", "symbol": "IdealGas (9 touch points)", "eqLabel": "Sec. 2.1 · Perfect-Gas Closures", "eqAnchor": "#eq-pressure-march", "summary": "Implements all 9 labyrinth gas touch points for a perfect gas: precomputed gamma exponents, carry-over isentropic throttle flux, momentum-augmented critical PR, isothermal cg0, and swirl cg2.", "hunks": [{"label": "IdealGas — exponents, throttle, critical_pr, cg0 & cg2", "start": 1480, "focus": [1492, 1496, 1500, 1504, 1515, 1519, 1523, 1533, 1561], "folds": [{"start": 1526, "end": 1532, "label": "cg0() isothermal vs. isentropic docstring"}, {"start": 1536, "end": 1560, "label": "cg2() docstring & parameters"}], "code": "    def __init__(self, R, gamma):\n        self.R = R\n        self.gamma = gamma\n        self.gam1 = 1 / gamma\n        self.gam2 = (gamma - 1) / gamma\n        self.gam3 = 2 / self.gam2\n        self.gam4 = R * self.gam3\n        self.gam5 = 1 / self.gam2\n        self.gam7 = 2 / (gamma + 1)\n\n    def inlet_density(self, p, T):\n        \"\"\"Return the inlet density ``p / (R T)`` (touch point 1).\"\"\"\n        return p / (self.R * T)\n\n    def density_isentropic(self, p_prev, pr, rho_prev):\n        \"\"\"Return the isentropic density update ``rho_prev * pr**(1/gamma)`` (touch point 3).\"\"\"\n        return rho_prev * (pr**self.gam1)\n\n    def temperature_isentropic(self, p_prev, pr, T_prev):\n        \"\"\"Return the isentropic temperature update ``T_prev * pr**((gamma-1)/gamma)`` (touch point 4).\"\"\"\n        return T_prev * (pr**self.gam2)\n\n    def throttle_mass_flux(self, alphav, Cr, p_prev, pr, rho_prev, T_prev, w_prev, vnu):\n        \"\"\"Return the throttle mass-flux term of the regula-falsi residual (touch point 5).\"\"\"\n        return (\n            alphav\n            * Cr\n            * rho_prev\n            * (pr**self.gam1)\n            * (((vnu * w_prev) * w_prev) + (self.gam4 * T_prev * (1 - (pr**self.gam2))))\n            ** 0.5\n        )\n\n    def throat_velocity(self, mdot, alphav, Cr, p_prev, pr, T_prev):\n        \"\"\"Return the tooth (throat) velocity (touch point 2).\"\"\"\n        return (mdot * self.R * T_prev) / (alphav * p_prev * (pr**self.gam1) * Cr)\n\n    def critical_pr(self, p_prev, w_prev, vnu, T_prev):\n        \"\"\"Return the (momentum-augmented) critical pressure ratio (touch point 6).\"\"\"\n        return (self.gam7 + (vnu * w_prev * w_prev / (self.gam4 * T_prev))) ** self.gam5\n\n    def sound_speed(self, p, T):\n        \"\"\"Return the speed of sound ``sqrt(gamma R T)`` (touch point 7).\"\"\"\n        return (self.gamma * self.R * T) ** 0.5\n\n    def cg0(self, area, p, T):\n        \"\"\"Return the cavity-storage coefficient ``area / (R T)`` (touch point 8).\n\n        This is the *isothermal* density derivative ``area * (d rho / d p)_T``: the\n        cavity-storage perturbation is linearized isothermally in the bulk-flow\n        theory, distinct from the isentropic through-flow relations above. Do not\n        replace it with the isentropic derivative ``1 / (gamma R T)``.\n        \"\"\"\n        return area / (self.R * T)\n\n    def cg2(self, area, shaft_radius, p, T, rho):\n        \"\"\"Return the swirl-velocity coefficient of the cavity continuity equation (touch point 9).\n\n        Linearizing the circumferential term ``d(rho V area) / (shaft_radius d theta)``\n        with respect to the swirl velocity ``V`` gives ``rho * area / shaft_radius``.\n        This backend returns the legacy perfect-gas form\n        ``(p / shaft_radius) * area / (R T)`` and does not use ``rho``.\n\n        Parameters\n        ----------\n        area : float\n            Cavity cross-section area (m**2).\n        shaft_radius : float\n            Shaft radius (m).\n        p : float\n            Cavity pressure (Pa).\n        T : float\n            Cavity temperature (deg K).\n        rho : float\n            Cavity density of the base flow (kg/m**3).\n\n        Returns\n        -------\n        float\n            Coefficient of the swirl-velocity perturbation (kg/m**2).\n        \"\"\"\n        return (p / shaft_radius) * (area / (self.R * T))"}], "lineLinks": {"sym-rgas": [1481, 1486, 1492, 1515, 1523, 1533, 1561], "sym-gammagas": [1482, 1483, 1484, 1488, 1523], "sym-cd": [1505, 1515], "sym-cr": [1506, 1515], "sym-rhoi": [1492, 1496, 1507], "sym-ri": [1496, 1500, 1508, 1509, 1515], "sym-carry": [1509, 1519], "sym-wi": [1509, 1515, 1519], "sym-rcriti": [1519], "sym-a": [1523], "sym-cg0": [1533], "sym-cg2": [1561], "sym-acav": [1533, 1561], "term-throttle-carry": [1509], "term-throttle-isen": [1509], "term-rcrit-mom": [1519], "term-d3-sonic-bal": [1519]}, "lineNotes": {"1509": ["term-throttle-isen", "√(γ_co w² + 2γ/(γ−1) R T (1 − r^((γ−1)/γ)))"], "1515": ["sym-wi", "axial throat speed w_i from mass conservation"], "1519": ["term-rcrit-mom", "momentum-augmented critical PR r_crit,i"], "1533": ["sym-cg0", "isothermal storage cg₀ = A / (R_gas T)"], "1561": ["sym-cg2", "ideal-gas swirl coupling (p/R) · A/(R_gas T)"]}},
+    "real-gas": {"file": "ross/seals/gas_model.py", "badge": "gas_model.py:1596-1730", "shortBadge": "RealGas (HEOS)", "symbol": "RealGas.__init__ / critical_pr / cg0 / cg2", "eqLabel": "Sec. 2.2 · 1-D Inlet Isentrope Table", "eqAnchor": "#lab-gas-svg", "summary": "Walks a 120-point log-spaced inlet isentrope s = s_in down to 0.5 p_out via ccp.State, solves real-gas sonic choking by 60-step bisection, and computes cg0 = A ρ κ_T and cg2 = ρ A / R directly.", "hunks": [{"label": "RealGas.__init__ — 120-point log-spaced inlet isentrope", "start": 1596, "focus": [1609, 1611, 1613, 1614, 1624, 1631, 1647], "folds": [{"start": 1633, "end": 1642, "label": "single-phase RuntimeError guards"}], "code": "    def __init__(\n        self,\n        R,\n        gamma,\n        gas_composition,\n        inlet_pressure,\n        inlet_temperature,\n        outlet_pressure,\n        n_points=120,\n        pressure_margin=0.5,\n    ):\n        super().__init__(R, gamma)\n\n        p_lo = pressure_margin * outlet_pressure\n        p_hi = inlet_pressure\n        p_grid = np.logspace(np.log10(p_lo), np.log10(p_hi), n_points)\n\n        state = ccp.State(p=inlet_pressure, T=inlet_temperature, fluid=gas_composition)\n        s_inlet = state.s().m\n\n        T_grid = np.zeros(n_points)\n        rho_grid = np.zeros(n_points)\n        a_grid = np.zeros(n_points)\n        h_grid = np.zeros(n_points)\n        drhodp_grid = np.zeros(n_points)\n\n        for k, p in enumerate(p_grid):\n            try:\n                state.update(p=float(p), s=s_inlet)\n                T_k = state.T().m\n                rho_k = state.rho().m\n                a_k = state.speed_sound().m\n                h_k = state.h().m\n                # (d rho / d p)_T = rho * kappa_T, read analytically at the same\n                # isentrope state, avoiding extra equation-of-state evaluations.\n                kappa_t = state.isothermal_compressibility()\n                kappa_t = kappa_t.m if hasattr(kappa_t, \"m\") else kappa_t\n            except (ValueError, RuntimeError) as err:\n                raise RuntimeError(\n                    f\"Could not build the real-gas isentrope table at p={p:.1f} Pa. \"\n                    f\"The inlet isentrope may cross a phase boundary within the seal \"\n                    f\"pressure range, which the tabulated real-gas model does not \"\n                    f\"support. ({err})\"\n                )\n            if not (np.isfinite(rho_k) and rho_k > 0 and np.isfinite(a_k)):\n                raise RuntimeError(\n                    f\"Invalid real-gas state at p={p:.1f} Pa (two-phase or \"\n                    f\"non-converged); the isentrope leaves the single-phase region.\"\n                )\n            T_grid[k] = T_k\n            rho_grid[k] = rho_k\n            a_grid[k] = a_k\n            h_grid[k] = h_k\n            drhodp_grid[k] = rho_k * kappa_t\n\n        self.p_grid = p_grid\n        self.T_grid = T_grid\n        self.rho_grid = rho_grid\n        self.a_grid = a_grid\n        self.h_grid = h_grid\n        self.drhodp_grid = drhodp_grid\n        self.p_min = p_grid[0]"}, {"label": "RealGas — throttle_mass_flux, critical_pr, cg0 & cg2", "start": 1677, "focus": [1679, 1680, 1702, 1703, 1711, 1721, 1730], "folds": [{"start": 1686, "end": 1696, "label": "critical_pr() docstring"}, {"start": 1724, "end": 1729, "label": "cg2() non-ideal p·κ_T explanation"}], "code": "    def throttle_mass_flux(self, alphav, Cr, p_prev, pr, rho_prev, T_prev, w_prev, vnu):\n        p_t = pr * p_prev\n        head = vnu * w_prev * w_prev + 2 * (self._h(p_prev) - self._h(p_t))\n        return alphav * Cr * self._rho(p_t) * max(head, 0.0) ** 0.5\n\n    def throat_velocity(self, mdot, alphav, Cr, p_prev, pr, T_prev):\n        return mdot / (alphav * Cr * self._rho(pr * p_prev))\n\n    def critical_pr(self, p_prev, w_prev, vnu, T_prev):\n        \"\"\"Return the real-gas critical pressure ratio.\n\n        Locates, by bisection on the table, the throat pressure ``p_t`` at which the\n        isentropic throat velocity ``sqrt(vnu w_prev**2 + 2 (h(p_prev) - h(p_t)))``\n        equals the local sound speed ``a(p_t)``, then returns ``p_t / p_prev``.\n\n        The critical ratio is nearly pressure-independent, so when ``p_prev`` lies\n        outside the table it is evaluated at the inlet reference instead.\n        \"\"\"\n        if not (self.p_min < p_prev <= self.p_grid[-1]):\n            p_prev = self.p_grid[-1]\n        h_prev = self._h(p_prev)\n\n        def excess(p_t):\n            head = vnu * w_prev * w_prev + 2 * (h_prev - self._h(p_t))\n            return max(head, 0.0) ** 0.5 - self._a(p_t)\n\n        p_high = p_prev\n        p_low = max(self.p_min, 1.0)\n        if excess(p_low) <= 0:\n            return p_low / p_prev\n        if excess(p_high) >= 0:\n            return p_high / p_prev\n        for _ in range(60):\n            p_mid = 0.5 * (p_low + p_high)\n            if excess(p_mid) >= 0:\n                p_low = p_mid\n            else:\n                p_high = p_mid\n        return (0.5 * (p_low + p_high)) / p_prev\n\n    def sound_speed(self, p, T):\n        return self._a(p)\n\n    def cg0(self, area, p, T):\n        return area * np.interp(p, self.p_grid, self.drhodp_grid)\n\n    def cg2(self, area, shaft_radius, p, T, rho):\n        \"\"\"Return the swirl-velocity coefficient ``rho * area / shaft_radius``.\n\n        Parameters and return value as in :meth:`IdealGas.cg2`. The perfect-gas\n        form ``(p / shaft_radius) * cg0`` is not used: with the real ``cg0`` it\n        carries the factor ``p * kappa_T``, which is 1 only for a perfect gas.\n        \"\"\"\n        return rho * area / shaft_radius"}], "lineLinks": {"sym-pout": [1609], "sym-pin": [1610, 1613], "sym-sent": [1614, 1624], "sym-henth": [1628, 1679, 1702], "sym-kappat": [1631, 1647], "sym-rhop": [1647, 1721], "sym-rhoi": [1626, 1680, 1730], "sym-a": [1627, 1703], "sym-rcriti": [1715], "sym-cg0": [1721], "sym-cg2": [1730], "sym-pkappat": [1730], "sym-acav": [1721, 1730], "sym-r": [1730]}, "lineNotes": {"1609": ["sym-pout", "0.5 · p_out lower margin for choked throats"], "1614": ["sym-sent", "fixed inlet entropy s = s_in"], "1647": ["sym-rhop", "(∂ρ/∂p)_T = ρ · κ_T stored on isentrope"], "1679": ["sym-henth", "head = γ_co w² + 2 (h(p_{i−1}) − h(p_t))"], "1703": ["sym-a", "sonic root: √head = a(p_t)"], "1721": ["sym-cg0", "isothermal storage A · (∂ρ/∂p)_T"], "1730": ["sym-cg2", "exact ρ A / R avoids p·κ_T ≠ 1 bias"]}},
+    "pressure-march": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:292-469", "shortBadge": "_march & bisection", "symbol": "_throttle_pressure_ratio / _march / _solve_pressure_distribution", "eqLabel": "Sec. 3.1 · Compressible March & Choking", "eqAnchor": "#eq-pressure-march", "summary": "Solves each tooth's pressure ratio r_i in [r_crit,i, 1) by brentq and bisects outer mass flux mdot until p[N_t] matches p_out or the last throttle chokes.", "hunks": [{"label": "_throttle_pressure_ratio, _critical_pr & _march", "start": 292, "focus": [315, 321, 333, 357, 360, 361, 362], "folds": [{"start": 293, "end": 299, "label": "_throttle_pressure_ratio docstring"}, {"start": 327, "end": 331, "label": "_critical_pr docstring"}, {"start": 342, "end": 354, "label": "_march docstring"}], "code": "    def _throttle_pressure_ratio(self, station, critical_pr):\n        \"\"\"Solve the pressure ratio across one tooth for the current mass flux.\n\n        The pressure ratio is the root of the throttle mass-flux balance,\n        bracketed between the critical (choked) ratio and 1. Returns None when\n        the required mass flux exceeds the choked flux, meaning the current\n        ``mdot`` cannot pass through this tooth.\n        \"\"\"\n        i = station\n        pr_high = 0.9999999\n\n        def residual(pressure_ratio):\n            flux = self.gas.throttle_mass_flux(\n                self.discharge_coefficient,\n                self.radial_clearance,\n                self.p[i - 1],\n                pressure_ratio,\n                self.rho[i - 1],\n                self.t[i - 1],\n                self.w[i - 1],\n                self.carryover_factor,\n            )\n            return self.mdot - flux\n\n        if residual(critical_pr) >= 0:\n            return None\n        if residual(pr_high) <= 0:\n            warn(f\"Pressure Convergence Error at Station {i}\")\n            return pr_high\n        pressure_ratio = brentq(residual, critical_pr, pr_high, xtol=1e-14)\n        if abs(residual(pressure_ratio)) > 1e-4:\n            warn(f\"Pressure Convergence Error at Station {i}\")\n        return pressure_ratio\n\n    def _critical_pr(self, station):\n        \"\"\"Return the critical pressure ratio of the throttle at ``station``.\n\n        It is evaluated from the state upstream of the throttle, so during the\n        march it belongs to the current mass flux.\n        \"\"\"\n        i = station\n        return self.gas.critical_pr(\n            self.p[i - 1], self.w[i - 1], self.carryover_factor, self.t[i - 1]\n        )\n\n    def _outlet_critical_pr(self):\n        \"\"\"Return the critical pressure ratio at the last throttle.\"\"\"\n        return self._critical_pr(self.n_teeth)\n\n    def _march(self):\n        \"\"\"March through the teeth at the current mass flux ``mdot``.\n\n        Solves the pressure ratio that passes ``mdot`` across each tooth,\n        bracketed by the tooth's own critical ratio, and updates the\n        isentropic state (pressure, throat velocity, density, temperature)\n        cavity by cavity. The march depends on ``mdot`` alone.\n\n        Returns\n        -------\n        int or None\n            The station of the first throttle that cannot pass ``mdot`` at its\n            critical pressure ratio, or None if every throttle passes it.\n        \"\"\"\n        for i in range(1, self.n_teeth + 1):\n            pressure_ratio = self._throttle_pressure_ratio(i, self._critical_pr(i))\n            if pressure_ratio is None:\n                return i\n            self.pr[i - 1] = pressure_ratio\n            self.p[i] = pressure_ratio * self.p[i - 1]\n            self.w[i] = self.gas.throat_velocity(\n                self.mdot,\n                self.discharge_coefficient,\n                self.radial_clearance,\n                self.p[i - 1],\n                pressure_ratio,\n                self.t[i - 1],\n            )\n            self.rho[i] = self.gas.density_isentropic(\n                self.p[i - 1], pressure_ratio, self.rho[i - 1]\n            )\n            self.t[i] = self.gas.temperature_isentropic(\n                self.p[i - 1], pressure_ratio, self.t[i - 1]\n            )\n        return None"}, {"label": "_solve_pressure_distribution — bisection & choke onset", "start": 395, "focus": [402, 408, 411, 415, 420, 424, 429, 439, 440], "folds": [{"start": 444, "end": 458, "label": "bracket restart & RuntimeError guard"}], "code": "        \"\"\"\n        tol_outlet_pressure = 1e-5\n        tol_choked = 0.005\n\n        self.w[0] = 0.0\n        self.p[0] = self.inlet_pressure\n        self.rho[0] = self.gas.inlet_density(self.p[0], self.t[0])\n\n        mdot_low, mdot_high = 0.0, self.mdot * 5\n        last_throttle_chokes_at_high = False\n        choke_onset = False\n        error_outlet_pressure = 0.0\n\n        for _ in range(MAX_LEAKAGE_ITERATIONS):\n            choked_station = self._march()\n            if choked_station is None:\n                outlet_critical_pr = self._outlet_critical_pr()\n                error_outlet_pressure = (\n                    self.p[self.n_teeth] - self.outlet_pressure\n                ) / self.outlet_pressure\n                near_choked = (\n                    abs(self.pr[self.n_teeth - 1] - outlet_critical_pr)\n                    / outlet_critical_pr\n                    <= tol_choked\n                )\n                if abs(error_outlet_pressure) < tol_outlet_pressure or (\n                    near_choked and error_outlet_pressure > 0\n                ):\n                    break\n\n            mdot_old = self.mdot\n            if choked_station is not None or error_outlet_pressure < 0:\n                self.mdot = (mdot_low + self.mdot) / 2\n                mdot_high = mdot_old\n                last_throttle_chokes_at_high = choked_station == self.n_teeth\n            else:\n                self.mdot = (mdot_high + self.mdot) / 2\n                mdot_low = mdot_old\n            if self.mdot == mdot_old:\n                if last_throttle_chokes_at_high and mdot_low > 0:\n                    # The real-gas critical ratio can lie below the maximum of\n                    # the interpolated throttle flux. The last pressure ratio\n                    # then stays outside tol_choked up to the choke onset.\n                    self.mdot = mdot_low\n                    self._march()\n                    choke_onset = True\n                    break\n                # The bracket closed without meeting a test. Restart it from\n                # the current flux, which widens it when the leakage lies\n                # above its upper bound.\n                if self.print_results:\n                    print(\"Reset iteration\")\n                mdot_low, mdot_high = 0.0, self.mdot * 5\n                last_throttle_chokes_at_high = False\n        else:\n            raise RuntimeError(\n                \"The labyrinth leakage iteration did not converge in \"\n                f\"{MAX_LEAKAGE_ITERATIONS} bisection steps (last leakage \"\n                f\"{self._circumferential_leakage(self.mdot):.6e} kg/s): the \"\n                \"outlet pressure was not matched within a relative \"\n                f\"{tol_outlet_pressure:g}, and the last throttle did not choke.\"\n            )\n\n        if choke_onset or (\n            abs(self.pr[self.n_teeth - 1] - self._outlet_critical_pr())\n            / self._outlet_critical_pr()\n            <= tol_choked\n        ):\n            warn(\"Flow choked in the last throttle.\")\n        if self.pr[self.n_teeth - 1] > 1:\n            raise ValueError(\"Error in Leakage Calculation\")\n\n        if self.print_results:\n            leakage = self._circumferential_leakage(self.mdot)\n            print(f\"{'   Leakage':<40} {leakage:>15.8f} kg/s \\n\")"}], "lineLinks": {"sym-mdot": [313, 363, 402, 428, 432], "sym-rcriti": [315, 321, 333, 356, 410, 416], "sym-ri": [321, 356, 360, 416], "sym-pi": [361, 399, 412], "sym-wi": [362, 398], "sym-rhoi": [370, 400], "sym-ti": [373], "sym-pout": [412, 413], "sym-pin": [399], "sym-nt": [355, 412, 416], "term-throttle-carry": [303, 312], "term-rcrit-mom": [333, 334]}, "lineNotes": {"315": ["sym-rcriti", "choked: required ṁ exceeds sonic flux"], "321": ["sym-ri", "per-tooth pressure ratio r_i via brentq(xtol=1e-14)"], "356": ["sym-rcriti", "tooth i bracketed by its own momentum-augmented r_crit,i"], "416": ["sym-rcriti", "near-choked test: within 0.5% of r_crit,N_t"], "439": ["sym-mdot", "real-gas choke-onset termination at mdot_low"]}},
+    "swirl-wall-shear": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:486-569", "shortBadge": "swirl & Blasius", "symbol": "_solve_swirl_velocities (swirl balance)", "eqLabel": "Sec. 1 & 3.2 · Wall Shear & Swirl Balance", "eqAnchor": "#eq-swirl-balance", "summary": "Computes wetted area ratios (a_r, a_s), cavity hydraulic diameter D_h, two-point Sutherland viscosity, Blasius wall shear, brentq swirl equilibrium V_i, and Jenny-Kanki jet-vortex mixing.", "hunks": [{"label": "_solve_swirl_velocities — geometry, Sutherland, Blasius & V_i", "start": 486, "focus": [488, 493, 496, 499, 502, 503, 518, 521, 529, 540, 547, 563, 565], "folds": [{"start": 508, "end": 515, "label": "inlet swirl v[0] & kout[0] init"}, {"start": 550, "end": 559, "label": "secant fallback & convergence warning"}], "code": "        if self.use_jenny_kanki:\n            momentum_factor = JENNY_KANKI_MOMENTUM_FACTOR[self.seal_type]\n        else:\n            momentum_factor = 1.0\n\n        if self.seal_type == \"inter\":\n            area_ratio_rotor = (self.tooth_height + self.pitch) / self.pitch\n            area_ratio_stator = area_ratio_rotor\n        elif self.seal_type == \"rotor\":\n            area_ratio_rotor = (2 * self.tooth_height + self.pitch) / self.pitch\n            area_ratio_stator = 1.0\n        else:\n            area_ratio_stator = (2 * self.tooth_height + self.pitch) / self.pitch\n            area_ratio_rotor = 1.0\n\n        cavity_height = self.radial_clearance + self.tooth_height\n        hydraulic_diameter = (\n            2 * cavity_height * self.pitch / (cavity_height + self.pitch)\n        )\n        area = cavity_height * self.pitch\n\n        surface_velocity = self.shaft_radius * self.speed\n\n        self.v[0] = self.inlet_swirl_velocity\n        self.vin[0] = self.inlet_swirl_velocity\n        self.vout[0] = self.inlet_swirl_velocity\n        # In the Jenny-Kanki model the first cavity has no upstream momentum\n        # recovery, so its upstream factor is zero; the classic model uses 1.\n        self.kout[0] = 0.0 if self.use_jenny_kanki else 1.0\n\n        phi1 = self.reference_temperatures[0] ** 1.5 / self.reference_viscosities[0]\n        phi2 = self.reference_temperatures[1] ** 1.5 / self.reference_viscosities[1]\n        sutherland_b = (\n            self.reference_temperatures[1] - self.reference_temperatures[0]\n        ) / (phi2 - phi1)\n        sutherland_s = (sutherland_b * phi1) - self.reference_temperatures[0]\n\n        for i in range(1, self.n_teeth):\n            self.vin[i] = self.vout[i - 1]\n            mu = sutherland_b * self.t[i] ** 0.5 / (1 + sutherland_s / self.t[i])\n            nu = mu / self.rho[i]\n\n            def wall_shear(velocity):\n                return (\n                    0.5\n                    * self.rho[i]\n                    * velocity\n                    * velocity\n                    * BLASIUS_FRICTION_COEFFICIENT\n                    * (abs(velocity) * hydraulic_diameter / nu)\n                    ** BLASIUS_FRICTION_EXPONENT\n                    * np.copysign(1.0, velocity)\n                )\n\n            def momentum_residual(v_guess):\n                return (self.mdot * (v_guess - self.vin[i])) - self.pitch * (\n                    wall_shear(surface_velocity - v_guess) * area_ratio_rotor\n                    - wall_shear(v_guess) * area_ratio_stator\n                )\n\n            sound_speed = self.gas.sound_speed(self.p[i], self.t[i])\n            try:\n                v_swirl = brentq(\n                    momentum_residual, -sound_speed, sound_speed, xtol=1e-12\n                )\n            except ValueError:\n                v_swirl = root_scalar(\n                    momentum_residual,\n                    x0=-sound_speed,\n                    x1=sound_speed,\n                    method=\"secant\",\n                ).root\n            if abs(momentum_residual(v_swirl)) > 0.001:\n                warn(f\"Velocity Convergence Error at station {i}\")\n\n            v_relative = surface_velocity - v_swirl\n            self.v[i] = v_swirl\n            self.vout[i] = (\n                self.vin[i] * (1 - momentum_factor) + v_swirl * momentum_factor\n            )\n            self.kout[i] = self.vout[i] / self.v[i] if self.use_jenny_kanki else 1.0\n            self.taur[i] = wall_shear(v_relative)\n            self.taus[i] = wall_shear(v_swirl)\n"}], "lineLinks": {"sym-mf": [488, 490, 564], "sym-ar": [493, 496, 500, 541], "sym-as": [494, 497, 499, 542], "sym-b": [493, 496, 499, 502], "sym-li": [493, 496, 499, 504, 506, 540], "sym-hcav": [502, 504, 506], "sym-dh": [503, 535], "sym-acav": [506], "sym-suthb": [518, 521, 525], "sym-suths": [521, 525], "sym-mu": [525, 526], "sym-nu": [526, 535], "sym-blasc": [534], "sym-blasm": [536], "sym-tau": [528, 530], "sym-taur": [541, 566], "sym-taus": [542, 567], "sym-vi": [540, 547, 562], "sym-vin": [524, 540, 564], "sym-vout": [563, 565], "sym-kout": [515, 565], "sym-ur": [541, 561], "sym-us": [542, 567], "term-blasius-tau": [530, 531, 532, 533, 534, 535, 536, 537], "term-suth-mu": [525], "term-d3-suth-fit": [516, 517, 518, 519, 520, 521], "term-swirl-conv": [540], "term-swirl-torque": [540, 541, 542], "term-jk-mix": [563, 564]}, "lineNotes": {"499": ["sym-as", "stator wetted ratio (2B + L_i) / L_i"], "503": ["sym-dh", "D_h = 2 H_c L_i / (H_c + L_i)"], "518": ["term-d3-suth-fit", "two-point Sutherland fit for (b, S)"], "525": ["term-suth-mu", "μ(T_i) = b T_i^(1/2) / (1 + S / T_i)"], "534": ["term-blasius-tau", "Blasius shear τ(u) = ½ ρ u|u| n_B Re^{m_B}"], "540": ["term-swirl-conv", "ṁ(V_i − V_in,i) = L_i (τ_r a_r − τ_s a_s)"], "563": ["term-jk-mix", "Jenny–Kanki jet mixing V_out = (1−m_f)V_in + m_f V"]}},
+    "gradient-tables": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:570-625", "shortBadge": "cg / cx tables", "symbol": "_solve_swirl_velocities (cg[0..8] & cx[0..7])", "eqLabel": "Sec. 4 · Linearized Gradient Tables", "eqAnchor": "#eq-perturbation", "summary": "Populates the speed-only continuity Jacobian table cg[0..8, i] and tangential momentum Jacobian table cx[0..7, i] from Neumann leakage derivatives and Blasius shear sensitivities.", "hunks": [{"label": "cg[0..8, i] (continuity) & cx[0..7, i] (momentum)", "start": 570, "focus": [570, 572, 575, 583, 588, 591, 593, 608, 611, 613, 623], "folds": [], "code": "            self.cg[0, i] = self.gas.cg0(area, self.p[i], self.t[i])\n            self.cg[1, i] = (self.v[i] / self.shaft_radius) * self.cg[0, i]\n            self.cg[2, i] = self.gas.cg2(\n                area, self.shaft_radius, self.p[i], self.t[i], self.rho[i]\n            )\n            self.cg[3, i] = (\n                self.mdot\n                * self.p[i]\n                * (\n                    1 / (self.p[i] ** 2 - self.p[i + 1] ** 2)\n                    + 1 / (self.p[i - 1] ** 2 - self.p[i] ** 2)\n                )\n            )\n            self.cg[4, i] = (\n                -self.mdot * self.p[i + 1] / (self.p[i] ** 2 - self.p[i + 1] ** 2)\n            )\n            self.cg[5, i] = -self.rho[i] * self.pitch\n            self.cg[6, i] = (self.v[i] / self.shaft_radius) * self.cg[5, i]\n            self.cg[7, i] = (\n                -self.mdot * self.p[i - 1] / (self.p[i - 1] ** 2 - self.p[i] ** 2)\n            )\n            self.cg[8, i] = -self.cg[7, i] * momentum_factor * (self.v[i] - self.vin[i])\n\n            self.cx[0, i] = area / self.shaft_radius\n            self.cx[1, i] = self.rho[i] * area\n            self.cx[2, i] = (self.v[i] / self.shaft_radius) * self.cx[1, i]\n            shear_gradient_stator = (\n                (2 + BLASIUS_FRICTION_EXPONENT)\n                * self.taus[i]\n                * area_ratio_stator\n                * self.pitch\n            ) / self.v[i]\n            shear_gradient_rotor = (\n                (2 + BLASIUS_FRICTION_EXPONENT)\n                * self.taur[i]\n                * area_ratio_rotor\n                * self.pitch\n            ) / v_relative\n            self.cx[3, i] = (\n                self.mdot * self.kout[i] + shear_gradient_stator + shear_gradient_rotor\n            )\n            self.cx[4, i] = -self.mdot * self.kout[i - 1]\n            self.cx[5, i] = 0\n            self.cx[6, i] = -self.mdot * momentum_factor * (\n                self.v[i] - self.vin[i]\n            ) * self.p[i] / (self.p[i - 1] ** 2 - self.p[i] ** 2) + (\n                (self.taus[i] * area_ratio_stator - self.taur[i] * area_ratio_rotor)\n                * (self.pitch / self.p[i])\n            )\n            shear_clearance_gradient = (\n                -BLASIUS_FRICTION_EXPONENT * self.taus[i] * area_ratio_stator\n                + BLASIUS_FRICTION_EXPONENT * self.taur[i] * area_ratio_rotor\n            ) * (self.pitch * hydraulic_diameter / (2 * cavity_height**2))\n            self.cx[7, i] = (self.mdot / self.radial_clearance) * momentum_factor * (\n                self.vin[i] - self.v[i]\n            ) + shear_clearance_gradient"}], "lineLinks": {"sym-cg0": [570, 571], "sym-cg2": [572], "sym-cg": [571, 575, 583, 586, 587, 588, 591], "sym-cx": [593, 594, 595, 608, 611, 612, 613, 623], "sym-blasm": [597, 603, 620, 621], "sym-kout": [609, 611], "sym-mf": [591, 613, 623], "term-d4-neumann": [575, 576, 577, 578, 579, 580, 581, 583, 584, 588, 589], "term-s4-cont-leak": [575, 583, 588], "term-s4-mom-damp": [608, 609, 611], "term-s4-mom-pflux": [591, 613], "term-s4-mom-rhs": [623]}, "lineNotes": {"570": ["sym-cg0", "cg₀ = A (∂ρ/∂p)_T cavity pressure storage"], "572": ["sym-cg2", "cg₂ = ρ A / R circumferential swirl coupling"], "575": ["term-d4-neumann", "Neumann pressure-squared leakage derivative"], "591": ["sym-cg", "upstream pressure-to-momentum flux coupling cg₈"], "608": ["term-s4-mom-damp", "through-flow + Blasius shear swirl damping cx₃"], "613": ["term-s4-mom-pflux", "pressure sensitivity of momentum & shear cx₆"], "623": ["term-s4-mom-rhs", "clearance forcing cx₇ on momentum RHS"]}},
+    "perturbation-system": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:642-789", "shortBadge": "8×8 blocks & LU", "symbol": "_assemble_perturbation_system & _solve_perturbation_system", "eqLabel": "Sec. 4 · Block-Tridiagonal System & LU", "eqAnchor": "#eq-force-model", "summary": "Assembles the 8 N_cav × 8 N_cav block-tridiagonal harmonic system (cf1..cf9), checks cond(A), solves 2 RHS via scipy.linalg.lu_solve, and integrates kxx, kxy, cxx, cxy.", "hunks": [{"label": "_assemble_perturbation_system — neighbor blocks, cf1..cf9 & RHS", "start": 642, "focus": [650, 659, 663, 666, 669, 671, 704, 710, 718], "folds": [{"start": 673, "end": 702, "label": "28 diagonal_entries tuples (8×8 block pattern)"}], "code": "        rhs = np.zeros((self.ndof, 2))\n\n        for i in range(self.n_cavities):\n            row0 = PERTURBATION_DOFS * i\n            station = i + 1\n\n            if i > 0:\n                upstream0 = PERTURBATION_DOFS * (i - 1)\n                for r, c in zip(MOMENTUM_ROWS, SWAPPED_VELOCITY_COLS, strict=True):\n                    A[row0 + r, upstream0 + c] = self.cx[4, station]\n                for r, c in zip(MOMENTUM_ROWS, SWAPPED_PRESSURE_COLS, strict=True):\n                    A[row0 + r, upstream0 + c] = self.cg[8, station]\n                for r, c in zip(CONTINUITY_ROWS, SWAPPED_PRESSURE_COLS, strict=True):\n                    A[row0 + r, upstream0 + c] = self.cg[7, station]\n            if i < self.n_cavities - 1:\n                downstream0 = PERTURBATION_DOFS * (i + 1)\n                for r, c in zip(CONTINUITY_ROWS, SWAPPED_PRESSURE_COLS, strict=True):\n                    A[row0 + r, downstream0 + c] = self.cg[4, station]\n                for r, c in zip(MOMENTUM_ROWS, SWAPPED_PRESSURE_COLS, strict=True):\n                    A[row0 + r, downstream0 + c] = self.cx[5, station]\n\n            cf1 = self.whirl_frequency * self.cg[0, station] + self.cg[1, station]\n            cf2 = self.cg[3, station]\n            cf3 = self.cg[2, station]\n            cf4 = -self.whirl_frequency * self.cg[0, station] + self.cg[1, station]\n            cf5 = self.cx[0, station]\n            cf6 = self.cx[6, station]\n            cf7 = self.whirl_frequency * self.cx[1, station] + self.cx[2, station]\n            cf8 = self.cx[3, station]\n            cf9 = -self.whirl_frequency * self.cx[1, station] + self.cx[2, station]\n\n            diagonal_entries = (\n                (0, 0, cf1),\n                (0, 1, cf2),\n                (0, 4, cf3),\n                (1, 0, cf2),\n                (1, 1, -cf1),\n                (1, 5, -cf3),\n                (2, 2, cf4),\n                (2, 3, cf2),\n                (2, 6, cf3),\n                (3, 2, cf2),\n                (3, 3, -cf4),\n                (3, 7, -cf3),\n                (4, 0, cf5),\n                (4, 1, cf6),\n                (4, 4, cf7),\n                (4, 5, cf8),\n                (5, 0, cf6),\n                (5, 1, -cf5),\n                (5, 4, cf8),\n                (5, 5, -cf7),\n                (6, 2, cf5),\n                (6, 3, cf6),\n                (6, 6, cf9),\n                (6, 7, cf8),\n                (7, 2, cf6),\n                (7, 3, -cf5),\n                (7, 6, cf8),\n                (7, 7, -cf9),\n            )\n            for r, c, value in diagonal_entries:\n                A[row0 + r, row0 + c] = value\n\n            forcing_direct = (\n                0.5\n                * (self.whirl_frequency * self.cg[5, station] + self.cg[6, station]),\n                0.5\n                * (-self.whirl_frequency * self.cg[5, station] + self.cg[6, station]),\n                -0.5 * self.cx[7, station],\n                -0.5 * self.cx[7, station],\n            )\n            forcing_cross = (\n                -forcing_direct[0],\n                forcing_direct[1],\n                -forcing_direct[3],\n                forcing_direct[2],\n            )\n            for r, direct, cross in zip(\n                RHS_ROWS, forcing_direct, forcing_cross, strict=True\n            ):\n                rhs[row0 + r, 0] = (\n                    self.pert_amplitude_direct / self.perturbation_eccentricity * direct\n                )\n                rhs[row0 + r, 1] = (\n                    self.pert_amplitude_cross / self.perturbation_eccentricity * cross\n                )\n\n        return A, rhs"}, {"label": "_solve_perturbation_system — cond(A), LU & force extraction", "start": 732, "focus": [741, 746, 753, 756, 757, 761, 762, 763, 764, 779, 780, 783, 784], "folds": [{"start": 733, "end": 739, "label": "_solve_perturbation_system docstring"}], "code": "    def _solve_perturbation_system(self):\n        \"\"\"Solve the perturbation system and extract the dynamic coefficients.\n\n        The perturbation pressures are integrated around the circumference and\n        along the seal to produce the direct and cross-coupled stiffness and\n        damping coefficients; the damping is the whirl-frequency-proportional\n        part of the perturbation force.\n        \"\"\"\n        A, rhs = self._assemble_perturbation_system()\n\n        cnd = cond(A)\n        rcond = 1 / cnd\n        self.pert_condition_number = cnd\n        self.pert_rcond = rcond\n\n        if rcond <= 1 / 3.0e8:\n            raise ValueError(\n                \"The perturbation system is almost singular \"\n                f\"(condition number {cnd:.3e}); no prediction is possible for \"\n                \"the dynamic coefficients at this operating condition.\"\n            )\n        if rcond <= 1 / 1.0e6:\n            warn(f\"Array condition number is high \\n array condition number e:{cnd}\")\n\n        lu, piv = lu_factor(A)\n        solution = lu_solve((lu, piv), rhs)\n        solution_direct = solution[:, 0].reshape(self.n_cavities, PERTURBATION_DOFS)\n        solution_cross = solution[:, 1].reshape(self.n_cavities, PERTURBATION_DOFS)\n\n        kxx = np.sum(solution_direct[:, 1] + solution_direct[:, 3])\n        kxy = np.sum(solution_cross[:, 0] - solution_cross[:, 2])\n        cxx = np.sum(solution_direct[:, 0] - solution_direct[:, 2])\n        cxy = np.sum(solution_cross[:, 1] + solution_cross[:, 3])\n\n        scale_direct = (\n            np.pi\n            * self.shaft_radius\n            * self.pitch\n            * (self.perturbation_eccentricity / self.pert_amplitude_direct)\n        )\n        scale_cross = (\n            np.pi\n            * self.shaft_radius\n            * self.pitch\n            * (self.perturbation_eccentricity / self.pert_amplitude_cross)\n        )\n\n        self.kxx = scale_direct * kxx\n        self.kxy = scale_cross * kxy\n        self.kyx = -self.kxy\n        if self.whirl_frequency != 0:\n            self.cxx = -scale_direct / self.whirl_frequency * cxx\n            self.cxy = scale_cross / self.whirl_frequency * cxy\n            self.cyx = -self.cxy\n        else:\n            self.cxx = 0\n            self.cxy = 0\n            self.cyx = 0"}], "lineLinks": {"sym-amat": [642, 705, 741, 756], "sym-rhs": [643, 722, 725, 757], "sym-cf": [663, 664, 665, 666, 667, 668, 669, 670, 671], "sym-omega": [663, 666, 669, 671, 708, 710, 783, 784], "sym-cond": [741, 746, 753], "sym-kxx": [761, 779], "sym-kxy": [762, 780], "sym-cxx": [763, 783], "sym-cxy": [764, 784], "sym-r": [768, 774], "sym-li": [769, 775], "term-d4-harm": [663, 666, 669, 671], "term-d4-extract": [761, 762, 763, 764, 779, 780, 783, 784], "term-force-mat": [779, 780, 781, 783, 784, 785]}, "lineNotes": {"663": ["term-d4-harm", "cf₁ = ω cg₀ + cg₁ (forward whirl)"], "666": ["term-d4-harm", "cf₄ = −ω cg₀ + cg₁ (backward whirl)"], "669": ["term-d4-harm", "cf₇ = ω cx₁ + cx₂ (forward swirl inertia)"], "746": ["sym-cond", "singular guard: cond(A) ≥ 3e8 raises ValueError"], "756": ["sym-amat", "single LU factorization reused for both RHS"], "761": ["term-d4-extract", "k_xx = π R L_i Σ(p₁ᴰ + p₃ᴰ)"], "783": ["term-d4-extract", "c_xx = −(π R L_i / ω) Σ(p₀ᴰ − p₂ᴰ)"]}},
+    "element-assembly": {"file": "ross/seals/labyrinth_seal.py", "badge": "labyrinth_seal.py:1065-1115", "shortBadge": "LabyrinthSeal table", "symbol": "LabyrinthSeal.__init__ (1-D / 2-D table)", "eqLabel": "Sec. 5 · Element Assembly & Parallel Pool", "eqAnchor": "#lab-freq-svg", "summary": "Runs LabyrinthSolver across speeds (parallelized above 4 speeds) or a 2-D (speed, frequency) grid via solve_grid() and packs coefficients into SealElement.", "hunks": [{"label": "LabyrinthSeal.__init__ — solve_frequencies / solve_grid & SealElement", "start": 1065, "focus": [1068, 1070, 1074, 1085, 1094, 1106], "folds": [], "code": "            use_jenny_kanki=use_jenny_kanki,\n            print_results=print_results,\n        )\n\n        coefficients_dict = {}\n        if kwargs.get(\"kxx\") is None:\n            speed = np.atleast_1d(np.asarray(speed, dtype=float))\n            if frequency is None:\n                results = solve_frequencies(\n                    self.solver.solve, speed, parallel_threshold=4\n                )\n                rows = [[r] for r in results]\n            else:\n                frequency = np.atleast_1d(np.asarray(frequency, dtype=float))\n                rows = self.solver.solve_grid(speed, frequency, parallel_threshold=4)\n\n            not_coefficients = (\n                \"pressure\",\n                \"seal_leakage\",\n                \"pert_rcond\",\n                \"pert_condition_number\",\n            )\n            coefficient_names = [c for c in rows[0][0] if c not in not_coefficients]\n\n            if frequency is None:\n                coefficients_dict = {\n                    c: [row[0][c] for row in rows] for c in coefficient_names\n                }\n                self.pert_rcond = [row[0][\"pert_rcond\"] for row in rows]\n                self.pert_condition_number = [\n                    row[0][\"pert_condition_number\"] for row in rows\n                ]\n            else:\n                coefficients_dict = {\n                    c: [[r[c] for r in row] for row in rows] for c in coefficient_names\n                }\n                self.pert_rcond = [[r[\"pert_rcond\"] for r in row] for row in rows]\n                self.pert_condition_number = [\n                    [r[\"pert_condition_number\"] for r in row] for row in rows\n                ]\n\n            self.p = [row[0][\"pressure\"] for row in rows]\n            coefficients_dict[\"seal_leakage\"] = [row[0][\"seal_leakage\"] for row in rows]\n\n        super().__init__(\n            self.n,\n            speed=speed,\n            frequency=frequency,\n            **coefficients_dict,\n            **kwargs,\n        )"}], "lineLinks": {"sym-bigomega": [1067, 1070, 1074], "sym-omega": [1068, 1073, 1074], "sym-mxx": [1106]}, "lineNotes": {"1070": ["sym-bigomega", "1-D synchronous table (parallel above 4 speeds)"], "1074": ["sym-omega", "2-D (speed, frequency) grid via solve_grid()"], "1106": ["sym-mxx", "stores K(ω), C(ω) in SealElement (m_xx = 0)"]}}
+  };
 
-    let activeEl = null;
-
-    function extractKey(el, prefix) {
-      if (!el || !el.classList) return null;
-      for (const cls of el.classList) {
-        if (cls.startsWith(prefix)) return cls;
-      }
-      return null;
-    }
-
-    function positionTooltip(targetEl) {
-      const rect = targetEl.getBoundingClientRect();
-      const tipRect = tip.getBoundingClientRect();
-      const pad = 12;
-      let left = rect.left + 0.5 * rect.width - 0.5 * tipRect.width;
-      left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
-      let top = rect.top - tipRect.height - 10;
-      if (top < pad) top = rect.bottom + 10;
-      tip.style.left = `${left.toFixed(1)}px`;
-      tip.style.top = `${top.toFixed(1)}px`;
-    }
-
-    function showFor(targetEl, symKey, termKey) {
-      const entry = symKey ? SYMBOL_DB[symKey] : TERM_DB[termKey];
-      if (!entry) return;
-      const parentEntry = symKey && termKey ? TERM_DB[termKey] : null;
-
-      let html = `
-        <div class="math-tip-head">
-          <span class="math-tip-sym">${entry.sym}</span>
-          <span class="math-tip-unit">${entry.unit}</span>
-        </div>
-        <div class="math-tip-desc">${entry.desc}</div>
-        <div class="math-tip-meta">
-          ${entry.ideal ? `<span>${entry.ideal}</span>` : ""}
-          ${entry.code ? `<span class="math-tip-code">${entry.code}</span>` : ""}
-        </div>`;
-      if (parentEntry) {
-        html += `<div class="math-tip-parent">In term: <strong>${parentEntry.sym}</strong> — ${parentEntry.desc}</div>`;
-      }
-      tip.innerHTML = html;
-      tip.classList.add("visible");
-      positionTooltip(targetEl);
-    }
-
-    function clearHover() {
-      if (activeEl) {
-        activeEl.classList.remove("is-hovered");
-        activeEl = null;
-      }
-      tip.classList.remove("visible");
-    }
-
-    document.addEventListener("mouseover", (e) => {
-      const stationEl = e.target.closest && e.target.closest("[data-sym-tip]");
-      if (stationEl) {
-        if (activeEl && activeEl !== stationEl) activeEl.classList.remove("is-hovered");
-        activeEl = stationEl;
-        showFor(stationEl, stationEl.dataset.symTip, null);
-        return;
-      }
-      const symEl = e.target.closest && e.target.closest('[class*="sym-"]');
-      const termEl = e.target.closest && e.target.closest('[class*="term-"]');
-      const symKey = extractKey(symEl, "sym-");
-      const termKey = extractKey(termEl, "term-");
-      const chosen = symKey ? symEl : termKey ? termEl : null;
-      if (!chosen) {
-        if (activeEl) clearHover();
-        return;
-      }
-      if (activeEl && activeEl !== chosen) activeEl.classList.remove("is-hovered");
-      activeEl = chosen;
-      activeEl.classList.add("is-hovered");
-      showFor(chosen, symKey, termKey);
-    });
-
-    document.addEventListener(
-      "scroll",
-      () => {
-        if (activeEl) clearHover();
-      },
-      { passive: true }
-    );
-
-    // Rerender MathJax equations inside <details class="deriv-drawer"> on first open
-    document.querySelectorAll("details.deriv-drawer").forEach((det) => {
-      det.addEventListener("toggle", () => {
-        if (det.open && !det.dataset.mjChecked) {
-          det.dataset.mjChecked = "1";
-          if (window.MathJax && window.MathJax.Hub) {
-            window.MathJax.Hub.Queue(["Rerender", window.MathJax.Hub, det]);
-          }
-        }
-      });
-    });
-  }
-
-  // =========================================================================
-  // Floating ? Symbols & Subscripts Quick-Reference Drawer
-  // =========================================================================
-  function initSymbolDrawer() {
-    if (!document.getElementById("lab-cv-svg")) return;
-
-    const fab = document.createElement("button");
-    fab.type = "button";
-    fab.className = "sym-fab";
-    fab.id = "lab-sym-fab";
-    fab.setAttribute("aria-expanded", "false");
-    fab.innerHTML = `<span>? Symbols &amp; Subscripts</span>`;
-
-    const drawer = document.createElement("aside");
-    drawer.className = "sym-drawer";
-    drawer.id = "lab-sym-drawer";
-    drawer.setAttribute("aria-label", "LabyrinthSeal symbol and variable reference");
-    drawer.innerHTML = `
-      <div class="sym-drawer-head">
-        <span class="sym-drawer-title">Notation, Subscripts &amp; Python Variables</span>
-        <button type="button" class="copy-btn" id="lab-sym-close" aria-label="Close symbol drawer">× Close</button>
-      </div>
-      <div class="sym-drawer-controls">
-        <div class="sym-note-banner">
-          <strong>Key conventions:</strong> <code>Ω</code> is rotor speed (base flow only) and <code>ω</code> is whirl frequency (perturbation only); <code>γ</code> is specific-heat ratio while <code>γ_co</code> is Vermes carry-over; <code>wᵢ</code> is axial throat velocity while <code>Vᵢ</code> is circumferential swirl; through-flow is isentropic while cavity storage <code>cg₀</code> is isothermal <code>A(∂ρ/∂p)_T</code>.
-        </div>
-        <input type="search" class="sym-search" id="lab-sym-search" placeholder="Filter symbol, meaning, or Python variable (e.g. cg0, vnu, r_crit, kxy)…" />
-        <div class="preset-row" style="margin-bottom:0;" id="lab-sym-cats">
-          <button type="button" class="preset-btn" data-scat="All" style="border-color:var(--accent);color:var(--text-strong);">All</button>
-          <button type="button" class="preset-btn" data-scat="Geometry">Geometry</button>
-          <button type="button" class="preset-btn" data-scat="Flow & Closures">Flow &amp; Closures</button>
-          <button type="button" class="preset-btn" data-scat="Gas Model">Gas Model</button>
-          <button type="button" class="preset-btn" data-scat="Perturbation">Perturbation</button>
-          <button type="button" class="preset-btn" data-scat="Coefficients">Coefficients</button>
-        </div>
-      </div>
-      <div class="sym-list" id="lab-sym-list"></div>`;
-
-    document.body.appendChild(fab);
-    document.body.appendChild(drawer);
-
-    const listEl = drawer.querySelector("#lab-sym-list");
-    const searchEl = drawer.querySelector("#lab-sym-search");
-    const closeBtn = drawer.querySelector("#lab-sym-close");
-    const catBtns = drawer.querySelectorAll("[data-scat]");
-
-    let activeCat = "All";
-
-    function renderList() {
-      const q = (searchEl.value || "").trim().toLowerCase();
-      const entries = Object.values(SYMBOL_DB).filter((e) => {
-        if (activeCat !== "All" && e.cat !== activeCat) return false;
-        if (!q) return true;
-        return (
-          e.sym.toLowerCase().includes(q) ||
-          e.desc.toLowerCase().includes(q) ||
-          (e.code && e.code.toLowerCase().includes(q)) ||
-          (e.ideal && e.ideal.toLowerCase().includes(q))
-        );
-      });
-
-      if (entries.length === 0) {
-        listEl.innerHTML = `<div style="padding:12px 0;color:var(--text-muted);font-size:var(--fs-xs);">No matching symbol found.</div>`;
-        return;
-      }
-
-      listEl.innerHTML = entries
-        .map(
-          (e) => `
-          <div class="sym-row">
-            <div class="sym-key">${e.sym.split("=")[0].trim()}<span class="sym-unit-small">${e.unit}</span></div>
-            <div>
-              <div style="color:var(--text-body);line-height:1.4;">${e.desc}</div>
-              <div style="margin-top:3px;font-family:var(--font-mono);font-size:var(--fs-micro);color:var(--text-muted);">
-                ${e.ideal ? `<span>${e.ideal}</span> · ` : ""}<span class="math-tip-code">${e.code}</span>
-              </div>
-            </div>
-          </div>`
-        )
-        .join("");
-    }
-
-    function toggleDrawer(forceOpen) {
-      const next = typeof forceOpen === "boolean" ? forceOpen : !drawer.classList.contains("open");
-      drawer.classList.toggle("open", next);
-      fab.classList.toggle("active", next);
-      fab.setAttribute("aria-expanded", next ? "true" : "false");
-      if (next) {
-        renderList();
-        setTimeout(() => searchEl.focus(), 30);
-      }
-    }
-
-    fab.addEventListener("click", () => toggleDrawer());
-    closeBtn.addEventListener("click", () => toggleDrawer(false));
-    searchEl.addEventListener("input", renderList);
-
-    catBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        activeCat = btn.dataset.scat;
-        catBtns.forEach((b) => {
-          const on = b === btn;
-          b.style.borderColor = on ? "var(--accent)" : "";
-          b.style.color = on ? "var(--text-strong)" : "";
-        });
-        renderList();
-      });
-    });
-
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && drawer.classList.contains("open")) {
-        toggleDrawer(false);
-      }
-    });
-
-    renderList();
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports.CODE_DB = CODE_DB;
+    module.exports.SYMBOL_DB = SYMBOL_DB;
+    module.exports.TERM_DB = TERM_DB;
   }
 
   function initAll() {
@@ -4208,13 +4006,36 @@
     initSwirlExplorer();
     initPerturbationExplorer();
     initFrequencyExplorer();
-    initMathHoverTooltips();
-    initSymbolDrawer();
+    if (window.RossCodeInspector && document.getElementById("lab-cv-svg")) {
+      window.RossCodeInspector.initWalkthroughUI({
+        prefix: "lab",
+        codeDb: CODE_DB,
+        symbolDb: SYMBOL_DB,
+        termDb: TERM_DB,
+        symbolDrawer: {
+          ariaLabel: "LabyrinthSeal symbol and variable reference",
+          noteBannerHtml:
+            "<strong>Key conventions:</strong> <code>Ω</code> is rotor speed (base flow only) and <code>ω</code> is whirl frequency (perturbation only); <code>γ</code> is specific-heat ratio while <code>γ_co</code> is Vermes carry-over; <code>wᵢ</code> is axial throat velocity while <code>Vᵢ</code> is circumferential swirl; through-flow is isentropic while cavity storage <code>cg₀</code> is isothermal <code>A(∂ρ/∂p)_T</code>.",
+          searchPlaceholder:
+            "Filter symbol, meaning, or Python variable (e.g. cg0, vnu, r_crit, kxy)…",
+          categories: [
+            "All",
+            "Geometry",
+            "Flow & Closures",
+            "Gas Model",
+            "Perturbation",
+            "Coefficients",
+          ],
+        },
+      });
+    }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initAll);
-  } else {
-    initAll();
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initAll);
+    } else {
+      initAll();
+    }
   }
 })();
