@@ -16,6 +16,7 @@ from scipy import signal as signal
 from scipy.linalg import lu_factor, lu_solve
 from scipy.optimize import newton
 from scipy.signal import chirp
+from scipy.sparse import csc_matrix, eye, issparse
 from scipy.sparse import linalg as las
 
 from ross.bearing_seal_element import (
@@ -2609,19 +2610,52 @@ class Rotor(object):
             idx = np.where(np.abs(np.real(evalues) / np.imag(evalues)) < 1000)[0]
             evalues, evectors = filter_eigenpairs(evalues, evectors, idx)
         else:
-            if sparse:
+            n = A.shape[0]
+            k = min(2 * num_modes, max(num_modes, n - 2))
+            if sparse and k < n - 1:
+                if issparse(A):
+                    scale = None
+                    A_sparse = A.tocsc()
+                else:
+                    A_bal, (scale, _) = la.matrix_balance(
+                        A, permute=False, separate=True
+                    )
+                    A_sparse = csc_matrix(A_bal)
                 try:
+                    shifted = (
+                        A_sparse - eye(n, dtype=A_sparse.dtype, format="csc")
+                    ).tocsc()
+                    lu = las.splu(shifted, permc_spec="MMD_AT_PLUS_A")
+                    is_real = not np.issubdtype(shifted.dtype, np.complexfloating)
+
+                    def _op_inv_matvec(x):
+                        x = np.asarray(x)
+                        if is_real and np.issubdtype(x.dtype, np.complexfloating):
+                            return lu.solve(
+                                np.real(x).astype(shifted.dtype)
+                            ) + 1j * lu.solve(np.imag(x).astype(shifted.dtype))
+                        return lu.solve(x.astype(shifted.dtype))
+
+                    op_inv = las.LinearOperator(
+                        shifted.shape, matvec=_op_inv_matvec, dtype=shifted.dtype
+                    )
                     evalues, evectors = las.eigs(
-                        A,
-                        k=min(2 * num_modes, max(num_modes, A.shape[0] - 2)),
+                        A_sparse,
+                        k=k,
                         sigma=1,
                         which="LM",
-                        v0=np.ones(A.shape[0]),
+                        v0=np.ones(n),
+                        OPinv=op_inv,
                     )
-                except las.ArpackError:
-                    evalues, evectors = la.eig(A)
+                    if scale is not None:
+                        evectors = scale[:, None] * evectors
+                        norms = np.linalg.norm(evectors, axis=0)
+                        norms[norms == 0] = 1.0
+                        evectors = evectors / norms
+                except (las.ArpackError, RuntimeError):
+                    evalues, evectors = la.eig(A.toarray() if issparse(A) else A)
             else:
-                evalues, evectors = la.eig(A)
+                evalues, evectors = la.eig(A.toarray() if issparse(A) else A)
 
         if sparse is not None and not synchronous:
             idx = np.where(np.abs(evalues) > 1e-1)[0]
