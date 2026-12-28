@@ -77,13 +77,18 @@ class HybridSeal(SealElement):
     hole_pattern_parameters : dict
         Other parameters for hole-pattern seal with the following keys:
 
-        - radial_clearance : float, pint.Quantity
-            Seal clearance (m).
+        - radial_clearance : float, pint.Quantity, optional
+            Uniform seal clearance (m). Omit when specifying a linear taper
+            with ``inlet_clearance`` and ``outlet_clearance``.
+        - inlet_clearance, outlet_clearance : float, pint.Quantity, optional
+            Inlet and outlet radial clearances (m) for a linearly tapered
+            hole-pattern section.
         - axial_length : float, pint.Quantity
             Axial length of the seal (m).
         - relative_roughness : float, optional
-            Roughness of the rotor surface divided by the radial clearance,
-            dimensionless (used under ``friction_model="moody"``). Default is 0.0.
+            Roughness of the rotor surface divided by the mean radial
+            clearance, dimensionless (used under ``friction_model="moody"``).
+            Default is 0.0.
         - cell_length : float, pint.Quantity, optional
             Typical length of a cell in the axial direction (m). Not used by
             the solver.

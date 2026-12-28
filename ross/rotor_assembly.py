@@ -7063,9 +7063,13 @@ class Rotor(object):
                 ]
             )
             clearance_response.append(2 * scale_factor * major_axis)
-            diametral_clearance.append(
-                2 * float(np.min(np.atleast_1d(elm.radial_clearance)))
-            )
+            inlet_clearance = getattr(elm, "inlet_clearance", None)
+            outlet_clearance = getattr(elm, "outlet_clearance", None)
+            if inlet_clearance is not None and outlet_clearance is not None:
+                min_clearance = min(float(inlet_clearance), float(outlet_clearance))
+            else:
+                min_clearance = float(np.min(np.atleast_1d(elm.radial_clearance)))
+            diametral_clearance.append(2 * min_clearance)
 
         return ClearanceResults(
             speed_range=speed_range,

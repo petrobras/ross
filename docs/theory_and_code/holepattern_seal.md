@@ -12,7 +12,7 @@ This walkthrough pairs the **bulk-flow compressible gas theory** of hole-pattern
 
 ## 1. Physical Anatomy, Cell Storage & Wall Friction Laws
 
-A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor with a stator wall machined with an array of blind circular holes (or hexagonal cells). Unlike a labyrinth seal—which throttles flow across discrete teeth—a hole-pattern seal acts as a single continuous annular control volume of constant radial clearance $\class{sym-h}{H}$ and flow area $2\pi \class{sym-r}{R} \class{sym-h}{H}$ (leakage $\class{sym-mdot}{\dot{m}} = \class{sym-g}{G} \cdot 2\pi \class{sym-r}{R} \class{sym-h}{H}$), modified in two coupled ways by the stator holes:
+A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor with a stator wall machined with an array of blind circular holes (or hexagonal cells). Unlike a labyrinth seal—which throttles flow across discrete teeth—a hole-pattern seal acts as a single continuous annular control volume with uniform radial clearance $\class{sym-h}{H}$ or a linearly tapered profile $H_0(\class{sym-z}{z}) = H_{\text{in}} + (H_{\text{out}} - H_{\text{in}})(\class{sym-z}{z}/\class{sym-l}{L})$ (constant mass flow per unit circumference $q_m = \class{sym-rho}{\rho}\class{sym-u}{u} H_0(\class{sym-z}{z})$ and total leakage $\class{sym-mdot}{\dot{m}} = 2\pi \class{sym-r}{R}\,q_m$), modified in two coupled ways by the stator holes:
 
 1. **Steady flow (high stator roughness $\class{sym-fs}{f_s}$):** The blind holes carry no net axial through-flow. Instead, recirculating vortices at the hole mouths strongly retard the wall flow, increasing the stator Fanning friction factor $\class{sym-fs}{f_s}$ far above a smooth wall—cutting leakage and reducing circumferential swirl development.
 2. **Whirling perturbation (acoustic gas storage $\class{sym-hd}{H_d}$):** When the rotor whirls off-center at frequency $\class{sym-bigomega}{\Omega}$, local pressure fluctuations $\class{sym-p1}{p_1}$ compress and expand gas into and out of the blind holes. Each unit area of stator stores $\class{sym-hd}{H_d} \class{sym-rho1}{\rho_1} = \class{sym-hd}{H_d} \class{sym-rho}{\rho_0} \class{sym-kappas}{\kappa_s} \class{sym-p1}{p_1}$, where $\class{sym-kappas}{\kappa_s} = 1 / (\class{sym-rho}{\rho} \class{sym-a}{a}^2)$ is the isentropic compressibility and $\class{sym-hd}{H_d} = \class{sym-gamma}{\gamma} \class{sym-hdepth}{h_d}$ is the volume-equivalent depth (`cell_depth = hole_depth * hole_area_ratio`; `cell_length` and `cell_width` are stored for backwards compatibility and not used by the solver). That phase-lagged acoustic breathing makes both stiffness $\class{sym-kxx}{K(\Omega)}$ and damping $\class{sym-cxx}{C(\Omega)}$ strongly frequency dependent.
@@ -96,7 +96,7 @@ A **hole-pattern (or honeycomb) annular gas seal** pairs a smooth spinning rotor
 </figure>
 ```
 
-### Wall Shear & Friction Models (`HolePatternSolver.shear`, lines 694–764)
+### Wall Shear & Friction Models (`HolePatternSolver.shear`, lines 765–845)
 
 Both friction models use the **Fanning shear stress** $\class{sym-tau}{\tau} = \frac{1}{2}\class{sym-rho}{\rho} \class{sym-f}{f} \class{sym-ubulk}{U \mathbf{U}}$ with hydraulic diameter $2\class{sym-h}{H}$, wall-relative bulk speeds $\class{sym-us}{U_s} = \sqrt{\class{sym-u}{u}^2 + \class{sym-w}{w}^2}$ and $\class{sym-ur}{U_r} = \sqrt{\class{sym-u}{u}^2 + (\class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega})^2}$, and local Reynolds numbers $\class{sym-res}{\mathrm{Re}_s} = 2\class{sym-rho}{\rho} \class{sym-us}{U_s} \class{sym-h}{H}/\class{sym-mu}{\mu}$ and $\class{sym-rer}{\mathrm{Re}_r} = 2\class{sym-rho}{\rho} \class{sym-ur}{U_r} \class{sym-h}{H}/\class{sym-mu}{\mu}$:
 
@@ -124,7 +124,7 @@ $$
 \end{aligned}
 $$
 
-with `relative_roughness` $= \class{sym-er}{e_r} / \class{sym-h}{H}$ on the rotor and `stator_relative_roughness` $= \class{sym-es}{e_s} / \class{sym-h}{H}$ on the stator.
+with `relative_roughness` $= \class{sym-er}{e_r} / \bar{H}$ on the rotor and `stator_relative_roughness` $= \class{sym-es}{e_s} / \bar{H}$ on the stator (referenced to the mean clearance $\bar{H} = \tfrac{1}{2}(H_{\text{in}} + H_{\text{out}})$ and evaluated at the local clearance $\class{sym-h}{H}$ as $e/\class{sym-h}{H}$ in both the steady flow and the perturbation).
 
 ```{raw} html
 <figure class="figure-card">
@@ -262,19 +262,19 @@ $$
 \end{aligned}
 $$
 
-### 3.1 Centered Steady Base Flow (`_HolePatternFlow.base_rhs`, lines 815–841)
+### 3.1 Centered Steady Base Flow (`_HolePatternFlow.base_rhs`, lines 896–923)
 
-When the rotor is centered and steady ($\partial_t = 0$, $\partial_\theta = 0$, $h = H = \text{const}$, prime $(\cdot)' \equiv d/dz$), continuity immediately integrates to constant axial mass flux $\class{sym-rho}{\rho}\class{sym-u}{u} = \class{sym-g}{G}$. Choosing $(\class{sym-p}{p}, \class{sym-temp}{T}, \class{sym-w}{w})$ as the axial state variables and eliminating $u' = -(u/\rho)(\class{sym-rhop}{\rho_p} p' + \class{sym-rhot}{\rho_T} T')$ yields the coupled 1-D ODE system integrated over `nz` intervals by classical RK4 (`_integrate`, lines 843–887):
+When the rotor is centered and steady ($\partial_t = 0$, $\partial_\theta = 0$, $h = H_0(\class{sym-z}{z}) = H_{\text{in}} + H_0'\class{sym-z}{z}$, prime $(\cdot)' \equiv d/dz$), continuity integrates to constant mass flow per unit circumference $q_m = \class{sym-rho}{\rho}\class{sym-u}{u} H_0(\class{sym-z}{z})$ (local mass flux $\class{sym-g}{G}(\class{sym-z}{z}) = q_m / H_0(\class{sym-z}{z})$). Choosing $(\class{sym-p}{p}, \class{sym-temp}{T}, \class{sym-w}{w})$ as the axial state variables and eliminating $u' = -(u/\rho)(\class{sym-rhop}{\rho_p} p' + \class{sym-rhot}{\rho_T} T') - u H_0' / H_0$ yields the coupled 1-D ODE system integrated over `nz` intervals by classical RK4 (`_integrate`, lines 925–975):
 
 $$
 \begin{aligned}
-\class{term-s3-swirl-lhs}{\class{sym-w}{w}'} &= \class{term-s3-swirl-rhs}{-\frac{\class{sym-taut}{\tau_\theta}}{\class{sym-h}{H}\,\class{sym-g}{G}}}, \\
-\class{term-s3-ax-lhs}{\left(1 - \class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}\right) \class{sym-p}{p}' - \class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}\, \class{sym-temp}{T}'} &= \class{term-s3-ax-rhs}{-\frac{\class{sym-taux}{\tau_x}}{\class{sym-h}{H}}}, \\
-\class{term-s3-en-lhs}{\left(\class{sym-hp}{h_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\right) \class{sym-p}{p}' + \left(\class{sym-cp}{c_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right) \class{sym-temp}{T}'} &= \class{term-s3-en-rhs}{-\frac{\class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-taurt}{\tau_{r\theta}}}{\class{sym-h}{H}\,\class{sym-g}{G}} - \class{sym-w}{w}\class{sym-w}{w}'}.
+\class{term-s3-swirl-lhs}{\class{sym-w}{w}'} &= \class{term-s3-swirl-rhs}{-\frac{\class{sym-taut}{\tau_\theta}}{q_m}}, \\
+\class{term-s3-ax-lhs}{\left(1 - \class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}\right) \class{sym-p}{p}' - \class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}\, \class{sym-temp}{T}'} &= \class{term-s3-ax-rhs}{-\frac{\class{sym-taux}{\tau_x}}{\class{sym-h}{H_0}}} + \class{sym-rho}{\rho}\class{sym-u}{u}^2 \frac{H_0'}{\class{sym-h}{H_0}}, \\
+\class{term-s3-en-lhs}{\left(\class{sym-hp}{h_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhop}{\rho_p}}{\class{sym-rho}{\rho}}\right) \class{sym-p}{p}' + \left(\class{sym-cp}{c_p} - \frac{\class{sym-u}{u}^2 \class{sym-rhot}{\rho_T}}{\class{sym-rho}{\rho}}\right) \class{sym-temp}{T}'} &= \class{term-s3-en-rhs}{-\frac{\class{sym-r}{R}\class{sym-omega}{\omega}\,\class{sym-taurt}{\tau_{r\theta}}}{q_m} - \class{sym-w}{w}\class{sym-w}{w}'} + \class{sym-u}{u}^2 \frac{H_0'}{\class{sym-h}{H_0}}.
 \end{aligned}
 $$
 
-The walls are adiabatic; the spinning rotor does windage work $-\class{sym-r}{R}\class{sym-omega}{\omega}\class{sym-taurt}{\tau_{r\theta}}/(\class{sym-h}{H}\class{sym-g}{G})$ per unit mass on the gas (positive whenever $\class{sym-w}{w} < \class{sym-r}{R}\class{sym-omega}{\omega}$, because $\class{sym-taurt}{\tau_{r\theta}} \propto \class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega} < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
+When clearance is uniform ($H_0' = 0$, $q_m = \class{sym-h}{H}\class{sym-g}{G}$), the area-change terms vanish. For convergent taper ($H_{\text{in}} > H_{\text{out}}$, $H_0' < 0$), the area-change acceleration carries higher pressure further along the land and increases static Lomakin direct stiffness $\class{sym-kxx}{K(0)}$ {cite}`nelson1985rotordynamic`. The walls are adiabatic; the spinning rotor does windage work $-\class{sym-r}{R}\class{sym-omega}{\omega}\class{sym-taurt}{\tau_{r\theta}}/q_m$ per unit mass on the gas (positive whenever $\class{sym-w}{w} < \class{sym-r}{R}\class{sym-omega}{\omega}$, because $\class{sym-taurt}{\tau_{r\theta}} \propto \class{sym-w}{w} - \class{sym-r}{R}\class{sym-omega}{\omega} < 0$). Notice that all thermodynamic subscripts in Section 3 ($\class{sym-rhop}{\rho_p}, \class{sym-rhot}{\rho_T}, \class{sym-hp}{h_p}, \class{sym-cp}{c_p}$) are partial derivatives with respect to **$(p, T)$**, matching the RK4 state vector $(p, T, w)$.
 
 <details class="deriv-drawer">
 <summary class="deriv-summary"><span><span class="deriv-chev">▸</span>Show 3-step derivation: from the 4 control-volume laws to the (p', T', w') RK4 system &amp; Mach-1 choking</span><span class="pill-badge">holepattern_seal.py:828–841</span></summary>
@@ -429,7 +429,7 @@ $$
 </div>
 </details>
 
-At each station `i`, `_march()` (`holepattern_seal.py:1438–1616`) rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{d\class{sym-z}{z}} = \class{sym-rhs}{\mathbf{r}}(i, \class{sym-bigomega}{\Omega})$ and integrates from $\class{sym-z}{z}=0$ to $\class{sym-z}{z}=\class{sym-l}{L}$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\class{sym-tau}{\tau}/\partial \class{sym-h}{H}, \partial\class{sym-tau}{\tau}/\partial\class{sym-rho}{\rho}, \partial\class{sym-tau}{\tau}/\partial\class{sym-mu}{\mu}, \partial\class{sym-tau}{\tau}/\partial \class{sym-u}{u}, \partial\class{sym-tau}{\tau}/\partial \class{sym-w}{w})$ are computed once per station by central differences (`_shear_derivatives`, lines 1413–1436).
+At each station `i`, `_march()` (`holepattern_seal.py:1539–1719`) evaluates the local base clearance $H_0(z_i)$ (retaining the taper derivatives $(H_0 u_0)' = H_0 u_0' + H_0' u_0$, $(H_0 \rho_0)' = H_0 \rho_0' + H_0' \rho_0$, and $(\rho_0 u_0)'$ in continuity while keeping cell storage $\class{sym-hd}{H_d}\class{sym-kappas}{\kappa_s}\partial_t \class{sym-p1}{p_1}$ unchanged), rearranges the axial derivatives into a compact **$4\times 4$ linear system** $\class{sym-cof}{\mathbf{C}_{\text{of}}}(i)\,\frac{d\class{sym-xvec}{X}}{d\class{sym-z}{z}} = \class{sym-rhs}{\mathbf{r}}(i, \class{sym-bigomega}{\Omega})$, and integrates from $\class{sym-z}{z}=0$ to $\class{sym-z}{z}=\class{sym-l}{L}$ with **Heun's method** across all whirl frequencies in one vectorized batch. The shear sensitivities $(\partial\class{sym-tau}{\tau}/\partial \class{sym-h}{H}, \partial\class{sym-tau}{\tau}/\partial\class{sym-rho}{\rho}, \partial\class{sym-tau}{\tau}/\partial\class{sym-mu}{\mu}, \partial\class{sym-tau}{\tau}/\partial \class{sym-u}{u}, \partial\class{sym-tau}{\tau}/\partial \class{sym-w}{w})$ are computed once per station at $H_0(z_i)$ by central differences (`_shear_derivatives`, lines 1514–1537).
 
 ### Two-Point Boundary Relations (`_boundary_relations` & `forces`, lines 1618–1735)
 
@@ -538,12 +538,12 @@ Element               (ross/element.py)
 
 | Stage / Object | Key Methods & Responsibility | Source Lines |
 |---|---|---|
-| **Friction lookup** | `BLASIUS_LITERATURE_DATA`, `estimate_hole_pattern_blasius()` — $\log f_s$ IDW² lookup & clamping | `holepattern_seal.py:32–320` |
-| **Base-state data** | `HolePatternBaseState` — `p, T, rho, u, w, mach2, leakage, choked, choke_location, p2, p5` | `holepattern_seal.py:343–431` |
-| **Solver entry** | `HolePatternSolver` — `solve`, `solve_row`, `solve_grid`, `base_state`, `shear`, `_solve_base` | `holepattern_seal.py:433–794` |
-| **Steady RK4 & choke** | `_HolePatternFlow` — `base_rhs`, `_integrate`, `_isentropic_flux_pressure`, `entrance`, `exit_pressure`, `exit_flux_ratio`, `base_state` | `holepattern_seal.py:796–1392` |
-| **Perturbation & forces** | `_station_tables`, `_shear_derivatives`, `_march` (Heun), `_boundary_relations`, `forces`, `coefficients` | `holepattern_seal.py:1394–1770` |
-| **Element & calibration** | `HolePatternSeal.__init__` (friction resolution, parallel speed pool) and `HolePatternSeal.from_leakage()` | `holepattern_seal.py:1773–2593` |
+| **Friction lookup** | `BLASIUS_LITERATURE_DATA`, `estimate_hole_pattern_blasius()` — $\log f_s$ IDW² lookup & clamping | `holepattern_seal.py:32–362` |
+| **Base-state data** | `HolePatternBaseState` — `clearance, p, T, rho, u, w, mach2, leakage, choked, choke_location, p2, p5` | `holepattern_seal.py:384–479` |
+| **Solver entry** | `HolePatternSolver` — `solve`, `solve_row`, `solve_grid`, `base_state`, `clearance_at`, `shear`, `_solve_base` | `holepattern_seal.py:481–875` |
+| **Steady RK4 & choke** | `_HolePatternFlow` — `base_rhs`, `_integrate`, `_isentropic_flux_pressure`, `entrance`, `exit_pressure`, `exit_flux_ratio`, `base_state` | `holepattern_seal.py:877–1493` |
+| **Perturbation & forces** | `_station_tables`, `_shear_derivatives`, `_march` (Heun), `_boundary_relations`, `forces`, `coefficients` | `holepattern_seal.py:1495–1878` |
+| **Element & calibration** | `HolePatternSeal.__init__` (taper & friction resolution, parallel speed pool) and `HolePatternSeal.from_leakage()` | `holepattern_seal.py:1881–2733` |
 
 `seal.p[k]` stores `nz + 4` pressures $[\class{sym-pin}{p_{\text{in}}}, \class{sym-p2}{p_2}, \class{sym-p3}{p_0} \ldots \class{sym-p4}{p_{nz}}, \class{sym-p5}{p_5}]$ for `plot_pressure_distribution()`.
 
@@ -679,7 +679,7 @@ fig.show()</textarea>
 - **Ideal-gas viscosity (M5):** The Sutherland fit at inlet pressure over 260–380 K can have a pole ($\class{sym-suths}{S} < 0$) for dense gases, and $\class{sym-gammagas}{\gamma = c_p/c_v}$ at the real inlet state governs the gap between `"ideal"` and `"real"` predictions.
 - **Cell thermodynamics:** Cells are compressed isentropically ($\class{sym-kappas}{\kappa_s}$) and exchange gas at local total enthalpy; isothermal cell compression {cite}`kleynhans1996acoustic` gives lower stiffness and damping.
 - **Exit recovery & near-choke band:** Only axial kinetic energy is recovered before the exit loss. Within roughly $10^{-3}$ of the choked $\class{sym-p5}{p_5}$, an unchoked seal switches to the sonic-exit perturbation row, causing a small step at the band edge.
-- **Single-phase scope & real-gas guards:** Constant clearance and single-phase gas only. The raised floor (isentrope 5 K colder) is conservative, mixture guards sample the cold edge at pressure nodes, near-critical splines can lose thermodynamic stability, and HEOS viscosity fails at some cold, dense natural-gas states (REFPROP builds them).
+- **Geometry & single-phase scope:** Linear axial clearance profiles (`inlet_clearance` to `outlet_clearance`) and single-phase gas only; nonlinear (e.g., stepped or parabolic) clearance profiles are not modeled. The raised floor (isentrope 5 K colder) is conservative, mixture guards sample the cold edge at pressure nodes, near-critical splines can lose thermodynamic stability, and HEOS viscosity fails at some cold, dense natural-gas states (REFPROP builds them).
 
 ---
 

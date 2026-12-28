@@ -41,7 +41,7 @@ results = rotor.run_clearance_analysis(
 - `probes` (list of `Probe`): `Amax` is the largest peak-to-peak amplitude over these probes between `Nma` and `Nmc`
 - `mode` (int): forward mode index; the unbalance amount and placement come from `rotor.api617_unbalance(mode, maximum_continuous_speed)`
 - `node`, `unbalance_magnitude`, `unbalance_phase`: pass all three to use an explicit unbalance instead of `mode`
-- Close-clearance locations are NOT passed: every bearing/seal element with a `radial_clearance` is used (fluid-film bearings, `LabyrinthSeal`, `HolePatternSeal`, or `BearingElement`/`SealElement` built with `radial_clearance=`). The diametral clearance is `2 * radial_clearance`.
+- Close-clearance locations are NOT passed: every bearing/seal element with a `radial_clearance` is used (fluid-film bearings, `LabyrinthSeal`, `HolePatternSeal`, or `BearingElement`/`SealElement` built with `radial_clearance=`). The diametral clearance is `2 * radial_clearance` (or `2 * min(inlet_clearance, outlet_clearance)` for a tapered `HolePatternSeal`).
 
 ## Procedure implemented
 
