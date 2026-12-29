@@ -2638,3 +2638,73 @@ def test_taper_api_units_blasius_from_leakage_save_load_and_clearance(tmp_path):
             inlet_clearance=0.20e-3,
             outlet_clearance=-0.10e-3,
         )
+
+
+def test_solve_frequencies_caps_pool_workers(monkeypatch):
+    """Cap multiprocessing.Pool worker count to min(len(frequencies), os.cpu_count() or 1)."""
+    import multiprocessing
+    import os
+
+    from ross.seals.solver_tools import solve_frequencies
+
+    recorded_processes = []
+
+    class FakePool:
+        def __init__(self, processes=None):
+            recorded_processes.append(processes)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def map(self, func, iterable):
+            return [func(item) for item in iterable]
+
+    monkeypatch.setattr(multiprocessing, "Pool", FakePool)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+
+    def double(x):
+        return 2.0 * x
+
+    # Below or at parallel_threshold: sequential, no pool created
+    assert solve_frequencies(double, [1.0, 2.0, 3.0, 4.0], parallel_threshold=4) == [
+        2.0,
+        4.0,
+        6.0,
+        8.0,
+    ]
+    assert recorded_processes == []
+
+    # Above threshold with fewer frequencies than CPUs: cap to len(frequencies)
+    assert solve_frequencies(
+        double, [1.0, 2.0, 3.0, 4.0, 5.0], parallel_threshold=4
+    ) == [2.0, 4.0, 6.0, 8.0, 10.0]
+    assert recorded_processes == [5]
+
+    # More frequencies than CPUs: cap to os.cpu_count()
+    freqs = [float(i) for i in range(12)]
+    assert solve_frequencies(double, freqs, parallel_threshold=4) == [
+        2.0 * x for x in freqs
+    ]
+    assert recorded_processes == [5, 8]
+
+    # Fallback when os.cpu_count() returns None
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    assert solve_frequencies(double, [1.0, 2.0, 3.0], parallel_threshold=1) == [
+        2.0,
+        4.0,
+        6.0,
+    ]
+    assert recorded_processes == [5, 8, 1]
+
+    # Iterable (generator) input and empty input
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    assert solve_frequencies(
+        double, (float(i) for i in range(5)), parallel_threshold=2
+    ) == [0.0, 2.0, 4.0, 6.0, 8.0]
+    assert recorded_processes == [5, 8, 1, 5]
+
+    assert solve_frequencies(double, [], parallel_threshold=-1) == []
+    assert recorded_processes == [5, 8, 1, 5]

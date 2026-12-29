@@ -1,6 +1,7 @@
 """Shared helpers for the seal flow solvers."""
 
 import multiprocessing
+import os
 
 __all__ = ["solve_frequencies"]
 
@@ -8,7 +9,8 @@ __all__ = ["solve_frequencies"]
 def solve_frequencies(solve, frequencies, parallel_threshold):
     """Run a per-frequency solve, in parallel when it pays off.
 
-    Uses a multiprocessing pool when the number of frequencies exceeds
+    Uses a multiprocessing pool with ``min(len(frequencies), os.cpu_count()
+    or 1)`` workers when the number of frequencies exceeds
     ``parallel_threshold``; below that, sequential execution avoids the
     process spawn overhead.
 
@@ -27,7 +29,9 @@ def solve_frequencies(solve, frequencies, parallel_threshold):
     results : list
         One result per frequency, in input order.
     """
-    if len(frequencies) > parallel_threshold:
-        with multiprocessing.Pool() as pool:
+    frequencies = list(frequencies)
+    if frequencies and len(frequencies) > parallel_threshold:
+        workers = min(len(frequencies), os.cpu_count() or 1)
+        with multiprocessing.Pool(processes=workers) as pool:
             return pool.map(solve, frequencies)
     return [solve(frequency) for frequency in frequencies]
