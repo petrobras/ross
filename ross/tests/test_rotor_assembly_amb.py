@@ -74,7 +74,8 @@ def test_amb_time_response_initial_condition_is_unscaled():
 
 def test_run_time_response_amb_values():
     rotor = rotor_example_amb_simple()
-    t = np.arange(0, 2, 1e-6)
+    # First 10 samples at dt=1e-6 s are identical; AmbTimeResponse steps forward.
+    t = np.arange(0, 1e-3, 1e-6)
     F = np.zeros((len(t), rotor.ndof))
     speed = 0
 

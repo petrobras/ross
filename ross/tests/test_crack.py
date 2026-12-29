@@ -12,7 +12,7 @@ from ross import Q_, Probe, Crack
 from numpy.testing import assert_allclose
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def rotor():
     steel2 = rs.Material(name="Steel", rho=7850, E=2.17e11, Poisson=0.2992610837438423)
 
@@ -104,7 +104,7 @@ def test_crack_mayes(rotor):
     assert_allclose(crack.Kc, Kc, rtol=1e-6, atol=1e-7)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def run_crack_mayes(rotor):
     n1 = rotor.disk_elements[0].n
     n2 = rotor.disk_elements[1].n

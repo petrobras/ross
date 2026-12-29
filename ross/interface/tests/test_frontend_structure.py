@@ -13,6 +13,7 @@ the rotor).
 The behaviour is in `tests/js/`, importing the real modules. Here are the
 structural properties."""
 
+from collections import Counter
 import io
 import os
 import re
@@ -226,12 +227,12 @@ def test_no_function_is_left_unreachable():
             defined[found.group(1)] = module
 
     every_name = "\n".join(_text(m) for m in MODULES) + "\n" + _index()
+    counts = Counter(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)", every_name))
     orphans = []
     for name, module in sorted(defined.items()):
         if name in ACCEPTED_ORPHANS:
             continue
-        uses = len(re.findall(r"(?<![\w$.])%s(?![\w$])" % re.escape(name), every_name))
-        if uses <= 1:
+        if counts[name] <= 1:
             orphans.append("%s (%s)" % (name, module))
     assert orphans == [], "nobody calls: %s" % orphans
 

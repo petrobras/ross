@@ -1432,3 +1432,148 @@ def test_housing_save_load(multi_rotor_housing, tmp_path, suffix):
     assert loaded.link_nodes == multi_rotor_housing.link_nodes
     assert_allclose(loaded.K(0), multi_rotor_housing.K(0))
     assert_allclose(loaded.M(0), multi_rotor_housing.M(0))
+
+
+@pytest.mark.parametrize("contact_ratio", [1.2, 1.63, 2.0, 2.3])
+@pytest.mark.parametrize("orientation_angle", [0.0, 0.3])
+def test_square_varying_stiffness_matches_fourier_reference(
+    contact_ratio, orientation_angle
+):
+    """Compare vectorized square varying stiffness against a scalar Fourier sum.
+
+    Reference: the truncated Fourier series expansion of a square-wave mesh
+    stiffness with median plateau normalization (Kaplan et al., 2013;
+    Visnadi, 2022).
+    """
+    rotor1, rotor2 = gear_pair_rotors()
+    mesh = Mesh(
+        rotor1.disk_elements[0],
+        rotor2.disk_elements[0],
+        square_varying_stiffness={"enable": True, "amplitude_ratio": 0.275},
+        orientation_angle=orientation_angle,
+    )
+    n_teeth = mesh.driving_gear.n_teeth
+    theta_range = np.linspace(0.0, 2.0 * np.pi / n_teeth, 50)
+
+    kv_unit = []
+    for theta in theta_range:
+        kv = 0.0
+        for s in range(1, 102):
+            a_s = (
+                (-2.0 / (s * np.pi))
+                * np.sin(s * np.pi * (contact_ratio - 2.0 * orientation_angle))
+                * np.sin(s * np.pi * contact_ratio)
+            )
+            b_s = (
+                (-2.0 / (s * np.pi))
+                * np.cos(s * np.pi * (contact_ratio - 2.0 * orientation_angle))
+                * np.sin(s * np.pi * contact_ratio)
+            )
+            kv += a_s * np.sin(s * n_teeth * theta) + b_s * np.cos(s * n_teeth * theta)
+        kv_unit.append(kv)
+
+    mean_kv = np.mean(kv_unit)
+    below_vals = [-v for v in kv_unit if v < mean_kv]
+    above_vals = [v for v in kv_unit if v > mean_kv]
+    minus_med = np.median(below_vals) if below_vals else 0.0
+    plus_med = np.median(above_vals) if above_vals else 0.0
+
+    ka = mesh.stiffness * mesh.Ksq_ratio
+    expected = np.array(
+        [
+            mesh.stiffness
+            - 2.0
+            * ka
+            * (-minus_med if v < mean_kv else (plus_med if v > mean_kv else 0.0))
+            for v in kv_unit
+        ]
+    )
+
+    actual = mesh.get_square_varying_stiffness(theta_range, contact_ratio)
+    assert_allclose(actual, expected, rtol=1e-12)
+
+    actual_from_list = mesh.get_square_varying_stiffness(
+        list(theta_range), contact_ratio
+    )
+    assert_allclose(actual_from_list, actual, rtol=0, atol=0)
+
+    if contact_ratio == 2.0:
+        assert_allclose(actual, mesh.stiffness, rtol=1e-12)
+
+
+@pytest.mark.parametrize("orientation_angle", [0.0, 0.3])
+def test_generate_stiffness_table_square_matches_fourier_reference(orientation_angle):
+    """Compare the square stiffness table against single-cr evaluation and a scalar sum."""
+    rotor1, rotor2 = gear_pair_rotors()
+    mesh = Mesh(
+        rotor1.disk_elements[0],
+        rotor2.disk_elements[0],
+        square_varying_stiffness={"enable": True, "amplitude_ratio": 0.275},
+        orientation_angle=orientation_angle,
+    )
+    n_points = 25
+    theta_range, cr_range, table = mesh.generate_stiffness_table(
+        stiffness_type="square", n_points=n_points
+    )
+
+    assert table.shape == (n_points, n_points)
+    for j, cr in enumerate(cr_range):
+        col = mesh.get_square_varying_stiffness(theta_range, cr)
+        assert_allclose(table[:, j], col, rtol=1e-12)
+
+    n_teeth = mesh.driving_gear.n_teeth
+    ka = mesh.stiffness * mesh.Ksq_ratio
+    for j in (0, n_points // 2, n_points - 1):
+        cr = cr_range[j]
+        kv_unit = [
+            sum(
+                (-2.0 / (s * np.pi))
+                * np.sin(s * np.pi * cr)
+                * (
+                    np.sin(s * np.pi * (cr - 2.0 * orientation_angle))
+                    * np.sin(s * n_teeth * theta)
+                    + np.cos(s * np.pi * (cr - 2.0 * orientation_angle))
+                    * np.cos(s * n_teeth * theta)
+                )
+                for s in range(1, 102)
+            )
+            for theta in theta_range
+        ]
+        mean_kv = np.mean(kv_unit)
+        below_vals = [-v for v in kv_unit if v < mean_kv]
+        above_vals = [v for v in kv_unit if v > mean_kv]
+        minus_med = np.median(below_vals) if below_vals else 0.0
+        plus_med = np.median(above_vals) if above_vals else 0.0
+        expected = np.array(
+            [
+                mesh.stiffness
+                - 2.0
+                * ka
+                * (-minus_med if v < mean_kv else (plus_med if v > mean_kv else 0.0))
+                for v in kv_unit
+            ]
+        )
+        assert_allclose(table[:, j], expected, rtol=1e-12)
+
+
+def test_square_varying_stiffness_degenerate_inputs_no_warnings():
+    """Verify constant, single-point, and empty inputs do not warn on empty medians."""
+    import warnings
+
+    rotor1, rotor2 = gear_pair_rotors()
+    mesh = Mesh(
+        rotor1.disk_elements[0],
+        rotor2.disk_elements[0],
+        square_varying_stiffness={"enable": True, "amplitude_ratio": 0.275},
+    )
+    theta_range = np.linspace(0.0, 2.0 * np.pi / mesh.driving_gear.n_teeth, 20)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        stiff_zero_cr = mesh.get_square_varying_stiffness(theta_range, 0.0)
+        stiff_single = mesh.get_square_varying_stiffness([0.0], 1.5)
+        stiff_empty = mesh.get_square_varying_stiffness([], 1.5)
+
+    assert_allclose(stiff_zero_cr, mesh.stiffness, rtol=1e-12)
+    assert_allclose(stiff_single, [mesh.stiffness], rtol=1e-12)
+    assert stiff_empty.shape == (0,)

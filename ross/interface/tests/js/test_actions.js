@@ -7,7 +7,7 @@
 // introduce is the same one under a new name: a `data-action` nobody defined.
 // So the table is read against the HTML in both directions, every action is
 // pressed once, and the listener's rules are checked on plain objects.
-import { check, node, schemaResponse, shutDown } from './fake_dom.js';
+import { check, node, schemaResponse, shutDown, useFakeTimers } from './fake_dom.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -194,6 +194,7 @@ function openRotor() {
     state.editingIndex = -1;
     openProjectHistory(state.projectData);
 }
+const clock = useFakeTimers();
 for (const name of actionNames().filter(n => !LEFT_OUT.includes(n))) {
     const el = element(name === 'change-language' ? 'SELECT' : 'BUTTON', name,
         // `toggle-advanced` opens the block right after its button.
@@ -211,9 +212,10 @@ for (const name of actionNames().filter(n => !LEFT_OUT.includes(n))) {
         failures.push(name + ': ' + error.message);
     }
     // Let the ones that open the form finish before the rotor is replaced.
-    await new Promise(done => setTimeout(done, 20));
+    await clock.advance(20);
 }
-await new Promise(done => setTimeout(done, 200));
+await clock.advance(200);
+clock.restore();
 check('every action runs without throwing: ' + failures.join(' | '), failures.length === 0);
 
 // --- a row's position is a number -------------------------------------------------------

@@ -3881,11 +3881,12 @@ class Rotor(object):
 
         else:  # Option 3
             C1 = reduce_matrix(kwargs.get("C", rotor.C(speed_ref)))
+            C = C1 + C2 * speed_ref
             K1 = reduce_matrix(kwargs.get("K", rotor.K(speed_ref)))
 
             rotor_system = lambda step, **current_state: (
                 M,
-                C1 + C2 * speed_ref,
+                C,
                 K1,
                 forces(step, **current_state),
             )
