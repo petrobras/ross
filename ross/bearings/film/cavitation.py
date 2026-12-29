@@ -294,22 +294,36 @@ class CavitationGrid:
             self.face_couette >= 0.0, self.face_left, self.face_right
         )
         self.control_area = np.outer(width_x, width_z)
+        self._pressure_operator = None
+        self._fraction_operator = None
 
-        n = nx * nz
-        fl, fr, fu = self.face_left, self.face_right, self.face_upwind
-        k = self.face_conductance
-        rows = np.concatenate([fl, fl, fr, fr])
-        cols = np.concatenate([fl, fr, fl, fr])
-        vals = np.concatenate([k, -k, -k, k])
-        self.pressure_operator = sp.csr_matrix((vals, (rows, cols)), shape=(n, n))
-        b = self.face_couette
-        self.fraction_operator = sp.csr_matrix(
-            (
-                np.concatenate([b, -b]),
-                (np.concatenate([fl, fr]), np.concatenate([fu, fu])),
-            ),
-            shape=(n, n),
-        )
+    @property
+    def pressure_operator(self):
+        """Return the finite-volume diffusion operator on all nodes."""
+        if self._pressure_operator is None:
+            n = self.x.size * self.z.size
+            fl, fr, k = self.face_left, self.face_right, self.face_conductance
+            rows = np.concatenate([fl, fl, fr, fr])
+            cols = np.concatenate([fl, fr, fl, fr])
+            vals = np.concatenate([k, -k, -k, k])
+            self._pressure_operator = sp.csr_matrix((vals, (rows, cols)), shape=(n, n))
+        return self._pressure_operator
+
+    @property
+    def fraction_operator(self):
+        """Return the finite-volume Couette operator on all nodes."""
+        if self._fraction_operator is None:
+            n = self.x.size * self.z.size
+            fl, fr, fu = self.face_left, self.face_right, self.face_upwind
+            b = self.face_couette
+            self._fraction_operator = sp.csr_matrix(
+                (
+                    np.concatenate([b, -b]),
+                    (np.concatenate([fl, fr]), np.concatenate([fu, fu])),
+                ),
+                shape=(n, n),
+            )
+        return self._fraction_operator
 
     def face_flux(self, p, theta):
         """Return the mass flux through every face, positive from left to right.
@@ -423,7 +437,189 @@ def _fischer_burmeister(a, b):
     return phi, da, db
 
 
-def _newton_step(state, kp_ffs, kt_ffs, free, n, p_ref):
+class _SchurPattern:
+    """Reusable CSC Schur matrix ``kp_ffs @ diag(db) + kt_ffs @ diag(da)``."""
+
+    __slots__ = (
+        "indptr",
+        "indices",
+        "col_idx",
+        "kp_vals",
+        "kt_vals",
+        "_ncols",
+        "_nz_indptr",
+        "_matrix",
+    )
+
+    def __init__(self, indptr, indices, col_idx, kp_vals, kt_vals, shape):
+        self.indptr = indptr
+        self.indices = indices
+        self.col_idx = col_idx
+        self.kp_vals = kp_vals
+        self.kt_vals = kt_vals
+        self._ncols = shape[1]
+        self._nz_indptr = np.zeros(self._ncols + 1, dtype=indptr.dtype)
+        self._matrix = sp.csc_matrix(
+            (np.empty(indices.size, dtype=float), indices, indptr),
+            shape=shape,
+            copy=False,
+        )
+        self._matrix.has_canonical_format = True
+
+    def assemble(self, db, da):
+        """Update and return the CSC Schur matrix for derivatives ``(db, da)``."""
+        data = self.kp_vals * db[self.col_idx] + self.kt_vals * da[self.col_idx]
+        nz = data != 0.0
+        mat = self._matrix
+        if np.all(nz):
+            mat.data = data
+            mat.indices = self.indices
+            mat.indptr = self.indptr
+        else:
+            counts = np.bincount(self.col_idx[nz], minlength=self._ncols)
+            indptr = self._nz_indptr
+            indptr[0] = 0
+            np.cumsum(counts, out=indptr[1:])
+            mat.data = data[nz]
+            mat.indices = self.indices[nz]
+            mat.indptr = indptr
+        return mat
+
+
+def _build_schur_pattern(kp_ffs, kt_ffs):
+    """Build the union CSC sparsity pattern and aligned values of ``kp_ffs`` and ``kt_ffs``."""
+    kp = kp_ffs.tocsc()
+    kt = kt_ffs.tocsc()
+    if not kp.has_canonical_format:
+        kp.sum_duplicates()
+        kp.sort_indices()
+    if not kt.has_canonical_format:
+        kt.sum_duplicates()
+        kt.sort_indices()
+    nrows, ncols = kp.shape
+    if (
+        kp.indptr.shape == kt.indptr.shape
+        and np.array_equal(kp.indptr, kt.indptr)
+        and np.array_equal(kp.indices, kt.indices)
+    ):
+        indptr = kp.indptr
+        indices = kp.indices
+        kp_vals = kp.data
+        kt_vals = kt.data
+    else:
+        kp_pat = sp.csc_matrix(
+            (np.ones(kp.nnz, dtype=np.int8), kp.indices, kp.indptr),
+            shape=kp.shape,
+            copy=False,
+        )
+        kt_pat = sp.csc_matrix(
+            (np.ones(kt.nnz, dtype=np.int8), kt.indices, kt.indptr),
+            shape=kt.shape,
+            copy=False,
+        )
+        union = (kp_pat + kt_pat).tocsc()
+        union.sort_indices()
+        indptr = union.indptr
+        indices = union.indices
+        u_cols = np.repeat(np.arange(ncols, dtype=np.int64), np.diff(indptr))
+        u_keys = u_cols * nrows + indices
+        kp_vals = np.zeros(union.nnz, dtype=float)
+        if kp.nnz:
+            kp_cols = np.repeat(np.arange(ncols, dtype=np.int64), np.diff(kp.indptr))
+            kp_vals[np.searchsorted(u_keys, kp_cols * nrows + kp.indices)] = kp.data
+        kt_vals = np.zeros(union.nnz, dtype=float)
+        if kt.nnz:
+            kt_cols = np.repeat(np.arange(ncols, dtype=np.int64), np.diff(kt.indptr))
+            kt_vals[np.searchsorted(u_keys, kt_cols * nrows + kt.indices)] = kt.data
+    col_idx = np.repeat(np.arange(ncols, dtype=np.intp), np.diff(indptr))
+    return _SchurPattern(indptr, indices, col_idx, kp_vals, kt_vals, kp.shape)
+
+
+def _free_operators(grid, free):
+    """Assemble aligned free-node CSC operators and Dirichlet boundary flux from faces."""
+    n = free.size
+    nf = int(np.count_nonzero(free))
+    free_id = np.full(n, -1, dtype=np.int32)
+    free_id[free] = np.arange(nf, dtype=np.int32)
+
+    fl = grid.face_left
+    fr = grid.face_right
+    fu = grid.face_upwind
+    k = grid.face_conductance
+    b = grid.face_couette
+
+    ul = free_id[fl]
+    ur = free_id[fr]
+    uu = free_id[fu]
+    l_free = ul >= 0
+    r_free = ur >= 0
+    both_free = l_free & r_free
+
+    diag_p = np.bincount(ul[l_free], k[l_free], minlength=nf) + np.bincount(
+        ur[r_free], k[r_free], minlength=nf
+    )
+    bl = ul[both_free]
+    br = ur[both_free]
+    bk = -k[both_free]
+
+    is_left_up = fu == fl
+    m_dl = l_free & is_left_up
+    m_dr = r_free & (~is_left_up)
+    diag_t = np.bincount(ul[m_dl], b[m_dl], minlength=nf) - np.bincount(
+        ur[m_dr], b[m_dr], minlength=nf
+    )
+
+    b_both = b[both_free]
+    up_left_both = is_left_up[both_free]
+    kt_lr = np.where(up_left_both, 0.0, b_both)
+    kt_rl = np.where(up_left_both, -b_both, 0.0)
+
+    p_bc = grid.pressure_bc.ravel()
+    th_in = grid.film_fraction_in.ravel()
+    bc_rhs = np.zeros(nf, dtype=float)
+    m_ld = l_free & (~r_free)
+    m_rd = r_free & (~l_free)
+    if np.any(m_ld):
+        bc_rhs -= np.bincount(ul[m_ld], k[m_ld] * p_bc[fr[m_ld]], minlength=nf)
+    if np.any(m_rd):
+        bc_rhs -= np.bincount(ur[m_rd], k[m_rd] * p_bc[fl[m_rd]], minlength=nf)
+    u_dir = uu < 0
+    m_tld = l_free & u_dir
+    m_trd = r_free & u_dir
+    if np.any(m_tld):
+        bc_rhs += np.bincount(ul[m_tld], b[m_tld] * th_in[fu[m_tld]], minlength=nf)
+    if np.any(m_trd):
+        bc_rhs -= np.bincount(ur[m_trd], b[m_trd] * th_in[fu[m_trd]], minlength=nf)
+
+    diag_idx = np.arange(nf, dtype=np.int32)
+    rows = np.concatenate([diag_idx, bl, br])
+    cols = np.concatenate([diag_idx, br, bl])
+    kp_raw = np.concatenate([diag_p, bk, bk])
+    kt_raw = np.concatenate([diag_t, kt_lr, kt_rl])
+
+    key = cols.astype(np.int64) * nf + rows
+    order = np.argsort(key)
+    key = key[order]
+    rows = rows[order]
+    cols = cols[order]
+    kp_raw = kp_raw[order]
+    kt_raw = kt_raw[order]
+
+    if key.size > 1 and np.any(key[1:] == key[:-1]):
+        starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
+        rows = rows[starts]
+        cols = cols[starts]
+        kp_raw = np.add.reduceat(kp_raw, starts)
+        kt_raw = np.add.reduceat(kt_raw, starts)
+
+    counts = np.bincount(cols, minlength=nf)
+    indptr = np.empty(nf + 1, dtype=np.int32)
+    indptr[0] = 0
+    np.cumsum(counts, out=indptr[1:])
+    return indptr, rows, cols, kp_raw, kt_raw, bc_rhs, nf
+
+
+def _newton_step(state, kp_ffs, kt_ffs, free, n, p_ref, schur_pattern=None):
     """Return the Fischer-Burmeister-Newton step ``(dp, dtheta)`` or None.
 
     Per free node, the linearised ``phi + da da_ + db db_ = 0`` is solved by
@@ -434,7 +630,9 @@ def _newton_step(state, kp_ffs, kt_ffs, free, n, p_ref):
     norm2 = da * da + db * db
     delta_a0 = -phi * da / norm2
     delta_b0 = -phi * db / norm2
-    schur = (kp_ffs @ sp.diags(db) + kt_ffs @ sp.diags(da)).tocsc()
+    if schur_pattern is None:
+        schur_pattern = _build_schur_pattern(kp_ffs, kt_ffs)
+    schur = schur_pattern.assemble(db, da)
     rhs = -mass - kp_ffs @ delta_a0 + kt_ffs @ delta_b0
     try:
         t = splu(schur).solve(rhs)
@@ -537,39 +735,43 @@ def solve_elrod_adams(
     dirichlet = grid.dirichlet.ravel()
     free = ~dirichlet
     n = dirichlet.size
-    kp = grid.pressure_operator
-    kt = grid.fraction_operator
-    kp_ff = kp[free][:, free].tocsc()
-    kp_f = kp[free]
-    kt_f = kt[free]
-
-    p = np.where(dirichlet, grid.pressure_bc.ravel(), 0.0)
-    theta = np.where(dirichlet, grid.film_fraction_in.ravel(), 1.0)
-    if p_init is None:
-        rhs = -(kp_f @ p + kt_f @ theta)
-        p[free] = np.maximum(splu(kp_ff).solve(rhs), p_cav)
-    else:
-        p[free] = grid._nodal(p_init, "p_init").ravel()[free]
-    if theta_init is not None:
-        theta[free] = grid._nodal(theta_init, "theta_init").ravel()[free]
-
     span = np.ptp(grid.x) if grid.period is None else grid.period
     width = grid.control_area.sum() / span
     q_ref = width * (
         np.max(np.abs(grid.couette * grid.h)) + np.max(grid.diffusion) * p_ref / span
     )
 
+    indptr, indices, col_idx, kp_raw, kt_raw, bc_rhs, nf = _free_operators(grid, free)
+    kp_vals = kp_raw * (p_ref / q_ref)
+    kt_vals = kt_raw / q_ref
+    bc_rhs_q = bc_rhs / q_ref
+    kp_ffs = sp.csc_matrix((kp_vals, indices, indptr), shape=(nf, nf), copy=False)
+    kp_ffs.has_canonical_format = True
+    kt_ffs = sp.csc_matrix((kt_vals, indices, indptr), shape=(nf, nf), copy=False)
+    kt_ffs.has_canonical_format = True
+    schur_pattern = _SchurPattern(indptr, indices, col_idx, kp_vals, kt_vals, (nf, nf))
+
+    p = np.where(dirichlet, grid.pressure_bc.ravel(), 0.0)
+    theta = np.where(dirichlet, grid.film_fraction_in.ravel(), 1.0)
+    if p_init is None:
+        rhs = -(kt_ffs @ np.ones(nf) + bc_rhs_q)
+        p[free] = np.maximum(p_ref * splu(kp_ffs).solve(rhs), p_cav)
+    else:
+        p[free] = grid._nodal(p_init, "p_init").ravel()[free]
+    if theta_init is not None:
+        theta[free] = grid._nodal(theta_init, "theta_init").ravel()[free]
+
     def residual(p, theta):
-        mass = (kp_f @ p + kt_f @ theta) / q_ref
-        phi, da, db = _fischer_burmeister((p[free] - p_cav) / p_ref, 1.0 - theta[free])
+        pf = p[free]
+        tf = theta[free]
+        mass = kp_ffs @ (pf / p_ref) + kt_ffs @ tf + bc_rhs_q
+        phi, da, db = _fischer_burmeister((pf - p_cav) / p_ref, 1.0 - tf)
         return mass, phi, da, db
 
     mass, phi, da, db = residual(p, theta)
     merit = 0.5 * (mass @ mass + phi @ phi)
     record = ConvergenceRecord("elrod_adams")
     record.residual_history.append(max(np.max(np.abs(mass)), np.max(np.abs(phi))))
-    kp_ffs = (kp_ff * (p_ref / q_ref)).tocsc()
-    kt_ffs = (kt_f[:, free] / q_ref).tocsc()
     best = (p, theta, mass, phi, da, db, merit)
     stalled = 0
     active_set = False
@@ -592,7 +794,7 @@ def solve_elrod_adams(
             state = (p, theta, mass, a_min, da_min, db_min, merit)
         else:
             state = (p, theta, mass, phi, da, db, merit)
-        step_state = _newton_step(state, kp_ffs, kt_ffs, free, n, p_ref)
+        step_state = _newton_step(state, kp_ffs, kt_ffs, free, n, p_ref, schur_pattern)
         if step_state is None:
             record.reason = "singular"
             break

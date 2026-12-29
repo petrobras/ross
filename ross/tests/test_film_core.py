@@ -512,12 +512,27 @@ def _result_line(code):
     return lines[0]
 
 
-def test_importing_the_core_compiles_nothing():
+@pytest.fixture(scope="module")
+def film_import_signature_counts():
+    """Return JIT signature counts right after importing ``ross.bearings.film``."""
     code = (
-        "import ross.bearings.film, ross.bearings.film.lubricant as m;"
-        "print('RESULT', len(m.exponential_viscosity_jit.signatures))"
+        "import ross.bearings.film, ross.bearings.film.lubricant as m, "
+        "ross.bearings.film._kernels as k, ross.bearings.film.energy as e;"
+        "lub = len(m.exponential_viscosity_jit.signatures);"
+        "fe = sum(len(getattr(k, n).signatures) for n in "
+        "('assemble_band', 'assemble_vector', 'apply_elements', 'band_matvec', "
+        "'restrict_band', 'gauss_values', 'projected_sor'));"
+        "en = sum(len(getattr(e, n).signatures) for n in "
+        "('_assemble_station', '_assemble_station_rhs', '_compute_wall_heat'));"
+        "print('RESULT', lub, fe, en)"
     )
-    assert _result_line(code) == "0"
+    lub, fe, en = (int(v) for v in _result_line(code).split())
+    return {"lubricant": lub, "fe_kernels": fe, "energy": en}
+
+
+def test_importing_the_core_compiles_nothing(film_import_signature_counts):
+    assert film_import_signature_counts["lubricant"] == 0
+    assert film_import_signature_counts["energy"] == 0
 
 
 def test_importing_ross_does_not_load_the_core():
@@ -977,14 +992,8 @@ def test_frozen_and_frozen_partial_condensation():
         frozen_partial([K], [C], None, 2, [1], 0.0)
 
 
-def test_importing_fe_kernels_compiles_nothing():
-    code = (
-        "import ross.bearings.film as f, ross.bearings.film._kernels as k;"
-        "print('RESULT', sum(len(getattr(k, n).signatures) for n in "
-        "('assemble_band', 'assemble_vector', 'apply_elements', 'band_matvec', "
-        "'restrict_band', 'gauss_values', 'projected_sor')))"
-    )
-    assert _result_line(code) == "0"
+def test_importing_fe_kernels_compiles_nothing(film_import_signature_counts):
+    assert film_import_signature_counts["fe_kernels"] == 0
 
 
 def test_damped_newton_cap_nan_and_warning():
@@ -1996,3 +2005,225 @@ def test_merged_column_film_is_continuous_at_the_laminar_switch():
     # half way through the band: half the column correction
     half = column.merged(turbulent, blend=np.array([0.5 * COLUMN_TRANSITION, 0, 0, 0]))
     assert_allclose(half.couette[0], 0.5 + 0.5 * (column.couette[0] - 0.5))
+
+
+@pytest.mark.parametrize("walls", sorted(WALL_CASES))
+def test_march_rhs_only_assembly_matches_full_station_assembly(march_case_g, walls):
+    """RHS-only station assembly matches full ``_assemble_station`` entry-for-entry."""
+    c = march_case_g
+    pad, collar = WALL_CASES[walls]
+    system = film_energy.MarchedSystem(
+        c["mesh"],
+        c["h"],
+        c["p"],
+        c["speed"],
+        c["mu"],
+        c["rc"],
+        MARCH_K,
+        pad=pad,
+        collar=collar,
+    )
+    _, n1, n2, m = system._n
+    bw, N = system._bw, system._N
+    s1h, c1, s2h, c2 = system._s
+    Fth, Fr, Fe = system._fluxes
+    rng = np.random.default_rng(19)
+    T = 315.0 + 25.0 * rng.random((n2, n1, m))
+    t_in = 318.0 + 5.0 * rng.random((n1, m))
+    t_fresh = 310.0
+    pad_val = system._wall_values(None, system.pad)
+    col_val = system._wall_values(None, system.collar)
+    ab = np.zeros((3 * bw + 1, N), order="F")
+    b_full = np.zeros(N)
+    b_rhs = np.zeros(N)
+    for j in (0, 1, n2 // 2, n2 - 1):
+        film_energy._assemble_station(
+            j,
+            True,
+            Fth,
+            Fr,
+            Fe,
+            system._rcg,
+            system._keg,
+            system._source,
+            system._area,
+            system._hg,
+            system._deta,
+            system.eta,
+            c1,
+            s1h,
+            c2,
+            s2h,
+            T,
+            t_in,
+            t_fresh,
+            system._pad_code,
+            pad_val,
+            system._pad_coef,
+            system._col_code,
+            col_val,
+            system._col_coef,
+            bw,
+            ab,
+            b_full,
+        )
+        film_energy._assemble_station_rhs(
+            j,
+            Fth,
+            Fr,
+            system._rcg,
+            system._source,
+            system._area,
+            c2,
+            s2h,
+            T,
+            t_in,
+            t_fresh,
+            system._pad_code,
+            pad_val,
+            system._pad_coef,
+            system._col_code,
+            col_val,
+            system._col_coef,
+            b_rhs,
+        )
+        assert_allclose(b_rhs, b_full, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("walls", sorted(WALL_CASES))
+def test_march_reversed_flow_cached_lu_matches_full_reassembly(walls):
+    """Multi-sweep reversed-flow solve with cached LU and direct wall heat matches full reassembly."""
+    from scipy.linalg import lapack
+
+    R, width, L, U, mu = 100.0, 0.002, 0.05, 10.0, 0.03
+    mesh = StructuredMesh.sector(R - width / 2, R + width / 2, L / R, 5, 25)
+    problem = ReynoldsProblem(mesh, U / R, boundary={"inner": None, "outer": None})
+    h = 200e-6 - 150e-6 * mesh.s2_nodes * R / L
+    sol = problem.solve(h, mu)
+    pad, collar = WALL_CASES[walls]
+    system = film_energy.MarchedSystem(
+        mesh,
+        h,
+        sol.p,
+        U / R,
+        mu,
+        1.7e6,
+        MARCH_K,
+        pad=pad,
+        collar=collar,
+    )
+    assert system.reversed_flow
+
+    # First solve builds _lu; second solve exercises cached _lu from station 0 onward
+    first = system.solve(313.15, fresh_temperature=310.0)
+    second = system.solve(316.15, fresh_temperature=312.0)
+    assert first.record.converged and first.record.iterations >= 2
+    assert second.record.converged and second.record.iterations >= 2
+
+    # Independent reference: full station reassembly and _wall_residuals on every sweep
+    _, n1, n2, m = system._n
+    bw, N = system._bw, system._N
+    s1h, c1, s2h, c2 = system._s
+    Fth, Fr, Fe = system._fluxes
+    t_in = np.full((n1, m), 316.15)
+    t_fresh = 312.0
+    pad_val = system._wall_values(None, system.pad)
+    col_val = system._wall_values(None, system.collar)
+    T = np.ascontiguousarray(np.broadcast_to(t_in, (n2, n1, m)), dtype=float)
+    ab = np.zeros((3 * bw + 1, N), order="F")
+    b = np.zeros(N)
+    args = (
+        Fth,
+        Fr,
+        Fe,
+        system._rcg,
+        system._keg,
+        system._source,
+        system._area,
+        system._hg,
+        system._deta,
+        system.eta,
+        c1,
+        s1h,
+        c2,
+        s2h,
+    )
+    wall_args = (
+        system._pad_code,
+        pad_val,
+        system._pad_coef,
+        system._col_code,
+        col_val,
+        system._col_coef,
+    )
+
+    def full_sweep(stations=range(n2)):
+        for j in stations:
+            film_energy._assemble_station(
+                j, True, *args, T, t_in, t_fresh, *wall_args, bw, ab, b
+            )
+            lu, piv, info = lapack.dgbtrf(ab, bw, bw)
+            assert info == 0
+            x, info = lapack.dgbtrs(lu, bw, bw, b, piv)
+            assert info == 0
+            T[j] = x.reshape(m, n1).T
+
+    from ross.bearings.film.loops import anderson_fixed_point
+
+    lagged = system._lagged
+    backward = range(n2 - 1, -1, -1)
+
+    def g_ref(x):
+        T[lagged] = x
+        full_sweep()
+        full_sweep(backward)
+        return T[lagged].copy(), None, bool(np.all(np.isfinite(T)))
+
+    anderson_fixed_point(
+        g_ref,
+        T[lagged].copy(),
+        atol=system.atol,
+        depth=10,
+        max_iterations=system.max_sweeps,
+        relaxation=1.0,
+        name="march_ref",
+        warn=False,
+    )
+    q_pad_ref = np.zeros((n2, n1))
+    q_col_ref = np.zeros((n2, n1))
+    for j in range(n2):
+        film_energy._assemble_station(
+            j, False, *args, T, t_in, t_fresh, *wall_args, bw, ab, b
+        )
+        film_energy._wall_residuals(
+            ab, bw, b, T[j], system._area[j], q_pad_ref[j], q_col_ref[j]
+        )
+
+    T_rep = film_energy._centroids_to_nodes(
+        T, c2, np.asarray(mesh.s2, dtype=float), axis=0
+    )
+    T_rep = film_energy._centroids_to_nodes(
+        T_rep, c1, np.asarray(mesh.s1, dtype=float), axis=1
+    )
+    T_rep[0] = np.where(Fth[0] > 0.0, t_in, T_rep[0])
+    if system._pad_code == 0:
+        T_rep[:, :, 0] = pad_val
+    if system._col_code == 0:
+        T_rep[:, :, -1] = col_val
+    nodal_ref = np.empty((mesh.n_nodes, m))
+    nodal_ref[system._idx] = T_rep
+    qp_ref = np.empty(mesh.n_nodes)
+    qp_ref[system._idx] = q_pad_ref
+    qc_ref = np.empty(mesh.n_nodes)
+    qc_ref[system._idx] = q_col_ref
+
+    # Cancellation scale of A x - b on an adiabatic wall: O(eps * k * T / dy)
+    q_cond = (
+        MARCH_K
+        * float(np.max(second.temperature))
+        / float(np.min(h) * np.min(np.diff(system.eta)))
+    )
+    q_atol = 100.0 * np.finfo(float).eps * q_cond
+    assert_allclose(second.temperature, nodal_ref, rtol=0, atol=1e-13)
+    assert_allclose(second.heat_flux_pad, qp_ref, rtol=1e-13, atol=q_atol)
+    assert_allclose(second.heat_flux_collar, qc_ref, rtol=1e-13, atol=q_atol)
