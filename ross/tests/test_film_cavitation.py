@@ -550,7 +550,7 @@ def test_cycle_stops_as_stalled(monkeypatch):
     _, grid = slider(41, 0.5, 2.0e6)
     sign = [1.0]
 
-    def flip(state, kp_ffs, kt_ffs, free, n, p_ref):
+    def flip(state, kp_ffs, kt_ffs, free, n, p_ref, schur_pattern=None):
         sign[0] = -sign[0]
         dtheta = np.zeros(n)
         dtheta[free] = 0.25 * sign[0]
@@ -692,3 +692,96 @@ def test_journal_pad_grid_on_the_reynolds_nodes(film_fraction_in):
     h_face = 0.5 * (h[0] + h[1])
     expected = np.sum(0.5 * operating.speed_surface * h_face * control)
     assert_allclose(capacity, expected, rtol=1e-12)
+
+
+def test_schur_pattern_matches_sparse_diagonal_sum():
+    """Pre-aligned CSC Schur matrix matches ``(kp @ diag(db) + kt @ diag(da)).tocsc()``."""
+    import scipy.sparse as sp
+
+    from ross.bearings.film.cavitation import _build_schur_pattern, _free_operators
+
+    rng = np.random.default_rng(2025)
+    # Periodic 2-node x grid exercises duplicate-face merging in _free_operators
+    x2 = np.array([0.0, 0.5 * LX])
+    z2 = np.array([0.0, 0.01, 0.02])
+    h2 = np.full((2, 3), H0)
+    dir2 = np.zeros((2, 3), dtype=bool)
+    dir2[:, [0, -1]] = True
+    p_bc2 = np.zeros((2, 3))
+    p_bc2[0, 0] = 1e5
+    grid_periodic_2 = CavitationGrid(
+        x2, z2, h2, h2**3 / (12 * MU), U / 2, dir2, p_bc2, period=LX
+    )
+
+    _, grid_1d = slider(41, 0.5, 2.0e6)
+    x_pad = np.linspace(0.0, LX, 21)
+    z_pad = np.linspace(0.0, 0.05, 7)
+    h_pad = film(x_pad, 0.5)[:, None] * np.ones(z_pad.size)
+    edge = np.zeros(h_pad.shape, dtype=bool)
+    edge[[0, -1], :] = True
+    edge[:, [0, -1]] = True
+    grid_2d = CavitationGrid(
+        x_pad, z_pad, h_pad, h_pad**3 / (12 * MU), U / 2, edge, 1e5
+    )
+    grid_periodic = journal_grid(60, 11, 0.6)
+
+    for grid in (grid_1d, grid_2d, grid_periodic, grid_periodic_2):
+        free = ~grid.dirichlet.ravel()
+        kp_ref = grid.pressure_operator[free][:, free].tocsc()
+        kt_ref = grid.fraction_operator[free][:, free].tocsc()
+        indptr, indices, col_idx, kp_raw, kt_raw, bc_rhs, nf = _free_operators(
+            grid, free
+        )
+        kp_free = sp.csc_matrix((kp_raw, indices, indptr), shape=(nf, nf), copy=False)
+        kt_free = sp.csc_matrix((kt_raw, indices, indptr), shape=(nf, nf), copy=False)
+        assert_allclose(kp_free.toarray(), kp_ref.toarray(), rtol=1e-14, atol=1e-15)
+        assert_allclose(kt_free.toarray(), kt_ref.toarray(), rtol=1e-14, atol=1e-15)
+
+        p = np.where(
+            grid.dirichlet.ravel(),
+            grid.pressure_bc.ravel(),
+            rng.uniform(0.0, 1e5, grid.dirichlet.size),
+        )
+        theta = np.where(
+            grid.dirichlet.ravel(),
+            grid.film_fraction_in.ravel(),
+            rng.uniform(0.2, 1.0, grid.dirichlet.size),
+        )
+        res_ref = (
+            grid.pressure_operator[free] @ p + grid.fraction_operator[free] @ theta
+        )
+        res_free = kp_free @ p[free] + kt_free @ theta[free] + bc_rhs
+        assert_allclose(
+            res_free, res_ref, rtol=1e-13, atol=1e-15 * np.max(np.abs(res_ref) + 1.0)
+        )
+
+        pattern = _build_schur_pattern(kp_ref, kt_ref)
+        for trial in range(4):
+            da = rng.uniform(0.0, 1.0, nf)
+            db = rng.uniform(0.0, 1.0, nf)
+            if trial == 1:
+                da[::2] = 0.0
+            elif trial == 2:
+                db[1::2] = 0.0
+            elif trial == 3:
+                da[:] = 0.0
+                db[: nf // 2] = 0.0
+            expected = (kp_ref @ sp.diags(db) + kt_ref @ sp.diags(da)).tocsc()
+            got = pattern.assemble(db, da)
+            assert got.has_canonical_format
+            assert_allclose(got.toarray(), expected.toarray(), rtol=1e-14, atol=1e-15)
+
+    # Arbitrary CSC pair where kt has nonzeros outside kp's sparsity pattern
+    n = 15
+    kp_arb = sp.random(n, n, density=0.25, format="csc", random_state=rng)
+    kt_arb = sp.random(n, n, density=0.25, format="csc", random_state=rng)
+    pattern = _build_schur_pattern(kp_arb, kt_arb)
+    for da, db in (
+        (rng.uniform(-1.0, 1.0, n), rng.uniform(-1.0, 1.0, n)),
+        (np.zeros(n), rng.uniform(0.0, 1.0, n)),
+        (rng.uniform(0.0, 1.0, n), np.zeros(n)),
+    ):
+        expected = (kp_arb @ sp.diags(db) + kt_arb @ sp.diags(da)).tocsc()
+        got = pattern.assemble(db, da)
+        assert got.has_canonical_format
+        assert_allclose(got.toarray(), expected.toarray(), rtol=1e-14, atol=1e-15)

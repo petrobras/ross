@@ -11,7 +11,9 @@
 // Node has no WebGL and no three.js, which is itself a case worth pinning: the
 // 3D view has to say so on screen instead of throwing.
 import fs from 'node:fs';
-import { clearDom, disk, node, registerSelector } from './fake_dom.js';
+import { clearDom, disk, node, registerSelector, useFakeTimers } from './fake_dom.js';
+
+const clock = useFakeTimers();
 
 // The 3D view logs why it could not draw; kept here to check it did.
 const logged = [];
@@ -53,7 +55,7 @@ function check(description, condition) {
     if (condition) { ok++; console.log('  ok      ' + description); }
     else { failed++; console.log('  FAILED  ' + description); }
 }
-const settle = ms => new Promise(done => setTimeout(done, ms));
+const settle = ms => clock.advance(ms);
 
 function prepare() {
     clearDom();
