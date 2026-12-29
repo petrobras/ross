@@ -9,7 +9,7 @@
 // Hiding the list is a resize, so is hiding the sidebar, zooming the page or
 // dragging the window. What is checked is the layout that reaches Plotly after
 // one of them.
-import { check, node, shutDown } from './fake_dom.js';
+import { check, node, shutDown, useFakeTimers } from './fake_dom.js';
 
 const drawn = [];
 globalThis.Plotly = {
@@ -21,7 +21,8 @@ globalThis.Plotly = {
 const listeners = [];
 globalThis.addEventListener = (type, handler) => { if (type === 'resize') listeners.push(handler); };
 const resize = () => listeners.forEach(handler => handler());
-const wait = ms => new Promise(done => setTimeout(done, ms));
+const clock = useFakeTimers();
+const wait = ms => clock.advance(ms);
 
 // What ROSS answers: height 332, margins t:100 b:102, 1:1 on the y axis.
 let answer = 'figure';
