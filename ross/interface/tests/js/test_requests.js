@@ -3,7 +3,7 @@
 // With no cancellation, running a card several times fires several calls, and
 // the answer to an old configuration can arrive after the new one, overwriting
 // the right chart. A wrong result, with no error at all on screen.
-import { check, shutDown } from './fake_dom.js';
+import { check, shutDown, useFakeTimers } from './fake_dom.js';
 
 // --- a `fetch` that obeys the signal and never resolves by itself ------------
 const calls = [];
@@ -113,9 +113,12 @@ globalThis.fetch = async (path, options = {}) => {
     return { ok: true, json: async () => ({ status: 'success', plot_json: '{}' }) };
 };
 
+const clock = useFakeTimers();
 const { runJob } = await import('../../frontend/core/api.js');
 
-const chart = await runJob('card:3', '/run_analysis', { analysis_type: 'static' });
+const pendingChart = runJob('card:3', '/run_analysis', { analysis_type: 'static' });
+await clock.advance(250);
+const chart = await pendingChart;
 check('the chart arrives when the job is done', chart.status === 'success');
 check('the work was asked for once', trips[0].path === '/run_analysis');
 check('the payload still goes up whole', trips[0].body.analysis_type === 'static');
@@ -170,10 +173,12 @@ globalThis.fetch = async (path) => {
 
 const told = [];
 const barHeld = [];
-const finished = await runJob('card:7', '/run_analysis', {}, progress => {
+const pendingFinished = runJob('card:7', '/run_analysis', {}, progress => {
     told.push({ state: progress.state, ahead: progress.ahead });
     barHeld.push(workNow().length);
 });
+await clock.advance(250);
+const finished = await pendingFinished;
 check('the job finished', finished.status === 'success');
 check('the card was told it is waiting, and behind how many', told[0].ahead === 2);
 check('and then that it is being computed', told[1].state === 'running');
