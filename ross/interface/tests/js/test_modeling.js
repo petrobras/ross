@@ -6,7 +6,7 @@
 // miss that -- `projectData:` is a key of the state object, in the same file --
 // so the screen itself is exercised here.
 import { node, looseNode, clearDom, draggable, schemaResponse,
-         ELEMENT_SCHEMA_FIXTURE } from './fake_dom.js';
+         ELEMENT_SCHEMA_FIXTURE, useFakeTimers } from './fake_dom.js';
 
 const CATEGORIES = Object.keys(ELEMENT_SCHEMA_FIXTURE.categories);
 
@@ -193,6 +193,7 @@ check('the list became draggable', !!list && typeof list.options.onEnd === 'func
 
 requests = [];
 let errorOnDrag = null;
+const clock = useFakeTimers();
 // Sortable's `...DraggableIndex` pair, which counts rows only; see list.js for
 // what `oldIndex` counted when a form was open.
 try { list.options.onEnd({ oldDraggableIndex: 0, newDraggableIndex: 2 }); }
@@ -202,7 +203,8 @@ check('the order changed in the project',
           state.projectData.shafts.map(s => s.L).join(',') === '200,300,100');
 // `buildRotorLive` waits 600 ms before talking to the server: typing in a
 // field must not fire one request per keystroke.
-await new Promise(ready => setTimeout(ready, 700));
+await clock.advance(700);
+clock.restore();
 check('and the rotor was told to rebuild',
           requests.some(p => String(p).includes('/build_rotor')));
 

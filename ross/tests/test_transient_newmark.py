@@ -8,6 +8,7 @@ from ross.disk_element import DiskElement
 from ross.materials import steel
 from ross.rotor_assembly import Rotor
 from ross.shaft_element import ShaftElement
+from ross.utils import newmark
 
 
 @pytest.fixture
@@ -269,3 +270,83 @@ def test_for_var_speed_2(rotor2):
 
     assert_allclose(freq, 68.96552, rtol=1e-3, atol=1e-2)
     assert_allclose(abs_max, 0.000153, rtol=1e-3, atol=1e-6)
+
+
+@pytest.mark.parametrize("speed", [0.0, 100.0, 500.0])
+def test_newmark_cached_lu_matches_uncached_solve(rotor1, speed):
+    t = np.linspace(0.0, 0.25, 501)
+    F = np.zeros((len(t), rotor1.ndof))
+    dof_x = 2 * rotor1.number_dof
+    dof_y = dof_x + 1
+    F[:, dof_x] = 20.0 * np.cos(40.0 * t)
+    F[:, dof_y] = 20.0 * np.sin(40.0 * t)
+
+    M = rotor1.M()
+    C = rotor1.C(speed) + rotor1.G() * speed
+    K = rotor1.K(speed)
+    gamma = 0.5
+    beta = 0.25
+
+    # Reference: direct uncached step-by-step Newmark-beta solve (Newmark 1959).
+    y = np.zeros(rotor1.ndof)
+    ydot = np.zeros(rotor1.ndof)
+    y2dot = np.zeros(rotor1.ndof)
+    ref = np.zeros((len(t), rotor1.ndof))
+    for step in range(1, len(t)):
+        dt = t[step] - t[step - 1]
+        ydot_pred = ydot + (1.0 - gamma) * dt * y2dot
+        y_pred = y + dt * ydot + (0.5 - beta) * (dt**2) * y2dot
+        J = M + gamma * dt * C + beta * (dt**2) * K
+        y2dot = np.linalg.solve(J, F[step] - C @ ydot_pred - K @ y_pred)
+        ydot = ydot_pred + gamma * dt * y2dot
+        y = y_pred + beta * (dt**2) * y2dot
+        ref[step] = y
+
+    yout_cached = newmark(
+        lambda step, **state: (M, C, K, F[step]),
+        lambda step, **state: F[step],
+        t,
+        rotor1.ndof,
+        gamma=gamma,
+        beta=beta,
+    )
+    yout_rotor = rotor1.run_time_response(speed, F, t, method="newmark").yout
+
+    assert_allclose(yout_cached, ref, rtol=1e-11, atol=1e-14)
+    assert_allclose(yout_rotor, ref, rtol=1e-11, atol=1e-14)
+
+
+@pytest.mark.parametrize(
+    "force_scale, stiffness_variation",
+    [(20.0, 1.5), (1e-4, 0.01)],
+)
+def test_newmark_in_place_matrix_mutation(rotor1, force_scale, stiffness_variation):
+    t = np.linspace(0.0, 0.1, 201)
+    speed = 100.0
+    F = np.zeros((len(t), rotor1.ndof))
+    dof_x = 2 * rotor1.number_dof
+    dof_y = dof_x + 1
+    F[:, dof_x] = force_scale * np.cos(40.0 * t)
+    F[:, dof_y] = force_scale * np.sin(40.0 * t)
+
+    M = rotor1.M()
+    C = rotor1.C(speed) + rotor1.G() * speed
+    K_base = rotor1.K(speed)
+    K_inplace = K_base.copy()
+    k_id = id(K_inplace)
+
+    def system_inplace(step, **state):
+        scale = 1.0 + stiffness_variation * (1.0 - np.cos(25.0 * t[step]))
+        np.multiply(K_base, scale, out=K_inplace)
+        assert id(K_inplace) == k_id
+        return M, C, K_inplace, F[step]
+
+    def system_fresh(step, **state):
+        scale = 1.0 + stiffness_variation * (1.0 - np.cos(25.0 * t[step]))
+        return M, C, K_base * scale, F[step]
+
+    rhs = lambda step, **state: F[step]
+    yout_inplace = newmark(system_inplace, rhs, t, rotor1.ndof)
+    yout_fresh = newmark(system_fresh, rhs, t, rotor1.ndof)
+
+    assert_allclose(yout_inplace, yout_fresh, rtol=1e-11, atol=1e-14)

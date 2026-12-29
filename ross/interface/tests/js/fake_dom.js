@@ -179,6 +179,70 @@ export function schemaResponse(path) {
     return null;
 }
 
+// --- virtual clock -----------------------------------------------------------
+//
+// Opt-in fake `setTimeout` / `clearTimeout` so debounce and polling batteries
+// exercise the exact delays without spending wall-clock seconds sleeping.
+// Advances virtual time step by step to each due timer (FIFO on ties) and
+// drains queued microtasks and event-loop turns after each callback so async
+// `fetch` chains settle before the next timer fires.
+export function useFakeTimers() {
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const realSetImmediate = globalThis.setImmediate;
+    const yieldTurn = () => new Promise(resolve => (
+        realSetImmediate ? realSetImmediate(resolve) : realSetTimeout(resolve, 0)
+    ));
+
+    let now = 0;
+    let nextId = 1;
+    const pending = new Map();
+
+    globalThis.setTimeout = (fn, delay = 0, ...args) => {
+        const wait = Math.max(0, Number(delay) || 0);
+        const id = nextId++;
+        pending.set(id, { id, due: now + wait, fn, args });
+        return id;
+    };
+    globalThis.clearTimeout = id => { pending.delete(id); };
+
+    function nextDue(target) {
+        let earliest = null;
+        for (const entry of pending.values()) {
+            if (entry.due > target) continue;
+            if (!earliest || entry.due < earliest.due) earliest = entry;
+        }
+        return earliest;
+    }
+
+    async function drain() {
+        await yieldTurn();
+        await yieldTurn();
+    }
+
+    async function advance(ms = 0) {
+        const target = now + Math.max(0, Number(ms) || 0);
+        await drain();
+        for (;;) {
+            const next = nextDue(target);
+            if (!next) break;
+            pending.delete(next.id);
+            now = next.due;
+            next.fn(...next.args);
+            await drain();
+        }
+        now = target;
+    }
+
+    function restore() {
+        pending.clear();
+        globalThis.setTimeout = realSetTimeout;
+        globalThis.clearTimeout = realClearTimeout;
+    }
+
+    return { advance, restore };
+}
+
 // --- the scoreboard ----------------------------------------------------------
 export const scoreboard = { ok: 0, failed: 0 };
 

@@ -915,6 +915,232 @@ def _forward_face(jj, i, k, Fth, T, t_in, c2, s2h):
 
 
 @njit(cache=True)
+def _station_lambdas(j, c2, s2h):
+    """Return second-order upwind extrapolation weights ``(lam_prev, lam_cur)``."""
+    lam_prev = (
+        (s2h[j] - c2[j - 1]) / (c2[j - 1] - c2[j - 2])
+        if j > 1
+        else ((s2h[1] - c2[0]) / (c2[0] - s2h[0]) if j == 1 else 0.0)
+    )
+    lam_cur = (
+        (s2h[j + 1] - c2[j]) / (c2[j] - c2[j - 1])
+        if j > 0
+        else (s2h[1] - c2[0]) / (c2[0] - s2h[0])
+    )
+    return lam_prev, lam_cur
+
+
+@njit(cache=True)
+def _assemble_station_rhs(
+    j,
+    Fth,
+    Fr,
+    rc,
+    source,
+    area,
+    c2,
+    s2h,
+    T,
+    t_in,
+    t_fresh,
+    pad_code,
+    pad_val,
+    pad_coef,
+    col_code,
+    col_val,
+    col_coef,
+    b,
+):
+    """Assemble only the right-hand side of station ``j`` when its LU is cached."""
+    n2, n1, m = T.shape
+    b[:] = 0.0
+    lam_prev, lam_cur = _station_lambdas(j, c2, s2h)
+    for k in range(m):
+        base = k * n1
+        for i in range(n1):
+            row = base + i
+            rcp = rc[j, i, k]
+            F_in = Fth[j, i, k]
+            if F_in >= 0.0:
+                if j == 0:
+                    Tf = t_in[i, k]
+                elif j == 1:
+                    t0 = T[0, i, k]
+                    Tf = (
+                        t0 + lam_prev * (t0 - t_in[i, k]) if Fth[0, i, k] >= 0.0 else t0
+                    )
+                else:
+                    Tf = T[j - 1, i, k] + lam_prev * (T[j - 1, i, k] - T[j - 2, i, k])
+                b[row] += rcp * F_in * Tf
+            F_out = Fth[j + 1, i, k]
+            if F_out >= 0.0:
+                if j == 0:
+                    if F_in >= 0.0:
+                        b[row] += rcp * F_out * lam_cur * t_in[i, k]
+                else:
+                    b[row] += rcp * F_out * lam_cur * T[j - 1, i, k]
+            else:
+                Tn = T[j + 1, i, k] if j < n2 - 1 else t_fresh
+                b[row] -= rcp * F_out * Tn
+            b[row] += source[j, i, k]
+    for k in range(m):
+        F0 = Fr[j, 0, k]
+        if F0 > 0.0:
+            s = F0 * rc[j, 0, k] * (-1.0)
+            b[k * n1] -= s * t_fresh
+        Fn = Fr[j, n1, k]
+        if Fn < 0.0:
+            s = Fn * rc[j, n1 - 1, k]
+            b[k * n1 + n1 - 1] -= s * t_fresh
+    for i in range(n1):
+        A = area[j, i]
+        for side in range(2):
+            if side == 0:
+                row, code, val, coef = i, pad_code, pad_val[j, i], pad_coef[j, i]
+            else:
+                row, code, val, coef = (
+                    (m - 1) * n1 + i,
+                    col_code,
+                    col_val[j, i],
+                    col_coef[j, i],
+                )
+            if code == 1:
+                b[row] += val * A
+            elif code == 2:
+                b[row] += coef * A * val
+            else:
+                b[row] = val
+
+
+@njit(cache=True)
+def _compute_wall_heat(
+    Fth,
+    Fr,
+    Fe,
+    rc,
+    ke,
+    source,
+    area,
+    hh,
+    eta,
+    c1,
+    s1h,
+    c2,
+    s2h,
+    T,
+    t_in,
+    t_fresh,
+    q_pad,
+    q_col,
+):
+    """Compute pad and collar heat fluxes into the film across all stations."""
+    n2, n1, m = T.shape
+    res_pad = np.empty(n1)
+    res_col = np.empty(n1)
+    for j in range(n2):
+        lam_prev, lam_cur = _station_lambdas(j, c2, s2h)
+        for side in range(2):
+            k = 0 if side == 0 else m - 1
+            res = res_pad if side == 0 else res_col
+            for i in range(n1):
+                rcp = rc[j, i, k]
+                s = -source[j, i, k]
+                F_in = Fth[j, i, k]
+                if F_in >= 0.0:
+                    if j == 0:
+                        Tf = t_in[i, k]
+                    elif j == 1:
+                        t0 = T[0, i, k]
+                        Tf = (
+                            t0 + lam_prev * (t0 - t_in[i, k])
+                            if Fth[0, i, k] >= 0.0
+                            else t0
+                        )
+                    else:
+                        Tf = T[j - 1, i, k] + lam_prev * (
+                            T[j - 1, i, k] - T[j - 2, i, k]
+                        )
+                    s -= rcp * F_in * Tf
+                else:
+                    s += (-rcp * F_in) * T[j, i, k]
+                F_out = Fth[j + 1, i, k]
+                if F_out >= 0.0:
+                    if j == 0:
+                        if F_in >= 0.0:
+                            s += rcp * F_out * (1.0 + lam_cur) * T[0, i, k]
+                            s -= rcp * F_out * lam_cur * t_in[i, k]
+                        else:
+                            s += rcp * F_out * T[0, i, k]
+                    else:
+                        s += rcp * F_out * (1.0 + lam_cur) * T[j, i, k]
+                        s -= rcp * F_out * lam_cur * T[j - 1, i, k]
+                else:
+                    Tn = T[j + 1, i, k] if j < n2 - 1 else t_fresh
+                    s += rcp * F_out * Tn
+                res[i] = s
+            for f in range(n1 + 1):
+                F = Fr[j, f, k]
+                if F == 0.0:
+                    continue
+                if F > 0.0:
+                    up = f - 1
+                    if up < 0:
+                        Tf = t_fresh
+                    elif up >= 1:
+                        mu = (s1h[f] - c1[up]) / (c1[up] - c1[up - 1])
+                        Tf = (1.0 + mu) * T[j, up, k] - mu * T[j, up - 1, k]
+                    else:
+                        Tf = T[j, up, k]
+                else:
+                    up = f
+                    if up > n1 - 1:
+                        Tf = t_fresh
+                    elif up <= n1 - 2:
+                        mu = (c1[up] - s1h[f]) / (c1[up + 1] - c1[up])
+                        Tf = (1.0 + mu) * T[j, up, k] - mu * T[j, up + 1, k]
+                    else:
+                        Tf = T[j, up, k]
+                if f > 0:
+                    res[f - 1] += F * rc[j, f - 1, k] * Tf
+                if f < n1:
+                    res[f] -= F * rc[j, f, k] * Tf
+        for i in range(n1):
+            A = area[j, i]
+            hij = hh[j, i]
+            G0 = 0.5 * (ke[j, i, 0] + ke[j, i, 1]) * A / (hij * (eta[1] - eta[0]))
+            res_pad[i] += G0 * (T[j, i, 0] - T[j, i, 1])
+            F0 = Fe[j, i, 1]
+            if F0 != 0.0:
+                if abs(F0) * 0.5 * (rc[j, i, 0] + rc[j, i, 1]) <= 2.0 * G0:
+                    w_lo, w_hi = 0.5, 0.5
+                elif F0 > 0.0:
+                    w_lo, w_hi = 1.0, 0.0
+                else:
+                    w_lo, w_hi = 0.0, 1.0
+                res_pad[i] += F0 * rc[j, i, 0] * (w_lo * T[j, i, 0] + w_hi * T[j, i, 1])
+            Gm = (
+                0.5
+                * (ke[j, i, m - 2] + ke[j, i, m - 1])
+                * A
+                / (hij * (eta[m - 1] - eta[m - 2]))
+            )
+            res_col[i] += Gm * (T[j, i, m - 1] - T[j, i, m - 2])
+            Fm = Fe[j, i, m - 1]
+            if Fm != 0.0:
+                if abs(Fm) * 0.5 * (rc[j, i, m - 2] + rc[j, i, m - 1]) <= 2.0 * Gm:
+                    w_lo, w_hi = 0.5, 0.5
+                elif Fm > 0.0:
+                    w_lo, w_hi = 1.0, 0.0
+                else:
+                    w_lo, w_hi = 0.0, 1.0
+                res_col[i] += (-Fm * rc[j, i, m - 1]) * (
+                    w_lo * T[j, i, m - 2] + w_hi * T[j, i, m - 1]
+                )
+            q_pad[j, i] = res_pad[i] / A
+            q_col[j, i] = res_col[i] / A
+
+
+@njit(cache=True)
 def _assemble_station(
     j,
     walls,
@@ -1653,24 +1879,32 @@ class MarchedSystem:
             T = self._grid(_points(initial, n, m, "initial"))
         N = self._N
         bw = self._bw
-        ab = np.zeros((3 * bw + 1, N), order="F")
+        ab = None
         b = np.zeros(N)
+        rcg, keg, source, hg, eta = (
+            self._rcg,
+            self._keg,
+            self._source,
+            self._hg,
+            self.eta,
+        )
         args = (
             Fth,
             Fr,
             Fe,
-            self._rcg,
-            self._keg,
-            self._source,
+            rcg,
+            keg,
+            source,
             area,
-            self._hg,
+            hg,
             self._deta,
-            self.eta,
+            eta,
             c1,
             s1h,
             c2,
             s2h,
         )
+        rhs_args = (Fth, Fr, rcg, source, area, c2, s2h)
         walls = (
             self._pad_code,
             pad_val,
@@ -1681,20 +1915,31 @@ class MarchedSystem:
         )
         if self._lu is None:
             self._lu = [None] * n2
+        lu_list = self._lu
+        dgbtrs = lapack.dgbtrs
 
         def sweep(stations=range(n2)):
+            nonlocal ab
             for j in stations:
-                _assemble_station(j, True, *args, T, t_in, t_fresh, *walls, bw, ab, b)
-                if self._lu[j] is None:
+                entry = lu_list[j]
+                if entry is None:
+                    if ab is None:
+                        ab = np.zeros((3 * bw + 1, N), order="F")
+                    _assemble_station(
+                        j, True, *args, T, t_in, t_fresh, *walls, bw, ab, b
+                    )
                     lu, piv, info = lapack.dgbtrf(ab, bw, bw)
                     count_factorization("march")
                     if info != 0:
                         raise np.linalg.LinAlgError(
                             f"marched energy: singular station system (dgbtrf info {info})"
                         )
-                    self._lu[j] = (lu, piv)
-                lu, piv = self._lu[j]
-                x, info = lapack.dgbtrs(lu, bw, bw, b, piv)
+                    entry = (lu, piv)
+                    lu_list[j] = entry
+                else:
+                    _assemble_station_rhs(j, *rhs_args, T, t_in, t_fresh, *walls, b)
+                lu, piv = entry
+                x, info = dgbtrs(lu, bw, bw, b, piv, overwrite_b=True)
                 T[j] = x.reshape(m, n1).T
 
         lagged = self._lagged
@@ -1736,11 +1981,28 @@ class MarchedSystem:
         record.warn()
 
         # ---- wall heat: residual of the wall rows without the wall terms --------
-        q_pad = np.zeros((n2, n1))
-        q_col = np.zeros((n2, n1))
-        for j in range(n2):
-            _assemble_station(j, False, *args, T, t_in, t_fresh, *walls, bw, ab, b)
-            _wall_residuals(ab, bw, b, T[j], area[j], q_pad[j], q_col[j])
+        q_pad = np.empty((n2, n1))
+        q_col = np.empty((n2, n1))
+        _compute_wall_heat(
+            Fth,
+            Fr,
+            Fe,
+            rcg,
+            keg,
+            source,
+            area,
+            hg,
+            eta,
+            c1,
+            s1h,
+            c2,
+            s2h,
+            T,
+            t_in,
+            t_fresh,
+            q_pad,
+            q_col,
+        )
 
         # ---- edge flows and enthalpies (the march's own face values) -----------
         rcg = self._rcg

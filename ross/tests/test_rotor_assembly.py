@@ -4366,3 +4366,73 @@ def test_tilt_bearing_hover_groups_terms():
     assert hover.index("Kyy") < hover.index("Axial") < hover.index("Rotational")
     _, plain = BearingElement(n=0, kxx=1e7, cxx=0)._hover_info()
     assert "Rotational" not in plain and "Axial" not in plain
+
+
+def test_eigen_sparse_ucs_no_arpack_fallback(rotor9, monkeypatch):
+    from scipy.sparse import linalg as las
+
+    orig_eigs = las.eigs
+    calls = 0
+    arpack_errors = 0
+    operator_inputs = []
+
+    def spy_eigs(*args, **kwargs):
+        nonlocal calls, arpack_errors
+        calls += 1
+        matrix = args[0] if args else kwargs["A"]
+        operator_inputs.append(isinstance(matrix, las.LinearOperator))
+        try:
+            return orig_eigs(*args, **kwargs)
+        except las.ArpackError:
+            arpack_errors += 1
+            raise
+
+    a_calls = 0
+    orig_A = Rotor.A
+
+    def spy_A(self, *args, **kwargs):
+        nonlocal a_calls
+        a_calls += 1
+        return orig_A(self, *args, **kwargs)
+
+    monkeypatch.setattr(las, "eigs", spy_eigs)
+    monkeypatch.setattr(Rotor, "A", spy_A)
+    ucs_sparse = rotor9.run_ucs(num=5)
+
+    assert calls >= 5
+    assert arpack_errors == 0
+    assert all(operator_inputs)
+    assert a_calls == 0
+
+    monkeypatch.setattr(Rotor, "A", orig_A)
+    orig_eigen = Rotor._eigen
+
+    def dense_eigen(self, *args, **kwargs):
+        kwargs["sparse"] = False
+        return orig_eigen(self, *args, **kwargs)
+
+    monkeypatch.setattr(Rotor, "_eigen", dense_eigen)
+    ucs_dense = rotor9.run_ucs(num=5)
+
+    assert_allclose(ucs_sparse.wn, ucs_dense.wn, rtol=1e-6)
+
+
+def test_eigen_sparse_fallbacks(rotor2, monkeypatch):
+    from scipy.sparse import linalg as las
+
+    A_singular = np.diag(np.arange(1.0, 21.0))
+    ev_sparse, _ = rotor2._eigen(0, num_modes=6, A=A_singular, sparse=True)
+    ev_dense, _ = rotor2._eigen(0, num_modes=6, A=A_singular, sparse=False)
+    assert_allclose(ev_sparse, ev_dense, rtol=1e-12)
+
+    ev_all_sparse, _ = rotor2._eigen(0, num_modes=2 * rotor2.ndof, sparse=True)
+    ev_all_dense, _ = rotor2._eigen(0, num_modes=2 * rotor2.ndof, sparse=False)
+    assert_allclose(ev_all_sparse, ev_all_dense, rtol=1e-12)
+
+    def singular_splu(*args, **kwargs):
+        raise RuntimeError("Factor is exactly singular")
+
+    monkeypatch.setattr(las, "splu", singular_splu)
+    ev_fallback, _ = rotor2._eigen(0, num_modes=6, sparse=True)
+    ev_ref, _ = rotor2._eigen(0, num_modes=6, sparse=False)
+    assert_allclose(ev_fallback[:12], ev_ref[:12], rtol=1e-12)
