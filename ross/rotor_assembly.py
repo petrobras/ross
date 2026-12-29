@@ -16,7 +16,7 @@ from scipy import signal as signal
 from scipy.linalg import lu_factor, lu_solve
 from scipy.optimize import newton
 from scipy.signal import chirp
-from scipy.sparse import csc_matrix, eye, issparse
+from scipy.sparse import bmat, csc_matrix, identity, issparse
 from scipy.sparse import linalg as las
 
 from ross.bearing_seal_element import (
@@ -2594,65 +2594,84 @@ class Rotor(object):
         >>> evalues[0].imag # doctest: +ELLIPSIS
         91.796...
         """
-        if A is None:
-            A = self.A(speed=speed, frequency=frequency, synchronous=synchronous)
-
         filter_eigenpairs = lambda values, vectors, indices: (
             values[indices],
             vectors[:, indices],
         )
 
         if synchronous:
+            if A is None:
+                A = self.A(speed=speed, frequency=frequency, synchronous=True)
             evalues, evectors = la.eig(A)
 
             idx = np.where(np.imag(evalues) != 0)[0]
             evalues, evectors = filter_eigenpairs(evalues, evectors, idx)
             idx = np.where(np.abs(np.real(evalues) / np.imag(evalues)) < 1000)[0]
             evalues, evectors = filter_eigenpairs(evalues, evectors, idx)
+        elif sparse and A is None:
+            freq = speed if frequency is None else frequency
+            M = self.M(freq, speed, synchronous=False)
+            m = M.shape[0]
+            n = 2 * m
+            k = min(2 * num_modes, max(num_modes, n - 2))
+            if k < n - 1:
+                K = self.K(freq, speed)
+                CG = self.C(freq, speed) + self.G() * speed
+                I_m = identity(m, format="csc")
+                B = bmat([[None, I_m], [-csc_matrix(K), -csc_matrix(CG)]], format="csc")
+                M_state = bmat([[I_m, None], [None, csc_matrix(M)]], format="csc")
+                shifted = (B - M_state).tocsc()
+                try:
+                    lu = las.splu(shifted)
+                    is_real = not np.issubdtype(shifted.dtype, np.complexfloating)
+
+                    def _shift_invert_matvec(x):
+                        rhs = M_state @ np.asarray(x)
+                        if is_real and np.issubdtype(rhs.dtype, np.complexfloating):
+                            return lu.solve(
+                                np.real(rhs).astype(shifted.dtype)
+                            ) + 1j * lu.solve(np.imag(rhs).astype(shifted.dtype))
+                        return lu.solve(rhs.astype(shifted.dtype))
+
+                    op = las.LinearOperator(
+                        (n, n), matvec=_shift_invert_matvec, dtype=shifted.dtype
+                    )
+                    # Break the x == y symmetry of isotropic rotors so ARPACK
+                    # does not stall on degenerate lateral mode pairs.
+                    v0 = (1.0 + 0.1 * np.sin(np.arange(1, n + 1, dtype=float))).astype(
+                        shifted.dtype
+                    )
+                    mu, evectors = las.eigs(op, k=k, which="LM", v0=v0)
+                    nonzero = mu != 0
+                    evalues = 1.0 + 1.0 / mu[nonzero]
+                    evectors = evectors[:, nonzero]
+                    if not np.all(np.isfinite(evalues)):
+                        raise RuntimeError("Non-finite eigenvalues from ARPACK.")
+                except (las.ArpackError, RuntimeError):
+                    evalues, evectors = la.eig(
+                        self.A(speed=speed, frequency=frequency, synchronous=False)
+                    )
+            else:
+                evalues, evectors = la.eig(
+                    self.A(speed=speed, frequency=frequency, synchronous=False)
+                )
         else:
+            if A is None:
+                A = self.A(speed=speed, frequency=frequency, synchronous=False)
             n = A.shape[0]
             k = min(2 * num_modes, max(num_modes, n - 2))
             if sparse and k < n - 1:
-                if issparse(A):
-                    scale = None
-                    A_sparse = A.tocsc()
-                else:
-                    A_bal, (scale, _) = la.matrix_balance(
-                        A, permute=False, separate=True
-                    )
-                    A_sparse = csc_matrix(A_bal)
                 try:
-                    shifted = (
-                        A_sparse - eye(n, dtype=A_sparse.dtype, format="csc")
-                    ).tocsc()
-                    lu = las.splu(shifted, permc_spec="MMD_AT_PLUS_A")
-                    is_real = not np.issubdtype(shifted.dtype, np.complexfloating)
-
-                    def _op_inv_matvec(x):
-                        x = np.asarray(x)
-                        if is_real and np.issubdtype(x.dtype, np.complexfloating):
-                            return lu.solve(
-                                np.real(x).astype(shifted.dtype)
-                            ) + 1j * lu.solve(np.imag(x).astype(shifted.dtype))
-                        return lu.solve(x.astype(shifted.dtype))
-
-                    op_inv = las.LinearOperator(
-                        shifted.shape, matvec=_op_inv_matvec, dtype=shifted.dtype
-                    )
                     evalues, evectors = las.eigs(
-                        A_sparse,
+                        A,
                         k=k,
                         sigma=1,
                         which="LM",
                         v0=np.ones(n),
-                        OPinv=op_inv,
                     )
-                    if scale is not None:
-                        evectors = scale[:, None] * evectors
-                        norms = np.linalg.norm(evectors, axis=0)
-                        norms[norms == 0] = 1.0
-                        evectors = evectors / norms
-                except (las.ArpackError, RuntimeError):
+                    if not np.all(np.isfinite(evalues)):
+                        raise RuntimeError("Non-finite eigenvalues from ARPACK.")
+                except (las.ArpackError, RuntimeError, ValueError):
                     evalues, evectors = la.eig(A.toarray() if issparse(A) else A)
             else:
                 evalues, evectors = la.eig(A.toarray() if issparse(A) else A)
