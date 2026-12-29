@@ -357,6 +357,36 @@ class Mesh:
 
         return stiffness
 
+    def _square_varying_stiffness_basis(self, theta_range, n_terms=100):
+        s = np.arange(1, n_terms + 2, dtype=float)
+        ang = np.outer(theta_range, s * self.driving_gear.n_teeth)
+        return s, np.sin(ang), np.cos(ang)
+
+    def _square_varying_stiffness_from_basis(self, s, sin_ang, cos_ang, contact_ratio):
+        phase = self.orientation_angle
+        Kg = self.stiffness
+        Ka = Kg * self.Ksq_ratio
+
+        s_pi = s * np.pi
+        factor = (-2.0 / s_pi) * np.sin(s_pi * contact_ratio)
+        arg = s_pi * (contact_ratio - 2.0 * phase)
+        A = factor * np.sin(arg)
+        B = factor * np.cos(arg)
+
+        kv_unit = sin_ang @ A + cos_ang @ B
+        mean_kv = np.mean(kv_unit)
+
+        below = kv_unit < mean_kv
+        above = kv_unit > mean_kv
+
+        kv_aux = np.zeros_like(kv_unit)
+        if np.any(below):
+            kv_aux[below] = np.median(kv_unit[below])
+        if np.any(above):
+            kv_aux[above] = np.median(kv_unit[above])
+
+        return Kg - 2.0 * Ka * kv_aux
+
     def get_square_varying_stiffness(self, theta_range, contact_ratio):
         """Calculate the square varying stiffness of a gear pair.
 
@@ -372,71 +402,14 @@ class Mesh:
         stiffness_range : array-like
             Stiffness values at the given angular positions (N/m).
         """
-        n_terms = 100  # number of terms in the Fourier series expansion
+        theta = np.asarray(theta_range, dtype=float)
+        if theta.size == 0:
+            return np.empty(0, dtype=float)
 
-        cr = contact_ratio
-        phase = self.orientation_angle
-        Kg = self.stiffness
-        Ka = Kg * self.Ksq_ratio
-        n_teeth = self.driving_gear.n_teeth
-
-        Kv_unit = []
-        stiffness_range = []
-
-        for angular_position in theta_range:
-            # Fourier series coefficients
-            A = [0]
-            B = [0]
-            Kv = 0
-
-            for s in range(1, n_terms + 2):
-                A.append(
-                    (-2 / (s * np.pi))
-                    * np.sin(s * np.pi * (cr - 2 * phase))
-                    * np.sin(s * np.pi * cr)
-                )
-                B.append(
-                    (-2 / (s * np.pi))
-                    * np.cos(s * np.pi * (cr - 2 * phase))
-                    * np.sin(s * np.pi * cr)
-                )
-
-                Kv = (
-                    Kv
-                    + A[s] * np.sin(s * n_teeth * (angular_position))
-                    + B[s] * np.cos(s * n_teeth * (angular_position))
-                )
-
-            Kv_unit.append(Kv)
-
-        mean_kv = np.mean(Kv_unit)
-
-        Kv_aux = []
-        minus_multiplier = []
-        maximus_multiplier = []
-
-        for i in range(len(Kv_unit)):
-            if Kv_unit[i] < mean_kv:
-                Kv_aux.append(-1)
-                minus_multiplier.append(Kv_unit[i] / -1)
-            elif Kv_unit[i] > mean_kv:
-                Kv_aux.append(1)
-                maximus_multiplier.append(Kv_unit[i] / 1)
-            else:
-                Kv_aux.append(0)
-
-        minus_multiplier_value = np.median(sorted(minus_multiplier))
-        maximus_multiplier_value = np.median(sorted(maximus_multiplier))
-
-        Kv_aux = np.array(Kv_aux, dtype=float)
-
-        Kv_aux[Kv_aux == -1] *= minus_multiplier_value
-        Kv_aux[Kv_aux == 1] *= maximus_multiplier_value
-
-        for i in range(len(Kv_aux)):
-            stiffness_range.append(Kg - 2 * Ka * Kv_aux[i])
-
-        return np.array(stiffness_range)
+        s, sin_ang, cos_ang = self._square_varying_stiffness_basis(theta)
+        return self._square_varying_stiffness_from_basis(
+            s, sin_ang, cos_ang, contact_ratio
+        )
 
     def get_stiffness_for_mesh_period(
         self, stiffness_type="constant", n_mesh_period=1, n_points=1000
@@ -533,9 +506,12 @@ class Mesh:
                 theta_range[:, None], cr_range[None, :]
             )
         else:
-            stiffness_table = np.array(
-                [self.get_square_varying_stiffness(theta_range, cr) for cr in cr_range]
-            ).T
+            s, sin_ang, cos_ang = self._square_varying_stiffness_basis(theta_range)
+            stiffness_table = np.empty((len(theta_range), len(cr_range)), dtype=float)
+            for j, cr in enumerate(cr_range):
+                stiffness_table[:, j] = self._square_varying_stiffness_from_basis(
+                    s, sin_ang, cos_ang, cr
+                )
 
         return theta_range, cr_range, stiffness_table
 
