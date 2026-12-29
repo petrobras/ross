@@ -33,9 +33,7 @@ jobs:
 
       # Running pytest
       - name: Test with pytest
-        run: |
-          pip install pytest
-          pytest ross --cov=ross --cov-report=xml
+        run: pytest ross -n auto --cov=ross --cov-report=xml
       - name: Test the pull request tools
         run: pytest tools/tests
       - name: Run Ruff
@@ -64,6 +62,6 @@ jobs:
           python -m build --wheel --outdir dist/ .
       - name: Install the wheel and run its test suite
         run: |
-          pip install "$(ls dist/*.whl)[interface]" pytest
+          pip install "$(ls dist/*.whl)[interface]" pytest pytest-xdist threadpoolctl
           cd "$RUNNER_TEMP"
-          pytest --pyargs ross
+          pytest --pyargs ross -n auto

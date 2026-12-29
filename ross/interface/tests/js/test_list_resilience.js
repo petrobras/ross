@@ -8,7 +8,9 @@
 //
 // And the other way an edit could land in the wrong place: the form remembers
 // its element by position, and copying or dragging moves positions.
-import { check, draggable, node, shutDown } from './fake_dom.js';
+import { check, draggable, node, shutDown, useFakeTimers } from './fake_dom.js';
+
+const clock = useFakeTimers();
 
 // Node's global is not an EventTarget; the notice listens on `window`.
 const windowListeners = {};
@@ -211,7 +213,7 @@ check('and the count starts over', !/errors so far/.test(node('error-notice-text
 
 openRotor(['A']);
 buildRotorLive();
-await new Promise(done => setTimeout(done, 700));
+await clock.advance(700);
 const figure = node('plot-rotor').innerHTML;
 check('the server\'s message is shown', /could not read/.test(figure));
 check('with what it quotes escaped, not drawn', figure.includes('&lt;b&gt;abc&lt;/b&gt;') && !figure.includes('<b>abc</b>'));

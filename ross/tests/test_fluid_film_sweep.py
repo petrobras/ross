@@ -204,13 +204,41 @@ SLOW_WARM_CASES = {
 }
 
 
+@pytest.fixture(scope="module")
+def cold_reference_solves():
+    """Cache cold reference solves per (case, speed) across ascending/unsorted runs."""
+    cache = {}
+
+    def get(case, setup, speeds, _tolerance_scale=1e-3):
+        scale = float(_tolerance_scale)
+        missing = list(
+            dict.fromkeys(
+                float(speed)
+                for speed in speeds
+                if (case, float(speed), scale) not in cache
+            )
+        )
+        if missing:
+            solved = solve_sweep(
+                setup,
+                missing,
+                warm_start=False,
+                _tolerance_scale=_tolerance_scale,
+            )
+            for speed, out in zip(missing, solved, strict=True):
+                cache[(case, speed, scale)] = out
+        return [cache[(case, float(speed), scale)] for speed in speeds]
+
+    return get
+
+
 @pytest.mark.parametrize("unsorted", [False, True], ids=["ascending", "unsorted"])
 @pytest.mark.parametrize(
     "case",
     sorted(WARM_CASES)
     + [pytest.param(c, marks=pytest.mark.slow) for c in sorted(SLOW_WARM_CASES)],
 )
-def test_warm_chain_agrees_with_cold_solves(case, unsorted):
+def test_warm_chain_agrees_with_cold_solves(case, unsorted, cold_reference_solves):
     """Warm-started speeds converge to the cold equilibria.
 
     Reference: each speed solved cold. Both runs scale every tolerance by
@@ -225,7 +253,7 @@ def test_warm_chain_agrees_with_cold_solves(case, unsorted):
     setup = BearingSetup.from_inputs(**_inputs(fixture, **changes))
     speeds = SPEED * np.array(factors[1] if unsorted else factors[0])
     warm = solve_sweep(setup, speeds, _tolerance_scale=1e-3)
-    cold = solve_sweep(setup, speeds, warm_start=False, _tolerance_scale=1e-3)
+    cold = cold_reference_solves(case, setup, speeds, _tolerance_scale=1e-3)
     starts = [out["convergence"][0]["warm_start"]["start"] for out in warm]
     assert starts.count("warm") == len(speeds) - len(sweep_chains(speeds, 5))
     for w, c, speed in zip(warm, cold, speeds, strict=True):
