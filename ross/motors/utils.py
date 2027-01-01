@@ -4,7 +4,7 @@ import numpy as np
 from numba import njit
 
 
-@njit
+@njit(cache=True)
 def phase_to_line(v_phase):
     """Convert phase voltage to line-to-line voltage.
 
@@ -53,7 +53,7 @@ def line_to_dc_bus(v_line):
     return v_line * 1.35
 
 
-@njit
+@njit(cache=True)
 def clarke_transform(a, b, c):
     """Apply the Clarke (alpha-beta) transform to three-phase quantities.
 
@@ -90,7 +90,7 @@ def clarke_transform(a, b, c):
     return alpha, beta
 
 
-@njit
+@njit(cache=True)
 def inverse_clarke_transform(alpha, beta):
     """Apply the inverse Clarke (alpha-beta) transform to two-axis quantities.
 
@@ -128,7 +128,7 @@ def inverse_clarke_transform(alpha, beta):
     return a, b, c
 
 
-@njit
+@njit(cache=True)
 def park_transform(alpha, beta, theta):
     """Apply the Park (d-q) transform to alpha-beta quantities.
 
@@ -217,7 +217,7 @@ def windowed_dfft(signal, dt):
     return freq, mag
 
 
-@njit
+@njit(cache=True)
 def rk4_step(func, dt, y0, args):
     """Perform a single Runge-Kutta 4 (RK4) integration step.
 

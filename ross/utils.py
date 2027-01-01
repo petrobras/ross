@@ -848,17 +848,17 @@ def newmark(system_func, rhs_func, t, y_size, newmark_type="simple", **options):
     return yout
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def _residual_newmark(RHS, M, C, K, y, ydot, y2dot):
     return RHS - (M @ y2dot + C @ ydot + K @ y)
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def _jacobian_newmark(M, C, K, gamma, beta, dt):
     return M + C * gamma * dt + K * beta * (dt**2)
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def _update_newmark(y, ydot, y2dot, dy2dot, gamma, beta, dt):
     y2dot += dy2dot
     ydot += dy2dot * gamma * dt

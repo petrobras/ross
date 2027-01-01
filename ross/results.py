@@ -365,7 +365,7 @@ class Orbit(Results):
         return fig
 
 
-@njit
+@njit(cache=True)
 def _init_orbit(ru_e, rv_e):
     """Helper function to initialize orbit parameters for plotting.
 

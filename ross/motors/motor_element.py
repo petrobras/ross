@@ -1449,13 +1449,13 @@ class MotorElement(Element):
         return results
 
 
-@njit
+@njit(cache=True)
 def calculate_electric_torque(Lds, Lqs, Ldr, Lqr, c, n_poles):
     """Compute electric torque from flux linkages."""
     return 1.5 * c * (Lqs * Ldr - Lds * Lqr) * n_poles / 2
 
 
-@njit
+@njit(cache=True)
 def motor_ode_system(y, args):
     """Return state derivatives for the motor ODE system."""
     Lds, Lqs, Ldr, Lqr, wr = y
@@ -1491,7 +1491,7 @@ def motor_ode_system(y, args):
     return np.array([dLds_dt, dLqs_dt, dLdr_dt, dLqr_dt, dwr_dt])
 
 
-@njit
+@njit(cache=True)
 def _run_motor_time_open_loop(
     t_simul,
     dt,
