@@ -842,7 +842,7 @@ class Backlash:
                 lst.append(value)
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def _rigid_approach(
     delta, delta_dot, d_delta_d1, d_delta_d2, bt, bt_dot, bt_1, bt_2, f1, f2
 ):
@@ -902,7 +902,7 @@ def _rigid_approach(
     return f_val, f1_val
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def _smooth_approach(
     delta, delta_dot, d_delta_d1, d_delta_d2, bt, bt_dot, bt_1, bt_2, sigma, f1, f2
 ):
@@ -975,7 +975,7 @@ def _smooth_approach(
     return f_val, f1_val
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def _compute_backlash_force(
     disp1,
     velc1,

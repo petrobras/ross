@@ -9,7 +9,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def involute(angle):
     """Calculate the involute function for a given angle.
 
@@ -28,7 +28,7 @@ def involute(angle):
     return np.tan(angle) - float(angle)
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def mod(val, max_val):
     """Calculate the remainder of a division, replacing 0 with max_val.
 
@@ -48,7 +48,7 @@ def mod(val, max_val):
     return np.where((np.isclose(mod, 0)) & (val != 0), max_val, mod)
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def interpolate2d(x, y, x_array, y_array, z_table):
     """Interpolate a 2D table.
 
@@ -87,7 +87,7 @@ def interpolate2d(x, y, x_array, y_array, z_table):
     return z0 * (1 - wy) + z1 * wy
 
 
-@njit(fastmath=True)
+@njit(cache=True, fastmath=True)
 def compute_contact_ratio(
     center_distance, pr_angle_op, pr_angle_nom, Ra1, Ra2, Rb1, Rb2, module
 ):
